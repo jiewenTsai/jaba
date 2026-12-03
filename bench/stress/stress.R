@@ -1,6 +1,6 @@
 # 重複模擬壓力測試：同一個模式換 n_rep 組種子，檢查估計器本身穩不穩
 # 用法：Rscript stress.R <模式> [n_rep]
-#   模式：2pl_sr、2pl_lap、lca、glmm、crossed
+#   模式：2pl_sr、2pl_lap、lca、lca8、glmm、crossed
 # 每組記錄：收斂碼、最大梯度、Hessian 正定、SE 是否有限、−logLik、真值處 −logLik、時間、錯誤與警告
 # 「估計值的 −logLik ≤ 真值處的 −logLik」是找到全域極值的必要條件，不成立就是卡在局部極值
 suppressPackageStartupMessages(library(jaba))
@@ -98,6 +98,18 @@ setups <- list(
     cls <- sample(1:3, n, TRUE, c(0.5, 0.3, 0.2))
     y <- matrix(rbinom(n * 4, 1, plogis(lp_true[cls, ])), n)
     md <- jaba(code_lca, data = list(y = y), constants = list(N = n, J = 4, K = 3),
+      inits = list(lp = lp_true * 0.5, a_logit = c(0, 0), cls = rep(1, n)),
+      fixed = c("lp", "a_logit"), marginalize = "cls")
+    list(model = md, truth = c(as.vector(lp_true), log(0.5 / 0.2), log(0.3 / 0.2)))
+  },
+  # 可識別的設計：8 題 3 類，n = 1000（26 個參數，資料有 255 個自由度）
+  lca8 = function() {
+    n <- 1000
+    lp_true <- rbind(c(-2, -2, -1, -2, -1.5, -2, -1, -1.5), c(0, 1, 0, 0, 1, -0.5, 0.5, 0),
+      c(2, 2, 1, 2, 1.5, 2, 1, 1.5))
+    cls <- sample(1:3, n, TRUE, c(0.5, 0.3, 0.2))
+    y <- matrix(rbinom(n * 8, 1, plogis(lp_true[cls, ])), n)
+    md <- jaba(code_lca, data = list(y = y), constants = list(N = n, J = 8, K = 3),
       inits = list(lp = lp_true * 0.5, a_logit = c(0, 0), cls = rep(1, n)),
       fixed = c("lp", "a_logit"), marginalize = "cls")
     list(model = md, truth = c(as.vector(lp_true), log(0.5 / 0.2), log(0.3 / 0.2)))

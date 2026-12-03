@@ -88,7 +88,7 @@ outer_start <- function(model, start, control) {
 #' @noRd
 jaba_eb <- function(model, start = NULL, control = list()) {
   out <- jaba_aghq(model, k = 1, start = start, control = control)
-  out$method <- "EB (AGHQ k = 1)"
+  out$method <- "ELGM k = 1 (Gaussian at the mode)"
   out
 }
 

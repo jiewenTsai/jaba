@@ -157,3 +157,73 @@ test_that("nimble class definitions are removed after the model is garbage-colle
   after <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
   expect_length(setdiff(after, before), 0)
 })
+
+test_that("sr memory estimate counts data per unit and random elements touched", {
+  code <- nimbleCode({
+    mu ~ dnorm(0, sd = 10)
+    for (j in 1:J) b[j] ~ dnorm(mu, sd = 1)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(theta[p] - b[j]))
+    }
+  })
+  y <- matrix(rbinom(20 * 5, 1, 0.5), 20)
+  md <- jaba(code, data = list(y = y), constants = list(P = 20, J = 5),
+    inits = list(mu = 0, b = rep(0, 5), theta = rep(0, 20)), fixed = "mu", random = "b", sr = "theta",
+    sr_grid = seq(-6, 6, 0.2))
+  est_gb <- jaba:::sr_memory_gb(md$nimble, "theta", "b", seq(-6, 6, 0.2))
+  # 20 個 θ × 60 個格點 × (5 筆資料 + 5²) × 280 bytes
+  expect_equal(est_gb, 20 * 60 * (5 + 25) * 280 / 1024^3)
+  expect_equal(jaba:::sr_memory_gb(md$nimble, "theta", character(), seq(-6, 6, 0.2)), 0)
+})
+
+test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error", {
+  group <- rep(1:30, each = 20)
+  y0 <- rep(rep(0:1, each = 10), 30)
+  code <- nimbleCode({
+    beta0 ~ dnorm(0, sd = 10)
+    sigma ~ dunif(0, 10)
+    for (g in 1:G) u[g] ~ dnorm(0, sd = sigma)
+    for (i in 1:N) y[i] ~ dbern(ilogit(beta0 + u[group[i]]))
+  })
+  md <- jaba(code, data = list(y = y0), constants = list(N = 600, G = 30, group = group),
+    inits = list(beta0 = 0, sigma = 1, u = rep(0, 30)), fixed = c("beta0", "sigma"), random = "u")
+  fit <- jaba_ml(md)
+  expect_equal(fit$convergence, 0)
+  expect_warning(sm <- summary(fit), "sigma stopped at the limit")
+  expect_true(is.na(sm$se[2]))
+  # 群間沒有變異時，beta0 的 SE 就是 600 筆、p = 0.5 的 logit SE
+  expect_equal(sm$se[1], 1 / sqrt(600 * 0.25), tolerance = 1e-5)
+})
+
+test_that("a coarse sr grid on a centered effect with a small SD is flagged", {
+  group <- rep(1:30, each = 20)
+  y0 <- rep(rep(0:1, each = 10), 30)
+  code <- nimbleCode({
+    beta0 ~ dnorm(0, sd = 10)
+    sigma ~ dunif(0, 10)
+    for (g in 1:G) u[g] ~ dnorm(0, sd = sigma)
+    for (i in 1:N) y[i] ~ dbern(ilogit(beta0 + u[group[i]]))
+  })
+  md <- jaba(code, data = list(y = y0), constants = list(N = 600, G = 30, group = group),
+    inits = list(beta0 = 0, sigma = 1, u = rep(0, 30)), fixed = c("beta0", "sigma"), sr = "u")
+  expect_warning(jaba_ml(md), "sr grid is coarse relative to the prior SD of `u`")
+})
+
+test_that("a likelihood ridge (one item: b and sigma) is reported as not identified", {
+  set.seed(7)
+  y <- matrix(rbinom(300, 1, plogis(rnorm(300) + 0.8)), 300)
+  code <- nimbleCode({
+    for (j in 1:J) b[j] ~ dnorm(0, sd = 2)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = sigma)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(theta[p] - b[j]))
+    }
+    sigma ~ dunif(0, 10)
+  })
+  md <- jaba(code, data = list(y = y), constants = list(P = 300, J = 1),
+    inits = list(b = 0, sigma = 1, theta = rep(0, 300)), fixed = c("b", "sigma"), sr = "theta")
+  fit <- jaba_ml(md)
+  expect_warning(sm <- summary(fit), "not identified by the data")
+  expect_true(all(is.na(sm$se)))
+})

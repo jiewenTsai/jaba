@@ -21,9 +21,16 @@ as_bayes <- function(model, caller) {
 #' adaptive Gauss-Hermite quadrature (aghq package) on the unconstrained scale
 #' (bounded parameters are mapped by log or logit, with the Jacobian included).
 #'
-#' * `k = 1` is the Gaussian approximation at the posterior mode (what INLA
-#'   and ELGM call empirical Bayes). It is fast, but the posterior SDs are often
-#'   too small (10-30% in the package examples).
+#' * `k = 1` is the Gaussian approximation at the posterior mode. It is fast,
+#'   but the posterior SDs are often too small (10-30% in the package
+#'   examples). It matches INLA's `int.strategy = "eb"` (called empirical Bayes
+#'   in INLA and ELGM) in the integration over the outer parameters: one point,
+#'   the mode, so the inner-layer summaries and log p(y) are those at the mode
+#'   (log p(y) is then the Laplace approximation). It differs in the summary of
+#'   the outer parameters themselves: jaba reports the Gaussian from the
+#'   Hessian, while INLA computes its hyperparameter marginals separately. It is
+#'   not classical empirical Bayes, which treats the outer parameters as known
+#'   and gives them no posterior SD.
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
 #'   so it suits small `d`. Quantiles come from aghq's one-dimensional
 #'   marginals.
@@ -52,7 +59,7 @@ jaba_elgm <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   grid <- match.arg(grid)
   model <- as_bayes(model, "jaba_elgm")
   out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points)
-  if (k == 1) out$method <- "ELGM k = 1 (Gaussian at the mode, empirical Bayes)"
+  if (k == 1) out$method <- "ELGM k = 1 (Gaussian at the mode)"
   out
 }
 

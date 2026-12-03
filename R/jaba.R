@@ -179,6 +179,7 @@ jaba_ml <- function(model, start = NULL, control = list()) {
     opt <- opt2
   }
   sec <- proc.time()[["elapsed"]] - t0
+  check_sr_resolution(model, opt$par)
   new_fit(model, opt, sec, extra = list(refine_convergence = refine_code))
 }
 
@@ -295,17 +296,21 @@ coef.jaba_bayes <- function(object, ...) {
 #' @export
 summary.jaba_fit <- function(object, ...) {
   model <- object$model
-  sdr <- quiet_sdreport(model$obj, object$par)
   est <- as.numeric(object$par)
-  se <- suppressWarnings(sqrt(diag(sdr$cov.fixed)))
+  # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
+  at_bound <- which(at_bound(object$par, model$lower, model$upper))
   boundary <- integer()
-  if (!all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
+  ridge <- integer()
+  sdr <- if (length(at_bound) == 0) quiet_sdreport(model$obj, object$par) else NULL
+  se <- if (is.null(sdr)) rep(NA_real_, length(est)) else suppressWarnings(sqrt(diag(sdr$cov.fixed)))
+  if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
     # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
     # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
     # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
-    fb <- boundary_se(model$obj, object$par)
+    fb <- boundary_se(model$obj, object$par, fixed_idx = at_bound)
     se <- fb$se
     boundary <- fb$boundary
+    ridge <- fb$ridge
   }
   nm <- names(model$obj$par)
   is_log <- nm %in% model$layers$log_par
@@ -315,12 +320,25 @@ summary.jaba_fit <- function(object, ...) {
   labels_orig <- ifelse(is_log, sub("^log\\((.*)\\)$", "\\1", labels), labels)
   out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,
     se_orig = unname(se_orig), row.names = NULL)
+  if (length(at_bound) > 0) {
+    warning(sprintf(paste0("summary.jaba_fit: %s stopped at the limit of its parameter space (`lower`/`upper`), ",
+      "for example a standard deviation of 0. The usual SE does not apply there, so it is NA; the other SEs treat it ",
+      "as fixed. A test of the boundary value needs a boundary-aware reference such as a chi-bar-square mixture."),
+      paste(labels[at_bound], collapse = ", ")), call. = FALSE)
+  }
+  if (length(ridge) > 0) {
+    warning(sprintf(paste0("summary.jaba_fit: %s are not identified by the data, or nearly so (their estimates are ",
+      "almost perfectly correlated, so the likelihood is flat along a ridge); their SEs are NA. Fix one of them ",
+      "(a constant or `map`), add data that separates them, or add priors (bayes = TRUE)."),
+      paste(labels[ridge], collapse = ", ")), call. = FALSE)
+  }
   if (length(boundary) > 0) {
     warning(sprintf(paste0("summary.jaba_fit: the Hessian is singular in the direction of %s (estimates at or near a ",
       "boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. ",
       "Fix them with `map`, or add priors (bayes = TRUE)."), paste(labels[boundary], collapse = ", ")),
       call. = FALSE)
-  } else if (!isTRUE(sdr$pdHess)) {
+  }
+  if (length(c(at_bound, ridge, boundary)) == 0 && !isTRUE(sdr$pdHess)) {
     warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
   }
   out
@@ -335,29 +353,103 @@ quiet_sdreport <- function(obj, par) {
     })
 }
 
-# 共變異矩陣的條件數極大（> 1e7）也算：分離時 SE 不一定是 NaN，常是有限但巨大（例如 2e4）
-ill_conditioned <- function(cov, tol = 1e-7) {
+# 估計值停在有限的 lower/upper 上
+at_bound <- function(par, lower, upper, tol = 1e-6) {
+  lo <- is.finite(lower) & (par - lower) <= tol * pmax(1, abs(lower))
+  hi <- is.finite(upper) & (upper - par) <= tol * pmax(1, abs(upper))
+  lo | hi
+}
+
+# 兩種病態：
+# (1) 條件數極大（> 1e7）：分離時 SE 不一定是 NaN，常是有限但巨大（例如 2e4）
+# (2) 縮放成相關矩陣後最小特徵值 < 1e-4：估計值幾乎完全相關，概似沿一條山脊是平的
+#     （只有 1 題時的 b 與 σ：1.5e-5；共線但可識別的迴歸 r = 0.9988：1.3e-3；大尺度共變量：0.98）
+ill_conditioned <- function(cov, tol = 1e-7, tol_ridge = 1e-4) {
   if (!all(is.finite(cov))) return(TRUE)
   ev <- eigen(cov, symmetric = TRUE, only.values = TRUE)$values
-  min(ev) <= tol * max(ev)
+  if (min(ev) <= tol * max(ev)) return(TRUE)
+  if (any(diag(cov) <= 0)) return(TRUE)
+  ev_cor <- eigen(stats::cov2cor(cov), symmetric = TRUE, only.values = TRUE)$values
+  min(ev_cor) < tol_ridge
 }
 
 # 邊界解的 SE：數值 Hessian（對梯度做差分）→ 特徵分解 → 近零方向上權重大的參數視為固定
-boundary_se <- function(obj, par, tol = 1e-7) {
-  h <- numDeriv::jacobian(obj$gr, par)
+# fixed_idx：停在 lower/upper 上的參數，不對它們微分（避免跨出界限），直接視為固定
+# 先看未縮放的近零特徵值（boundary：參數跑向無限遠），再看縮放後的近零特徵值（ridge：幾乎共線）
+boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge = 1e-4) {
+  n_par <- length(par)
+  free <- setdiff(seq_len(n_par), fixed_idx)
+  se <- rep(NA_real_, n_par)
+  if (length(free) == 0) return(list(se = se, boundary = integer(), ridge = integer()))
+  gr_free <- function(x) {
+    full <- par
+    full[free] <- x
+    as.numeric(obj$gr(full))[free]
+  }
+  h <- numDeriv::jacobian(gr_free, par[free])
   h <- (h + t(h)) / 2
-  eg <- eigen(h, symmetric = TRUE)
-  small <- which(eg$values < tol * max(abs(eg$values)))
-  load <- if (length(small) > 0) rowSums(eg$vectors[, small, drop = FALSE]^2) else rep(0, length(par))
-  boundary <- which(load > 0.1)
-  if (length(boundary) == 0) boundary <- order(load, decreasing = TRUE)[seq_along(small)]
-  se <- rep(NA_real_, length(par))
-  keep <- setdiff(seq_along(par), boundary)
+  flag_dirs <- function(mat, cut) {
+    eg <- eigen(mat, symmetric = TRUE)
+    small <- which(eg$values < cut)
+    if (length(small) == 0) return(integer())
+    load <- rowSums(eg$vectors[, small, drop = FALSE]^2)
+    out <- which(load > 0.1)
+    if (length(out) == 0) out <- order(load, decreasing = TRUE)[seq_along(small)]
+    out
+  }
+  boundary <- flag_dirs(h, tol * max(abs(eigen(h, symmetric = TRUE, only.values = TRUE)$values)))
+  ridge <- integer()
+  rest <- setdiff(seq_along(free), boundary)
+  if (length(rest) > 1) {
+    h_rest <- h[rest, rest, drop = FALSE]
+    d <- diag(h_rest)
+    if (all(d > 0)) {
+      scaled <- h_rest / sqrt(outer(d, d))
+      ridge <- rest[flag_dirs(scaled, tol_ridge)]
+    }
+  }
+  keep <- setdiff(seq_along(free), c(boundary, ridge))
   if (length(keep) > 0) {
     cov_keep <- tryCatch(solve(h[keep, keep, drop = FALSE]), error = function(e) NULL)
-    if (!is.null(cov_keep)) se[keep] <- suppressWarnings(sqrt(diag(cov_keep)))
+    if (!is.null(cov_keep)) se[free[keep]] <- suppressWarnings(sqrt(diag(cov_keep)))
   }
-  list(se = se, boundary = boundary)
+  list(se = se, boundary = free[boundary], ridge = free[ridge])
+}
+
+# sr 格點相對於估計出的先驗 SD 太粗：中點求和失準，可能造出假的極值
+# （GLMM 的 σ 真值為 0、u 直接放 sr、格點 0.2：jaba_ml 停在 σ = 0.113，收斂碼 0，梯度 1e-5）
+# 只檢查 dnorm 先驗；SD 用估計值代入 nimble 模式算，檢查完把模式的值還原
+check_sr_resolution <- function(model, par, n_probe = 50) {
+  sr <- model$layers$sr
+  if (length(sr) == 0 || !is.null(model$args$integrate)) return(invisible(NULL))
+  m <- model$nimble
+  vals <- jaba_values(structure(list(model = model, par = par), class = "jaba_fit"))
+  old <- lapply(setNames(names(vals), names(vals)), \(v) m[[v]])
+  on.exit(for (v in names(old)) m[[v]] <- old[[v]], add = TRUE)
+  for (v in names(vals)) m[[v]] <- vals[[v]]
+  det_nodes <- m$getDependencies(names(vals), determOnly = TRUE)
+  if (length(det_nodes) > 0) m$calculate(det_nodes)
+  sr_grid <- model$args$sr_grid
+  msgs <- character()
+  for (v in sr) {
+    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    if (is.null(grid) || length(grid) < 2) next
+    step <- min(diff(sort(grid)))
+    nodes <- m$expandNodeNames(v)
+    nodes <- nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))]
+    nodes <- unique(nodes[m$getDistribution(nodes) == "dnorm"])
+    if (length(nodes) == 0) next
+    sds <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "sd")), numeric(1))
+    if (min(sds) < step) {
+      msgs <- c(msgs, sprintf("`%s` (prior SD at the estimate %.3g, grid step %.3g)", v, min(sds), step))
+    }
+  }
+  if (length(msgs) > 0) {
+    warning(paste0("jaba_ml: the sr grid is coarse relative to the prior SD of ", paste(msgs, collapse = ", "),
+      ". The grid sum is then inaccurate and can create a spurious optimum. Write the effect non-centered ",
+      "(z ~ dnorm(0, 1) in `sr` and u <- sigma * z), use a finer `sr_grid`, or move it to `random`."), call. = FALSE)
+  }
+  invisible(NULL)
 }
 
 #' Posterior class probabilities of a marginalized index node

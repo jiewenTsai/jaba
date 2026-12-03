@@ -323,6 +323,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   })
   check_start(par0, log_par)
   check_sr_support(m, sr, sr_grid)
+  if (is.null(integrate)) check_sr_memory(m, sr, random, sr_grid)
   integ <- NULL
   if (length(sr) > 0) {
     grids <- if (is.list(sr_grid)) sr_grid[sr] else rep(list(sr_grid), length(sr))
@@ -459,6 +460,57 @@ check_sr_support <- function(m, sr, sr_grid) {
     }
   }
   invisible(TRUE)
+}
+
+# sr 和 random 混用時的記憶體預估
+# 只有 sr 時，記憶體隨資料筆數成長，和格點數無關（2PL 實測每筆約 90 bytes）。
+# sr 和 random 混用時，內層 Laplace 的 Hessian 要在每個 sr 單位的每個格點上算一次，
+# 記憶體約為 sr 單位數 × 格點數 × (n + r²) × 280 bytes，n 是一個 sr 單位的資料筆數，
+# r 是它碰到的 random 元素數（實測：交叉 2PL r = J，巢狀 θ 在學校效果下 r = 1；
+# P 100–2000、J 10–20、Q 30–120，常數 250–330 bytes）
+sr_memory_gb <- function(m, sr, random, sr_grid, n_probe = 20) {
+  if (length(sr) == 0 || length(random) == 0) return(0)
+  random_nodes <- m$expandNodeNames(random, returnScalarComponents = TRUE)
+  total <- 0
+  for (v in sr) {
+    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    if (is.null(grid)) next
+    n_grid <- length(grid) - 1
+    nodes <- m$expandNodeNames(v)
+    probe <- unique(nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))])
+    cost <- vapply(probe, \(nd) {
+      deps <- m$getDependencies(nd, self = FALSE, stochOnly = TRUE)
+      parents <- m$getParents(c(nd, deps), stochOnly = TRUE)
+      parents <- m$expandNodeNames(parents, returnScalarComponents = TRUE)
+      r <- length(intersect(parents, random_nodes))
+      length(deps) + r^2
+    }, numeric(1))
+    total <- total + length(nodes) * n_grid * mean(cost) * 280
+  }
+  total / 1024^3
+}
+
+# 可用記憶體（GB，Linux 的 MemAvailable）；讀不到時回傳 NA
+available_gb <- function() {
+  if (!file.exists("/proc/meminfo")) return(NA_real_)
+  info <- readLines("/proc/meminfo")
+  kb <- as.numeric(gsub("[^0-9]", "", grep("^MemAvailable", info, value = TRUE)))
+  if (length(kb) == 0) return(NA_real_)
+  kb / 1024^2
+}
+
+# 預估超過可用記憶體的一半（讀不到時超過 8 GB）就警告；TMB 在記憶體不足時只會回傳 NaN
+check_sr_memory <- function(m, sr, random, sr_grid) {
+  need <- sr_memory_gb(m, sr, random, sr_grid)
+  avail <- available_gb()
+  limit <- if (is.na(avail)) 8 else avail / 2
+  if (need > limit) {
+    avail_txt <- if (is.na(avail)) "" else sprintf("; about %.1f GB is available", avail)
+    warning(sprintf(paste0("jaba: the Laplace layer (`random`) sits on top of the sr layer, which needs about ",
+      "%.1f GB%s. If memory runs out, TMB returns NaN and the fit fails. Use a coarser or narrower `sr_grid`, ",
+      "or move `%s` to `random`."), need, avail_txt, paste(sr, collapse = "`, `")), call. = FALSE)
+  }
+  invisible(need)
 }
 
 # 起始值檢查：缺 inits 的會是 NA；log_par 需要正的起始值
