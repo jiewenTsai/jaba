@@ -4,10 +4,21 @@
 \alias{jaba_ml}
 \title{Maximum likelihood for the outer layer}
 \usage{
-jaba_ml(model, start = NULL, control = list(), check_grid = NULL)
+jaba_ml(
+  model,
+  data = NULL,
+  ...,
+  start = NULL,
+  control = list(),
+  check_grid = NULL
+)
 }
 \arguments{
-\item{model}{A \code{jaba_model}.}
+\item{model}{A \code{jaba_model}, or BUGS code (then the model is built by
+\code{jaba(model, data, ...)} first, so \code{jaba_ml(code, data, latent = "theta")}
+is one step).}
+
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
 
 \item{start}{Optional start vector for \code{model$obj$par}.}
 

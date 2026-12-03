@@ -14,8 +14,8 @@ test_that("SR layer sums theta out inside the objective (not an outer or random 
   expect_length(mod$obj$env$random, 0)
 })
 
-test_that("layers are validated", {
-  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "fixed")
+test_that("a missing loop size is named in the error", {
+  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "loop size .*J")
 })
 
 test_that("marginalized model reports class probabilities that sum to one", {
@@ -193,7 +193,7 @@ test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error"
     inits = list(beta0 = 0, sigma = 1, u = rep(0, 30)), fixed = c("beta0", "sigma"), random = "u")
   fit <- jaba_ml(md)
   expect_equal(fit$convergence, 0)
-  expect_warning(sm <- summary(fit), "sigma stopped at the limit")
+  expect_warning(sm <- summary(fit), "sigma stopped at the edge")
   expect_true(is.na(sm$se[2]))
   # 群間沒有變異時，beta0 的 SE 就是 600 筆、p = 0.5 的 logit SE
   expect_equal(sm$se[1], 1 / sqrt(600 * 0.25), tolerance = 1e-5)

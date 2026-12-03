@@ -1,6 +1,20 @@
 # 三個估計入口：jaba_ml()（在 jaba.R）、jaba_elgm()、jaba_mcmc()
 # 實作在 bayes.R（jaba_aghq、jaba_stan）與 mcmc.R（jaba_mh、jaba_gibbs），都不匯出
 
+# 一步完成：第一個引數是 BUGS 碼（而不是 jaba() 的模式）時，先用 data 與其餘引數建模
+model_or_build <- function(model, data, args, caller, bayes = FALSE) {
+  if (inherits(model, "jaba_model")) {
+    if (!is.null(data) || length(args) > 0) {
+      stop(caller, ": `model` is already built by jaba(); give `data` and model settings to jaba(), not here",
+        call. = FALSE)
+    }
+    return(model)
+  }
+  if (is.null(data)) data <- list()
+  if (bayes) args$bayes <- TRUE
+  do.call(jaba, c(list(code = model, data = data), args), quote = TRUE)
+}
+
 # 需要先驗的估計器：模式不是 bayes = TRUE 時，用同樣的設定重建
 as_bayes <- function(model, caller) {
   if (!inherits(model, "jaba_model")) stop(caller, ": `model` must come from jaba()", call. = FALSE)
@@ -42,7 +56,9 @@ as_bayes <- function(model, caller) {
 #' as `log(v)`. `$log_ml` is the log evidence log p(y), priors included.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so).
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
+#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
 #' @param k Quadrature points per dimension (product grid) or level (sparse
 #'   grid).
 #' @param grid `"product"` (default) or `"sparse"`.
@@ -54,9 +70,10 @@ as_bayes <- function(model, caller) {
 #'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
 #'   and `jaba_moment()` on it.
 #' @export
-jaba_elgm <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
-                      max_points = 1e5) {
+jaba_elgm <- function(model, data = NULL, ..., k = 3, grid = c("product", "sparse"), start = NULL,
+                      control = list(), max_points = 1e5) {
   grid <- match.arg(grid)
+  model <- model_or_build(model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
   out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points)
   if (k == 1) out$method <- "ELGM k = 1 (Gaussian at the mode)"
@@ -89,7 +106,9 @@ jaba_elgm <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
 #'   latent variable per person, use `marginalize` in `jaba()` instead.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so).
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
+#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data Data when `model` is BUGS code.
 #' @param method `"mh"`, `"stan"` or `"gibbs"`.
 #' @param iter Total iterations per chain, warmup included. Default 6000 for
 #'   `"mh"` and `"gibbs"`, 2000 for `"stan"`.
@@ -106,24 +125,33 @@ jaba_elgm <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
 #' @param mh_steps For `"gibbs"`: MH steps for the continuous parameters per
 #'   iteration.
 #' @param max_models For `"gibbs"`: refuse more combinations than this.
-#' @param ... For `"stan"`: further arguments for `tmbstan()` (for example
-#'   `cores`).
+#' @param ... When `model` is BUGS code: other [jaba()] arguments (such as
+#'   `latent`). When `model` is built: for `"stan"`, further arguments for
+#'   `tmbstan()` (for example `cores`).
 #' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
 #'   scale of `model$obj$par`) and a summary with effective sample sizes. For
 #'   `"gibbs"` also the posterior frequencies of the discrete values
 #'   (`$discrete`); for `"stan"` the stanfit (`$stanfit`).
 #' @export
-jaba_mcmc <- function(model, method = c("mh", "stan", "gibbs"), iter = NULL, warmup = NULL, thin = 1, seed = 1,
-                      gibbs = NULL, chains = 4, laplace = FALSE, start = NULL, control = list(), mh_steps = 1,
-                      max_models = 500, ...) {
+jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs"), iter = NULL, warmup = NULL,
+                      thin = 1, seed = 1, gibbs = NULL, chains = 4, laplace = FALSE, start = NULL, control = list(),
+                      mh_steps = 1, max_models = 500) {
   if (missing(method) && !is.null(gibbs)) method <- "gibbs"
   method <- match.arg(method)
+  # 模式已建好時，... 是給 tmbstan() 的；否則是給 jaba() 的
+  stan_args <- list()
+  if (inherits(model, "jaba_model")) {
+    stan_args <- list(...)
+    if (!is.null(data)) stop("jaba_mcmc: give `data` to jaba(), not here", call. = FALSE)
+  } else {
+    model <- model_or_build(model, data, list(...), "jaba_mcmc", bayes = method != "gibbs")
+  }
   if (method == "stan") {
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
-    return(jaba_stan(model, chains = chains, iter = iter, warmup = warmup, seed = seed, laplace = laplace,
-      thin = thin, ...))
+    return(do.call(jaba_stan, c(list(model, chains = chains, iter = iter, warmup = warmup, seed = seed,
+      laplace = laplace, thin = thin), stan_args)))
   }
   if (is.null(iter)) iter <- 6000
   if (is.null(warmup)) warmup <- 1000

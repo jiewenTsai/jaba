@@ -15,6 +15,32 @@ Installation:
 remotes::install_github("jiewenTsai/jaba")
 ```
 
+## Quick start
+
+```r
+library(jaba)
+y <- as.matrix(mirt::expand.table(mirt::LSAT7))
+code <- nimbleCode({
+  for (p in 1:P) {
+    theta[p] ~ dnorm(0, sd = 1)
+    for (j in 1:J) {
+      y[p, j] ~ dbern(ilogit(a[j] * (theta[p] - b[j])))
+    }
+  }
+  for (j in 1:J) {
+    a[j] ~ dlnorm(0, sdlog = 1)
+    b[j] ~ dnorm(0, sd = 2)
+  }
+})
+fit <- jaba_ml(code, list(y = y, P = nrow(y), J = ncol(y)), latent = "theta")
+fit            # -logLik 2658.806 (mirt: 2658.805); how each unknown was handled
+summary(fit)   # estimates and standard errors
+```
+
+One list holds data, covariates and sizes; starting values are optional; `latent` names the per-person (or per-group) unknowns. Unknowns whose distribution involves another unknown (`u[s] ~ dnorm(0, sd = tau)`), discrete unknowns (`z[i] ~ dcat(...)`) and missing values are recognized as latent without being named, and jaba picks the integration method for each. `jaba_elgm()` and `jaba_mcmc()` take the same arguments for Bayesian fitting. The [quick start tutorial](tutorials/quickstart.md) ([Chinese](tutorials/quickstart-zh.md)) walks through regression, lmer and glmer models, Rasch, 2PL and latent classes; it was revised after two rounds of testing with undergraduate readers.
+
+The rest of this README describes the full interface: `jaba()` builds the model with explicit layers (`fixed`, `random`, `sr`, `marginalize`), and `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` fits it.
+
 ## Terms
 
 | Term | In one sentence |
@@ -283,7 +309,7 @@ Two densities that BUGS does not have are built in; jaba registers them with nim
 - `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.
 - `y ~ dald(mu, sigma, tau)`: the asymmetric Laplace distribution, whose location `mu` is the `tau` quantile. It is the likelihood of Bayesian quantile regression (Yu & Moyeed 2001). The density has a kink at `y = mu`. Under ML, the location estimate minimizes the check loss, as `quantreg::rq()` does, but the objective has corners there. With `bayes = TRUE`, use `jaba_mcmc()`.
 
-Adaptive quadrature for `sr`: `jaba(..., sr = c("z1", "z2"), sr_adaptive = 10)` replaces the fixed `sr_grid` by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` first fits with the Laplace approximation, then centers each unit's grid at its Laplace mode, scales it by the posterior covariance, and refits; the centers are updated until the log-likelihood changes by less than 1e-6 (usually 2–3 rounds, kept in `fit$adaptive_path`). The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 3.7 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3.3 s, and on 5.13 (LMS) from 90 s to 11 s, with the same log-likelihoods. `random` variables stay in the Laplace layer; `bayes = TRUE` still uses `sr_grid`.
+Adaptive quadrature for `sr`: `jaba(..., sr = c("z1", "z2"), sr_adaptive = 10)` replaces the fixed `sr_grid` by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` centers each unit's grid at its posterior mode under the starting values, scales it by the posterior covariance there, and fits; the centers are then moved to the modes under the new estimates and the fit repeated until the log-likelihood changes by less than 1e-6 (usually 3–4 rounds, kept in `fit$adaptive_path`). An earlier version started from a Laplace fit, which diverged for the 2PL on LSAT6 (slopes to 1e45); starting from the starting values gives mirt's −2466.653 there. The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 5.5 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3 s, and on 5.13 (LMS) from 90 s to 14 s, with the same log-likelihoods. `random` variables stay in the Laplace layer; `bayes = TRUE` still uses `sr_grid`.
 
 Case-wise results: `jaba_casewise(fit, q = 7)` splits the marginal log-likelihood into one term per independent unit and differentiates each term with respect to the outer parameters. A unit is the smallest group of latent variables (`random`, `sr`, `marginalize`) that the data connect: the persons when each person has a theta, the schools when students are nested in schools. Each unit's integral uses adaptive Gauss–Hermite quadrature, centered at the unit's Laplace mode and scaled by its posterior covariance; `q = 1` is the Laplace approximation. The result holds the per-unit log-likelihoods, the scores, the EAPs and posterior SDs of the latent variables, and the individual parameter contributions (IPC, `par + n H^{-1} score_i`). `jaba_ipcr(fit, covariates)` regresses the IPCs on unit covariates (IPC regression, Arnold et al., 2020). Checks: for a 2PL the scores and EAPs equal `mirt::estfun()` and `mirt::fscores()` (differences below 1e-5); for a random-intercept model and a latent class model the per-unit log-likelihoods and scores equal the closed forms; in the Poisson growth model of Mplus UG 6.6 (two latent variables per person) the per-person terms sum to the fitted log-likelihood with q = 15. Latent variables with `map`, and units with many latent dimensions at large `q` (the grid has `q^d` points), are not supported.
 

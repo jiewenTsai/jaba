@@ -3,25 +3,15 @@
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
                      map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
-                     dcat_sum_one = FALSE, sr_adaptive = FALSE) {
+                     dcat_sum_one = FALSE, sr_adaptive = FALSE, nimble_model = NULL) {
   # pd_par：fixed 裡的正定矩陣參數（例如 ibpsi[1:3, 1:3, 1] ~ dwish(...)），用 log-Cholesky 估計：
   #   每個 p × p 節點 p(p + 1)/2 個參數，M = L L'，L 下三角、對角在 log 尺度
   # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
   # integrate：直接給 MakeADFun 的 integrate 清單（例如 TMB::SR(1:K, discrete = TRUE)），會覆蓋 sr_grid
-  t0 <- proc.time()[["elapsed"]]
-  # userEnv 預設是呼叫者的框架（這裡就是 jaba_build 的框架）；nimble 會把模式留在全域登記，
-  # 框架因此回收不了，連帶 obj 與內層帶子一直佔著記憶體（實測每個模式約 1 GB）。改指到 globalenv。
-  # nimble 不論 userEnv 為何，每個模式都在 globalenv 定義幾個 R5 類別（.__C__...），methods 的
-  # .classTable 也會快取一份；不清掉會留在使用者的工作區，每個模式約 4 MB 回收不了。
-  # 模式物件被回收後，下一次建模式時用 removeClass() 連快取一起移除（rm() 清不到快取）
-  remove_pending_classes()
-  ensure_jaba_dists(code)
-  class_before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
-  m <- suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
-    check = FALSE, calculate = FALSE, userEnv = globalenv()))
-  class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
-  release_nimble_classes(m, class_new)
-  sec_parse <- proc.time()[["elapsed"]] - t0
+  # nimble_model：jaba() 自動分層時已經建好的 nimble 模式（list(m =, sec =)），不再重建
+  if (is.null(nimble_model)) nimble_model <- make_nimble_model(code, constants, data, inits)
+  m <- nimble_model$m
+  sec_parse <- nimble_model$sec
   check_layers(m, data, fixed, random, sr, marginalize, log_par, pd_par)
   check_missing(m, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
@@ -602,6 +592,44 @@ remove_pending_classes <- function() {
   invisible(length(classes))
 }
 
+# 解析 BUGS 碼成 nimble 模式（不編譯）
+make_nimble_model <- function(code, constants, data, inits) {
+  t0 <- proc.time()[["elapsed"]]
+  # userEnv 預設是呼叫者的框架；nimble 會把模式留在全域登記，
+  # 框架因此回收不了，連帶 obj 與內層帶子一直佔著記憶體（實測每個模式約 1 GB）。改指到 globalenv。
+  # nimble 不論 userEnv 為何，每個模式都在 globalenv 定義幾個 R5 類別（.__C__...），methods 的
+  # .classTable 也會快取一份；不清掉會留在使用者的工作區，每個模式約 4 MB 回收不了。
+  # 模式物件被回收後，下一次建模式時用 removeClass() 連快取一起移除（rm() 清不到快取）
+  remove_pending_classes()
+  ensure_jaba_dists(code)
+  class_before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
+  m <- tryCatch(suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
+    check = FALSE, calculate = FALSE, userEnv = globalenv())), error = function(e) {
+    # nimble 的訊息（「is indexing information provided via 'constants'?」）不好懂：直接說缺了哪個大小
+    absent <- setdiff(loop_size_names(code), c(names(data), names(constants)))
+    if (length(absent) > 0) {
+      stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
+        paste(absent, collapse = ", "), absent[1]), call. = FALSE)
+    }
+    stop(e)
+  })
+  class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
+  release_nimble_classes(m, class_new)
+  list(m = m, sec = proc.time()[["elapsed"]] - t0)
+}
+
+# for 迴圈範圍裡用到的名稱（例如 1:N 的 N）
+loop_size_names <- function(code) {
+  out <- character()
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("for"))) out <<- c(out, all.vars(e[[3]]))
+    for (a in as.list(e)[-1]) walk(a)
+  }
+  walk(code)
+  unique(out)
+}
+
 # nimble 節點名稱 → 變數內的線性位置
 node_index <- function(m, var, nodes) {
   dims <- dim(m[[var]])
@@ -660,7 +688,8 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   stoch_vars <- unique(sub("\\[.*$", "", stoch_nodes))
   loose <- setdiff(stoch_vars, c(placed, names(data)))
   # 不影響資料的節點（例如預測用的 y_new）不必分層：它們的密度積分為 1
-  affects_data <- vapply(loose, \(v) length(m$getDependencies(v, dataOnly = TRUE)) > 0, logical(1))
+  affects_data <- vapply(loose, \(v) length(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE)) > 0,
+    logical(1))
   loose <- loose[affects_data]
   if (length(loose) > 0) {
     stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",

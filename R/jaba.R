@@ -69,12 +69,34 @@ jaba_register <- function(dist = list(), fun = list()) {
 #' @param integrate Optional `integrate` list passed to `MakeADFun()`.
 #' @param sr_adaptive Optional number of points q per dimension. The `sr`
 #'   variables are then integrated by adaptive Gauss–Hermite quadrature
-#'   instead of the fixed `sr_grid`: [jaba_ml()] first fits with the Laplace
-#'   approximation, then centers a q-point grid per unit at the Laplace mode,
-#'   scaled by the posterior covariance, and refits; the centers are updated
-#'   until the log-likelihood changes by less than 1e-6 (at most 5 rounds).
+#'   instead of the fixed `sr_grid`: [jaba_ml()] centers a q-point grid per
+#'   unit at the posterior mode, scaled by the posterior covariance, fits,
+#'   and moves the centers to the modes under the new estimates; this is repeated
+#'   until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
+#'   first round is centered at the modes under the starting values.
 #'   Much faster than a fine fixed grid when each unit has two or more `sr`
 #'   dimensions.
+#' @param latent The simple interface. Used when none of `fixed`, `random`,
+#'   `sr` and `marginalize` is given. Name the latent variables (one value per
+#'   person, group or unit, such as `theta` or a random intercept `u`) as a
+#'   character vector; jaba then
+#'   * splits `data` into data (variables on the left of `~`) and constants,
+#'     so one list (or a data frame) is enough;
+#'   * also treats as latent every unknown whose distribution depends on other
+#'     unknowns (`u[s] ~ dnorm(0, sd = tau)`), every discrete unknown
+#'     (`z[i] ~ dcat(...)`) and the missing values of modeled data;
+#'   * estimates all other unknowns with a distribution (`fixed`), on the log
+#'     scale when the distribution is positive and by log-Cholesky for
+#'     `dwish`;
+#'   * integrates continuous latent variables by adaptive quadrature
+#'     (`sr_adaptive = 10`) when the independent units have one or two
+#'     dimensions, and by Laplace (`random`) otherwise; discrete ones are
+#'     summed exactly (`marginalize`). With `bayes = TRUE`, a fixed `sr_grid`
+#'     is used for latent variables with a known prior scale and Laplace for
+#'     the rest;
+#'   * picks starting values from the priors when `inits` are missing.
+#'   A named list such as `list(sr = "theta", random = "item")` chooses the
+#'   method yourself. `print()` of the model or fit shows what was chosen.
 #' @param map Optional `map` list passed to `MakeADFun()`.
 #' @param silent Passed to `MakeADFun()`.
 #' @param bayes If `TRUE`, the priors of the `fixed` variables and the
@@ -95,12 +117,12 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
                  random = character(), sr = character(), marginalize = character(),
                  pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
                  sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
-                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL) {
+                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL, latent = NULL) {
   # 原始輸入留著：jaba_elgm()、jaba_mcmc() 需要 bayes = TRUE 時，照同樣的設定重建
   input <- list(code = code, data = data, constants = constants, inits = inits, fixed = fixed, random = random,
     sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one,
-    sr_adaptive = sr_adaptive)
+    sr_adaptive = sr_adaptive, latent = latent)
   source_info <- list(type = "bugs")
   if (is.character(code)) code <- bugs_text_to_code(code)
   if (inherits(code, "jaba_bugs")) {
@@ -116,6 +138,38 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     if (length(pd_par) == 0) pd_par <- intersect(spec$layers$pd_par, fixed)
     code <- spec$code
   }
+  # 簡易介面：沒有指定任何一層時，jaba 自己分（見 frontend.R）
+  nimble_model <- NULL
+  auto <- NULL
+  if (length(c(fixed, random, sr, marginalize)) == 0) {
+    sp <- split_inputs(code, data, constants)
+    data <- sp$data
+    constants <- sp$constants
+    nimble_model <- make_nimble_model(code, constants, data, inits)
+    m <- nimble_model$m
+    if (is.list(latent)) {
+      ok <- c("sr", "random", "marginalize")
+      if (is.null(names(latent)) || !all(names(latent) %in% ok)) {
+        stop("jaba: a list `latent` must be named by method: list(sr = ..., random = ..., marginalize = ...)",
+          call. = FALSE)
+      }
+      auto <- auto_layers(m, names(data), unlist(latent, use.names = FALSE), bayes)
+      user_all <- unlist(latent, use.names = FALSE)
+      auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
+      auto$sr_adaptive <- NULL
+    } else {
+      auto <- auto_layers(m, names(data), as.character(latent), bayes)
+    }
+    fixed <- auto$fixed
+    random <- auto$random
+    sr <- auto$sr
+    marginalize <- auto$marginalize
+    if (length(log_par) == 0) log_par <- auto$log_par
+    if (length(pd_par) == 0) pd_par <- auto$pd_par
+    if (is.null(sr_adaptive) && is.null(integrate)) sr_adaptive <- auto$sr_adaptive
+    fill_inits(m, fixed)
+    warn_many_fixed(m, fixed, names(data))
+  }
   if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
   if (!is.null(sr_adaptive)) {
     if (length(sr) == 0) stop("jaba: `sr_adaptive` needs variables in `sr`", call. = FALSE)
@@ -126,7 +180,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
     sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
     marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one,
-    sr_adaptive = !is.null(sr_adaptive))
+    sr_adaptive = !is.null(sr_adaptive), nimble_model = nimble_model)
   bounds <- default_bounds(br, fixed, c(log_par, br$simplex_par), pd_par)
   n_par <- length(br$obj$par)
   for (b in c("lower", "upper")) {
@@ -142,7 +196,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),
-    bayes = bayes, input = input, sr_adaptive = sr_adaptive,
+    bayes = bayes, input = input, sr_adaptive = sr_adaptive, auto = auto,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
     size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
@@ -206,7 +260,10 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' Two rounds of `nlminb()` (relative tolerance 1e-10, then 1e-14), within the
 #' model's bounds. No Hessian is computed.
 #'
-#' @param model A `jaba_model`.
+#' @param model A `jaba_model`, or BUGS code (then the model is built by
+#'   `jaba(model, data, ...)` first, so `jaba_ml(code, data, latent = "theta")`
+#'   is one step).
+#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
 #' @param start Optional start vector for `model$obj$par`.
 #' @param control Extra `nlminb()` control settings.
 #' @param check_grid Check the range of the `sr` grid by rebuilding the model
@@ -218,7 +275,8 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   above 1e-4).
 #' @return An object of class `jaba_fit`.
 #' @export
-jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
+jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL) {
+  model <- model_or_build(model, data, list(...), "jaba_ml")
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
   }
@@ -476,21 +534,23 @@ summary.jaba_fit <- function(object, ...) {
   out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,
     se_orig = unname(se_orig), row.names = NULL)
   if (length(at_bound) > 0) {
-    warning(sprintf(paste0("summary.jaba_fit: %s stopped at the limit of its parameter space (`lower`/`upper`), ",
-      "for example a standard deviation of 0. The usual SE does not apply there, so it is NA; the other SEs treat it ",
-      "as fixed. A test of the boundary value needs a boundary-aware reference such as a chi-bar-square mixture."),
+    warning(sprintf(paste0("summary.jaba_fit: %s stopped at the edge of its allowed range (for example a ",
+      "standard deviation of 0, or a probability of 0 or 1). Its SE cannot be computed there, so it is NA; the other ",
+      "SEs treat it as fixed. (A test of the edge value needs a boundary-aware reference such as a chi-bar-square ",
+      "mixture.)"),
       paste(labels[at_bound], collapse = ", ")), call. = FALSE)
   }
   if (length(ridge) > 0) {
     warning(sprintf(paste0("summary.jaba_fit: %s are not identified by the data, or nearly so (their estimates are ",
-      "almost perfectly correlated, so the likelihood is flat along a ridge); their SEs are NA. Fix one of them ",
-      "(a constant or `map`), add data that separates them, or add priors (bayes = TRUE)."),
+      "almost perfectly correlated, so the likelihood is flat along a ridge); their SEs are NA. Check that the model ",
+      "is identified (for example, fix the latent variance to 1 when loadings are free), fix one of them to a ",
+      "constant, or use priors with jaba_elgm()."),
       paste(labels[ridge], collapse = ", ")), call. = FALSE)
   }
   if (length(boundary) > 0) {
     warning(sprintf(paste0("summary.jaba_fit: the Hessian is singular in the direction of %s (estimates at or near a ",
       "boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. ",
-      "Fix them with `map`, or add priors (bayes = TRUE)."), paste(labels[boundary], collapse = ", ")),
+      "This is common in latent class models with small classes; fewer classes, or priors with jaba_elgm(), avoid it."), paste(labels[boundary], collapse = ", ")),
       call. = FALSE)
   }
   if (length(c(at_bound, ridge, boundary)) == 0 && !isTRUE(sdr$pdHess)) {
@@ -769,8 +829,7 @@ jaba_code <- function(model) {
 print.jaba_model <- function(x, ...) {
   cat("jaba model (", x$source$type, " source; objective: ",
     if (isTRUE(x$bayes)) "-log posterior" else "-log likelihood", ")\n", sep = "")
-  lay <- x$layers
-  for (nm in names(lay)) if (length(lay[[nm]]) > 0) cat(sprintf("  %-11s %s\n", nm, paste(lay[[nm]], collapse = ", ")))
+  describe_layers(x)
   cat(sprintf("  nodes %d; vectorized lines %d; row loops %d\n", x$size[["nodes"]], x$size[["vectorized"]],
     x$size[["row_loops"]]))
   cat(sprintf("  seconds: parse %.2f, generate %.2f, tape %.2f\n", x$timing[["parse"]], x$timing[["generate"]],
@@ -784,6 +843,13 @@ print.jaba_fit <- function(x, ...) {
   label <- if (isTRUE(x$model$bayes)) "jaba posterior mode (MAP): -log post" else "jaba ML fit: -logLik"
   cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
     x$max_grad, x$sec_fit))
+  describe_layers(x$model)
+  if (is.finite(x$max_grad) && x$max_grad > 1e-3) {
+    cat("  note: the gradient is not near 0, so this may not be the maximum. Common causes: a probability\n",
+      "  estimated at 0 or 1, or a parameter running off to infinity. Check summary() and jaba_values().\n", sep = "")
+  }
+  if (x$convergence != 0) cat("  note: the optimizer did not report convergence; try other `inits`\n")
+  cat("  summary() for estimates and standard errors\n")
   invisible(x)
 }
 

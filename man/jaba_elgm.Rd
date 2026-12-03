@@ -6,6 +6,8 @@
 \usage{
 jaba_elgm(
   model,
+  data = NULL,
+  ...,
   k = 3,
   grid = c("product", "sparse"),
   start = NULL,
@@ -15,7 +17,10 @@ jaba_elgm(
 }
 \arguments{
 \item{model}{A model from \code{jaba()}. If it was built with \code{bayes = FALSE},
-it is rebuilt with \code{bayes = TRUE} (a message says so).}
+it is rebuilt with \code{bayes = TRUE} (a message says so). Or BUGS code: the
+model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
+
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
 
 \item{k}{Quadrature points per dimension (product grid) or level (sparse
 grid).}

@@ -6,6 +6,8 @@
 \usage{
 jaba_mcmc(
   model,
+  data = NULL,
+  ...,
   method = c("mh", "stan", "gibbs"),
   iter = NULL,
   warmup = NULL,
@@ -17,13 +19,19 @@ jaba_mcmc(
   start = NULL,
   control = list(),
   mh_steps = 1,
-  max_models = 500,
-  ...
+  max_models = 500
 )
 }
 \arguments{
 \item{model}{A model from \code{jaba()}. If it was built with \code{bayes = FALSE},
-it is rebuilt with \code{bayes = TRUE} (a message says so).}
+it is rebuilt with \code{bayes = TRUE} (a message says so). Or BUGS code: the
+model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
+
+\item{data}{Data when \code{model} is BUGS code.}
+
+\item{...}{When \code{model} is BUGS code: other \code{\link[=jaba]{jaba()}} arguments (such as
+\code{latent}). When \code{model} is built: for \code{"stan"}, further arguments for
+\code{tmbstan()} (for example \code{cores}).}
 
 \item{method}{\code{"mh"}, \code{"stan"} or \code{"gibbs"}.}
 
@@ -51,9 +59,6 @@ discrete parameter, for example \code{list(cp = 1:20)}.}
 iteration.}
 
 \item{max_models}{For \code{"gibbs"}: refuse more combinations than this.}
-
-\item{...}{For \code{"stan"}: further arguments for \code{tmbstan()} (for example
-\code{cores}).}
 }
 \value{
 An object of class \code{jaba_bayes} with the draws (\verb{$draws}, on the

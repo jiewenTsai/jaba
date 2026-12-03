@@ -323,14 +323,17 @@ adaptive_obj <- function(model, par, q) {
 }
 
 # jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
-adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 5, tol = 1e-6) {
+adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6) {
   t0 <- proc.time()[["elapsed"]]
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查
   base$input$integrate <- list()
-  fit <- jaba_ml(base, start = start, control = control)
-  ll_path <- c(laplace = -fit$nll)
+  # 不先做 Laplace 估計：θ 資訊少時（例如 LSAT6 的 2PL）Laplace 的外層會發散（a → 1e45），
+  # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
+  # 在那裡放求積點、估計，再換中心，直到概似不再改變
+  fit <- list(par = if (is.null(start)) base$obj$par else start)
+  ll_path <- numeric()
   prev <- -Inf
   for (r in seq_len(max_rounds)) {
     m_r <- base

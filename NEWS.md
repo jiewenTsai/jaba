@@ -1,5 +1,22 @@
 # jaba (development version)
 
+- Simple interface: `jaba_ml(code, data, latent = "theta")` builds and fits
+  in one call (also `jaba_elgm()`, `jaba_mcmc()`). One list holds data and
+  constants (split by whether a name is on the left of `~`; factors become
+  codes); starting values come from the priors; unknowns whose distribution
+  involves other unknowns, discrete unknowns and missing values are latent
+  without being named; jaba picks adaptive quadrature, Laplace or the exact
+  sum, and positive or `dwish` parameters get log or log-Cholesky scales.
+  `print()` lists how each unknown is handled and notes a large gradient. A
+  per-person unknown with a known prior that is left as a parameter warns.
+  A missing loop size is named in the error. Tutorial `tutorials/quickstart.md`
+  (and `quickstart-zh.md`), revised after two rounds with undergraduate testers.
+- `sr_adaptive` starts from the starting values instead of a Laplace fit,
+  which diverged for the 2PL on LSAT6.
+- Hyperparameters that reach the data only through other unknowns
+  (`tau` in `u ~ dnorm(0, sd = tau)`) are now required to be in a layer.
+- Plainer `summary()` warnings for boundary and unidentified parameters.
+
 - `jaba(sr_adaptive = q)`: adaptive Gauss–Hermite quadrature for `sr`
   variables (Laplace start, per-unit centers and scales, re-centered until
   the log-likelihood is stable). Mplus UG 6.6: 17.7 s to 3.7 s; 5.13: 90 s

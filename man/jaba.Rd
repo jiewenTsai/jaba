@@ -23,7 +23,8 @@ jaba(
   silent = TRUE,
   bayes = FALSE,
   dcat_sum_one = FALSE,
-  sr_adaptive = NULL
+  sr_adaptive = NULL,
+  latent = NULL
 )
 }
 \arguments{
@@ -65,12 +66,37 @@ Index nodes in \code{marginalize} are always normalized.}
 
 \item{sr_adaptive}{Optional number of points q per dimension. The \code{sr}
 variables are then integrated by adaptive Gauss–Hermite quadrature
-instead of the fixed \code{sr_grid}: \code{\link[=jaba_ml]{jaba_ml()}} first fits with the Laplace
-approximation, then centers a q-point grid per unit at the Laplace mode,
-scaled by the posterior covariance, and refits; the centers are updated
-until the log-likelihood changes by less than 1e-6 (at most 5 rounds).
+instead of the fixed \code{sr_grid}: \code{\link[=jaba_ml]{jaba_ml()}} centers a q-point grid per
+unit at the posterior mode, scaled by the posterior covariance, fits,
+and moves the centers to the modes under the new estimates; this is repeated
+until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
+first round is centered at the modes under the starting values.
 Much faster than a fine fixed grid when each unit has two or more \code{sr}
 dimensions.}
+
+\item{latent}{The simple interface. Used when none of \code{fixed}, \code{random},
+\code{sr} and \code{marginalize} is given. Name the latent variables (one value per
+person, group or unit, such as \code{theta} or a random intercept \code{u}) as a
+character vector; jaba then
+\itemize{
+\item splits \code{data} into data (variables on the left of \code{~}) and constants,
+so one list (or a data frame) is enough;
+\item also treats as latent every unknown whose distribution depends on other
+unknowns (\code{u[s] ~ dnorm(0, sd = tau)}), every discrete unknown
+(\code{z[i] ~ dcat(...)}) and the missing values of modeled data;
+\item estimates all other unknowns with a distribution (\code{fixed}), on the log
+scale when the distribution is positive and by log-Cholesky for
+\code{dwish};
+\item integrates continuous latent variables by adaptive quadrature
+(\code{sr_adaptive = 10}) when the independent units have one or two
+dimensions, and by Laplace (\code{random}) otherwise; discrete ones are
+summed exactly (\code{marginalize}). With \code{bayes = TRUE}, a fixed \code{sr_grid}
+is used for latent variables with a known prior scale and Laplace for
+the rest;
+\item picks starting values from the priors when \code{inits} are missing.
+A named list such as \code{list(sr = "theta", random = "item")} chooses the
+method yourself. \code{print()} of the model or fit shows what was chosen.
+}}
 }
 \value{
 An object of class \code{jaba_model}.

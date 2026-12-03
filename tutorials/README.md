@@ -1,4 +1,9 @@
-# Comparison tutorials
+# Tutorials
+
+Start with the [quick start](quickstart.md) ([中文](quickstart-zh.md)): regression, lmer and glmer
+models, Rasch, 2PL and latent classes with the simple interface `jaba_ml(code, data, latent = ...)`.
+
+## Comparison tutorials
 
 Each tutorial fits one model twice: with a specialized package and with jaba, from a BUGS
 model. It compares the estimates, the standard errors and the time, and shows which layer each
