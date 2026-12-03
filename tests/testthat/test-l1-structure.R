@@ -252,6 +252,33 @@ test_that("a large-scale covariate is not mistaken for a runaway estimate", {
   expect_equal(sm$se[1:2], unname(se_lm), tolerance = 1e-4)
 })
 
+test_that("SEs with a Laplace layer do not depend on the scale of a covariate", {
+  # x 乘 1e5 時 beta1 約 1e-5：optimHess 的固定步長 1e-3（sdreport 預設）讓 SE 多 6 倍，
+  # numDeriv 對 |x| < 1.8e-5 的固定步長 1e-4 讓 SE 少 6%（實測）
+  set.seed(3)
+  n_group <- 30
+  group <- rep(seq_len(n_group), each = 20)
+  x <- rnorm(600)
+  u <- rnorm(n_group, 0, 0.8)
+  y <- rbinom(600, 1, plogis(-0.5 + x + u[group]))
+  code <- nimbleCode({
+    beta0 ~ dnorm(0, sd = 10)
+    beta1 ~ dnorm(0, sd = 10)
+    sigma ~ dunif(0, 10)
+    for (g in 1:G) u[g] ~ dnorm(0, sd = sigma)
+    for (i in 1:N) y[i] ~ dbern(ilogit(beta0 + beta1 * x[i] + u[group[i]]))
+  })
+  fit_se <- function(scale) {
+    md <- jaba(code, data = list(y = y, x = x * scale), constants = list(N = 600, G = n_group, group = group),
+      inits = list(beta0 = 0, beta1 = 0, sigma = 1, u = rep(0, n_group)), fixed = c("beta0", "beta1", "sigma"),
+      random = "u")
+    summary(jaba_ml(md))$se
+  }
+  se_1 <- fit_se(1)
+  se_big <- fit_se(1e5)
+  expect_equal(se_big * c(1, 1e5, 1), se_1, tolerance = 1e-4)
+})
+
 test_that("separation in reference coding is reported for both coefficients", {
   grp <- rep(1:2, each = 40)
   y <- c(rep(1, 40), rep(c(1, 0, 0, 1), 10))

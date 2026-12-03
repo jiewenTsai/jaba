@@ -301,13 +301,18 @@ summary.jaba_fit <- function(object, ...) {
   at_bound <- which(at_bound(object$par, model$lower, model$upper))
   boundary <- integer()
   ridge <- integer()
-  sdr <- if (length(at_bound) == 0) quiet_sdreport(model$obj, object$par) else NULL
+  h <- NULL
+  sdr <- NULL
+  if (length(at_bound) == 0) {
+    h <- outer_hessian(model$obj, object$par)
+    sdr <- quiet_sdreport(model$obj, object$par, h)
+  }
   se <- if (is.null(sdr)) rep(NA_real_, length(est)) else suppressWarnings(sqrt(diag(sdr$cov.fixed)))
   if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
     # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
     # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
     # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
-    fb <- boundary_se(model$obj, object$par, fixed_idx = at_bound)
+    fb <- boundary_se(model$obj, object$par, fixed_idx = at_bound, h_full = h)
     se <- fb$se
     boundary <- fb$boundary
     ridge <- fb$ridge
@@ -346,8 +351,8 @@ summary.jaba_fit <- function(object, ...) {
 
 # sdreport 對 SR 與 Laplace 混用的模式會警告「Cannot mix inner and outer integration methods」；
 # 這只影響隨機效果的 SE（jaba 不報），固定參數的 SE 不受影響，所以只把這一則吞掉
-quiet_sdreport <- function(obj, par) {
-  withCallingHandlers(RTMB::sdreport(obj, par.fixed = par),
+quiet_sdreport <- function(obj, par, hessian = NULL) {
+  withCallingHandlers(RTMB::sdreport(obj, par.fixed = par, hessian.fixed = hessian),
     warning = function(w) {
       if (grepl("Cannot mix inner and outer integration", conditionMessage(w))) invokeRestart("muffleWarning")
     })
@@ -376,7 +381,7 @@ ill_conditioned <- function(cov, tol = 1e-7, tol_ridge = 1e-4) {
 # 邊界解的 SE：數值 Hessian（對梯度做差分）→ 特徵分解 → 近零方向上權重大的參數視為固定
 # fixed_idx：停在 lower/upper 上的參數，不對它們微分（避免跨出界限），直接視為固定
 # 先看未縮放的近零特徵值（boundary：參數跑向無限遠），再看縮放後的近零特徵值（ridge：幾乎共線）
-boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge = 1e-4) {
+boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge = 1e-4, h_full = NULL) {
   n_par <- length(par)
   free <- setdiff(seq_len(n_par), fixed_idx)
   se <- rep(NA_real_, n_par)
@@ -386,7 +391,14 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
     full[free] <- x
     as.numeric(obj$gr(full))[free]
   }
-  h <- numDeriv::jacobian(gr_free, par[free])
+  # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
+  h <- if (!is.null(h_full)) {
+    h_full[free, free, drop = FALSE]
+  } else if (length(obj$env$random) == 0) {
+    obj$he(par)[free, free, drop = FALSE]
+  } else {
+    scaled_hessian(gr_free, par[free])
+  }
   h <- (h + t(h)) / 2
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
     eg <- eigen(mat, symmetric = TRUE)
@@ -421,6 +433,57 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
     if (!is.null(cov_keep)) se[free[keep]] <- suppressWarnings(sqrt(diag(cov_keep)))
   }
   list(se = se, boundary = free[boundary], ridge = free[ridge])
+}
+
+# 數值 Hessian（對梯度做中心差分），每個參數的步長跟著它自己的尺度走。
+# numDeriv 對 |x| < 1.8e-5 的參數用絕對步長 1e-4，optimHess（sdreport 對有 random 的模式用它）
+# 用絕對步長 1e-3；參數的 SE 遠小於這些步長時，梯度在一步之內就彎了，曲率被低估。
+# 實測：GLMM 的 x 乘 1e5，beta1 = 1.45e-5，numDeriv 的 SE 少 6%，sdreport 的 SE 多 6 倍。
+# 做法：從 1e-3 * max(|x|, 1) 開始，步長每次除以 10，直到相鄰兩次的曲率差不到 1%，用較小的那個步長。
+# 曲率對步長不一定單調（同一例在 100、10、1 個 SE 的步長上先升後降），所以看的是「穩定了沒」。
+# 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡
+scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) {
+  n <- length(x)
+  g_at <- function(z) as.numeric(gr(z))
+  curvature <- function(k, step_k) {
+    e <- replace(numeric(n), k, step_k)
+    abs(g_at(x + e)[k] - g_at(x - e)[k]) / (2 * step_k)
+  }
+  step0 <- start * pmax(abs(x), 1)
+  step <- step0
+  for (k in seq_len(n)) {
+    s <- step0[k]
+    c_prev <- curvature(k, s)
+    settled <- FALSE
+    for (i in seq_len(max_shrink)) {
+      c_next <- curvature(k, s / 10)
+      if (!is.finite(c_prev) || !is.finite(c_next)) break
+      s <- s / 10
+      if (abs(c_next - c_prev) <= rel_tol * max(c_next, c_prev)) {
+        settled <- TRUE
+        break
+      }
+      c_prev <- c_next
+    }
+    step[k] <- if (settled) s else step0[k]
+  }
+  h <- vapply(seq_len(n), \(k) {
+    e <- replace(numeric(n), k, step[k])
+    (g_at(x + e) - g_at(x - e)) / (2 * step[k])
+  }, numeric(n))
+  h <- matrix(h, n, n)
+  (h + t(h)) / 2
+}
+
+# 外層參數的 Hessian：沒有 random 時用 AD 的精確 Hessian，有 random 時用 scaled_hessian
+outer_hessian <- function(obj, par) {
+  if (length(obj$env$random) == 0) {
+    h <- obj$he(par)
+    return((h + t(h)) / 2)
+  }
+  h <- scaled_hessian(obj$gr, par)
+  invisible(obj$fn(par))
+  h
 }
 
 # 沿近零特徵方向 vec（曲率 val）往兩邊各走一步，判斷是不是「跑向無限遠」：

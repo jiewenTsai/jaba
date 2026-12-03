@@ -137,7 +137,13 @@ jaba() 建模時會檢查：
 
 沒放進任何一層的未知量會被當成常數。所以 jaba() 遇到這種情況會報錯，請你決定它的歸屬，或改放 `constants`。只用來預測、不影響資料的節點（例如 `y_new`）不需要分層。
 
-`summary()` 的 SE 遇到三種情況會給 NA 並警告，其他參數的 SE 照常算（把這些參數當作固定）：
+`summary()` 的 SE 來自外層參數的 Hessian：
+- 沒有 `random`／`sr` 時用 AD 的精確 Hessian。
+- 有的話，對 AD 梯度做中心差分，每個參數的步長從 1e−3·max(|x|, 1) 開始每次除以 10，直到相鄰兩次的曲率差不到 1%。算好的 Hessian 再交給 `sdreport()`。
+- 為什麼不用 `sdreport()` 預設的 `optimHess`：它的步長固定是 1e−3，參數的 SE 遠小於 1e−3 時會算錯。實測（GLMM，x 乘 1e5，β1 約 1e−5）：`optimHess` 的 SE 多 6 倍，numDeriv 少 6%；新做法和 x 標準化的結果一致到 1e−5。一般尺度下新舊 SE 差不到 6e−6，`summary()` 的時間約變成 2.5 倍（交叉三層 0.5 → 1.3 秒）。
+- `jaba_elgm()` 的 AGHQ Hessian 也用同一個做法。
+
+SE 遇到三種情況會給 NA 並警告，其他參數的 SE 照常算（把這些參數當作固定）：
 
 | 情況 | 例子 | 判準 |
 |---|---|---|
@@ -319,7 +325,7 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
   2. 以 Laplace 眾數的殘差相關乘 0.8 作為 ρ 的起點，再估全部參數。
 - **`marginalize` 一次只能一個索引節點**，而且它的先驗必須是 `dcat()`。
 - **貝氏外層的起點。** `jaba_elgm()`／`jaba_mcmc()` 預設先跑 `jaba_ml()`（blavaan 有殘差共變時走兩階段），再在 u 尺度重新找眾數。
-- **AGHQ 的 Hessian 用 numDeriv 對 AD 梯度做數值差分**，所以外層 d 大時要做 d 次梯度計算。
+- **外層 Hessian 是對 AD 梯度做數值差分**（`summary()` 與 AGHQ 都是），每個參數要先找步長，約 4d 到 2(max_shrink + 1)d 次梯度計算，外層 d 大時慢。
 - **錄帶時間隨節點數增加。** 每列一個迴圈的寫法（例如列的參數不同的 `dmnorm`）沒辦法完全向量化。
 
 ## 之後可以做

@@ -51,10 +51,8 @@ outer_ff <- function(model) {
   tr <- outer_transform(model$lower, model$upper)
   fn <- function(u) -obj$fn(tr$to_x(u)) + tr$log_jac(u)
   gr <- function(u) -as.vector(obj$gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
-  he <- function(u) {
-    h <- numDeriv::jacobian(gr, u)
-    (h + t(h)) / 2
-  }
+  # 步長跟著每個參數的尺度走（見 jaba.R 的 scaled_hessian）
+  he <- function(u) scaled_hessian(gr, u)
   list(ff = list(fn = fn, gr = gr, he = he), transform = tr)
 }
 
