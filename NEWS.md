@@ -1,3 +1,25 @@
+# jaba (development version)
+
+- Probit and complementary log-log links are computed on the eta scale:
+  `dbern`/`dbin` with `phi()`/`iprobit()` use log Phi from
+  `pnorm(log.p = TRUE)`, and with `icloglog()` use log(1 - p) = -exp(eta).
+  Hand-written logistic functions (`1 / (1 + exp(-E))`,
+  `exp(E) / (1 + exp(E))`) are recognized as `ilogit()`.
+- The outer Hessian is exact AD when there is no Laplace layer (only `sr`
+  and `marginalize`), in `summary()` and in AGHQ (carried to the
+  unconstrained scale by the chain rule). With a Laplace layer it is still
+  numerical differences of the AD gradient, since TMB has no Hessian for
+  the Laplace approximation.
+- `summary()` inverts the Hessian directly instead of calling
+  `sdreport()`.
+- Faster code for large models: self-referencing declarations (cumulative
+  sums over categories) are vectorized level by level, constant-range sums
+  and log-sum-exps (`sum(x[p, i, 1:K])`, softmax denominators) are
+  expanded, and the sr grid check recomputes only the nodes it probes.
+  TPPCM with 2400 persons: build 34 -> 8.5 s, `jaba_ml()` 24 -> 0.6 s,
+  `summary()` 46 -> 1 s.
+- LICENSE.md (GPL-3) added.
+
 # jaba 0.3.0 (2026-12-03)
 
 ## API

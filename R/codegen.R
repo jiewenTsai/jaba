@@ -15,6 +15,32 @@ expr_vectorizable <- function(e) {
 }
 
 # 把索引變數換成向量常數，二維以上的索引改成 cbind 矩陣索引
+# 常數範圍的加總展開成逐項：sum(X[p, i, 1:4]) → X[p, i, 1] + ... + X[p, i, 4]，
+# .lse(X[p, i, 1:4]) → .lse_n(X[p, i, 1], ..., X[p, i, 4])。展開後就能向量化（每項是一個 cbind 索引）。
+# 範圍的端點要能在常數環境 env 算出（例如 1:4、1:K）；含迴圈索引（1:K[i]）的不展開
+expand_ranges <- function(e, env) {
+  if (!is.call(e)) return(e)
+  for (i in seq_along(e)[-1]) {
+    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- expand_ranges(e[[i]], env)
+  }
+  fn <- as.character(e[[1]])[1]
+  if (!fn %in% c("sum", ".lse") || length(e) != 2) return(e)
+  arg <- e[[2]]
+  if (!is.call(arg) || !identical(arg[[1]], as.name("[")) || !is.name(arg[[2]])) return(e)
+  idx <- as.list(arg)[-(1:2)]
+  is_range <- vapply(idx, \(i) is.call(i) && identical(i[[1]], as.name(":")), logical(1))
+  if (sum(is_range) != 1) return(e)
+  pos <- which(is_range)
+  vals <- tryCatch(eval(idx[[pos]], env), error = function(err) NULL)
+  if (is.null(vals) || !is.numeric(vals) || length(vals) == 0 || length(vals) > 200) return(e)
+  terms <- lapply(vals, \(v) {
+    one <- arg
+    one[[pos + 2]] <- as.integer(v)
+    one
+  })
+  if (fn == ".lse") return(as.call(c(list(as.name(".lse_n")), terms)))
+  Reduce(\(acc, t) call("+", acc, t), terms[-1], terms[[1]])
+}
 vectorize_expr <- function(e, sub) {
   if (is.name(e)) {
     nm <- as.character(e)
@@ -194,7 +220,9 @@ link_vars <- function(decls, exclude = character()) {
     cand <- unique(tgt[must])
     setdiff(cand, c(unique(tgt[!good]), exclude))
   }
-  lv_logit <- all_decls(\(v) unary(v, c("ilogit", "expit")))
+  lv_logit <- all_decls(\(v) unary(normalize_logistic(v), c("ilogit", "expit")))
+  lv_probit <- all_decls(\(v) unary(v, c("phi", "iprobit")))
+  lv_cloglog <- all_decls(\(v) unary(v, "icloglog"))
   is_pos_const <- function(v) is.numeric(v) && length(v) == 1 && v > 0
   lv_exp <- all_decls(\(v) unary(v, "exp") || is_pos_const(v), \(v) unary(v, "exp"))
   is_softmax <- function(v) {
@@ -206,7 +234,8 @@ link_vars <- function(decls, exclude = character()) {
     is_x(num) && unary(den, "sum") && is_x(den[[2]]) && identical(num[[2]], den[[2]][[2]])
   }
   lv_softmax <- all_decls(is_softmax)
-  out <- c(setNames(rep("logit", length(lv_logit)), lv_logit), setNames(rep("log", length(lv_exp)), lv_exp),
+  out <- c(setNames(rep("logit", length(lv_logit)), lv_logit), setNames(rep("probit", length(lv_probit)), lv_probit),
+    setNames(rep("cloglog", length(lv_cloglog)), lv_cloglog), setNames(rep("log", length(lv_exp)), lv_exp),
     setNames(rep("log", length(lv_softmax)), lv_softmax))
   out[!duplicated(names(out))]
 }
@@ -214,7 +243,53 @@ link_name <- function(v, lv) {
   if (length(v) == 0) return(character())
   paste0(v, "__", lv[v])
 }
-link_inverse <- function(kind) if (kind == "logit") "ilogit" else "exp"
+link_inverse <- function(kind) {
+  switch(kind, logit = "ilogit", probit = "phi", cloglog = "icloglog", log = "exp")
+}
+# 機率的反連結 → 連結種類（dbern/dbin 改寫成 dbern_<種類>，見 build.R 的 stmt_row）
+prob_link_kind <- function(e) {
+  if (!is.call(e) || length(e) != 2) return(NA_character_)
+  f <- as.character(e[[1]])
+  if (f %in% c("ilogit", "expit")) return("logit")
+  if (f %in% c("phi", "iprobit")) return("probit")
+  if (f == "icloglog") return("cloglog")
+  NA_character_
+}
+# 手寫的 logistic 改成 ilogit，才能走 logit 尺度：
+#   1 / (1 + exp(-E)) → ilogit(E)；1 / (1 + exp(E)) → ilogit(-E)；exp(E) / (1 + exp(E)) → ilogit(E)
+normalize_logistic <- function(e) {
+  if (!is.call(e)) return(e)
+  for (i in seq_along(e)[-1]) {
+    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- normalize_logistic(e[[i]])
+  }
+  strip <- function(x) {
+    while (is.call(x) && identical(x[[1]], as.name("(")) && length(x) == 2) x <- x[[2]]
+    x
+  }
+  is_one <- function(x) is.numeric(x) && length(x) == 1 && x == 1
+  is_exp <- function(x) is.call(x) && identical(x[[1]], as.name("exp")) && length(x) == 2
+  # 1 + exp(A) 或 exp(A) + 1 → A；否則 NULL
+  one_plus_exp <- function(x) {
+    x <- strip(x)
+    if (!is.call(x) || !identical(x[[1]], as.name("+")) || length(x) != 3) return(NULL)
+    a <- strip(x[[2]])
+    b <- strip(x[[3]])
+    if (is_one(a) && is_exp(b)) return(b[[2]])
+    if (is_one(b) && is_exp(a)) return(a[[2]])
+    NULL
+  }
+  if (!identical(e[[1]], as.name("/")) || length(e) != 3) return(e)
+  num <- strip(e[[2]])
+  arg <- one_plus_exp(e[[3]])
+  if (is.null(arg)) return(e)
+  arg <- strip(arg)
+  if (is_one(num)) {
+    is_neg <- is.call(arg) && identical(arg[[1]], as.name("-")) && length(arg) == 2
+    return(if (is_neg) call("ilogit", arg[[2]]) else call("ilogit", call("-", arg)))
+  }
+  if (is_exp(num) && identical(strip(num[[2]]), arg)) return(call("ilogit", arg))
+  e
+}
 subst_link <- function(e, lv) {
   if (length(lv) == 0) return(e)
   if (is.name(e)) {
@@ -240,9 +315,11 @@ rename_link_target <- function(e, lv) {
   if (length(e) > 2) for (i in 3:length(e)) out[[i]] <- subst_link(e[[i]], lv)
   out
 }
-# 連結尺度變數的定義式：ilogit(E) 或 exp(E) → E；常數 c → log(c)；softmax → X__log[k] - .lse(X__log[範圍])
+# 連結尺度變數的定義式：ilogit(E)、phi(E)、icloglog(E) 或 exp(E) → E；常數 c → log(c)；
+# softmax → X__log[k] - .lse(X__log[範圍])
 link_value <- function(value, lv) {
   if (is.numeric(value)) return(log(value))
+  value <- normalize_logistic(value)
   if (identical(value[[1]], as.name("/"))) {
     num <- rename_link_target(value[[2]], lv)
     den <- rename_link_target(value[[3]][[2]], lv)

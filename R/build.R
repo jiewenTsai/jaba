@@ -75,6 +75,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   for (nm in names(vec_dist)) assign(paste0(".d_", nm), vec_dist[[nm]], envir = cenv)
   # log-sum-exp（softmax 改存 log 尺度時用，見 link_vars）
   assign(".lse", function(v) Reduce(RTMB::logspace_add, lapply(seq_along(v), \(i) v[i])), envir = cenv)
+  # 逐項的 log-sum-exp（向量化版，見 expand_ranges）：每個引數是一個向量，逐元素相加
+  assign(".lse_n", function(...) Reduce(RTMB::logspace_add, list(...)), envir = cenv)
   assign("[<-", RTMB::ADoverload("[<-"), envir = cenv)
   for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
   for (nm in names(data)) assign(nm, m[[nm]], envir = cenv)
@@ -103,7 +105,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 每個宣告的一行程式（向量版與逐列版）
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
-    value <- subst_lifted_chol(d$valueExpr, chol_map)
+    value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
     if (acc != "ll") value <- subst_marg(value, mz$z)
     target <- d$targetExpr
     if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
@@ -124,12 +126,13 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     args <- args[!drop]
     # dbern(ilogit(eta))：ilogit 在 eta > 37 時等於 1，y = 0 的 log(1 - p) 變成 -Inf，
     # sr 的格點加總再把它變成 NaN（交叉 2PL 在 a 約 7 時實測）。改在 logit 尺度上算
-    prob <- args$prob
-    if (dist %in% c("dbern", "dbin") && is.call(prob) && as.character(prob[[1]]) %in% c("ilogit", "expit") &&
-        length(prob) == 2) {
-      dist <- paste0(dist, "_logit")
+    # probit（phi）與 cloglog（icloglog）同理：在線性預測值的尺度上算 log p 與 log(1 - p)
+    kind <- prob_link_kind(args$prob)
+    if (dist %in% c("dbern", "dbin") && !is.na(kind)) {
+      eta <- args$prob[[2]]
+      dist <- paste0(dist, "_", kind)
       args$prob <- NULL
-      args$logit_p <- prob[[2]]
+      args$eta <- eta
     }
     # dpois(exp(eta))：exp 在 eta < -745 時是 0，y > 0 的 log(lambda) 變成 -Inf。改在 log 尺度上算
     lambda <- args$lambda
@@ -169,16 +172,40 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     acc <- if (!blk) "ll" else "grp_vec"
     g_name <- sprintf(".G%d", k)
     idx_names <- decl_index_names(d)
-    value <- subst_lifted_chol(d$valueExpr, chol_map)
+    value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
     if (blk) value <- subst_marg(value, mz$z)
     is_dcat <- identical(d$distributionName, "dcat")
     dcat_dens <- NULL
     if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
-    st <- stmt_row(d, acc, g_name, dcat_dens)
+    st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
     value_parts <- if (!is.null(dcat_dens)) list(dcat_dens) else if (d$type == "stoch") as.list(value)[-1] else list(value)
-    vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) &&
-      all(vapply(value_parts, expr_vectorizable, logical(1))) && expr_vectorizable(d$targetExpr)
-    if (vec_ok) {
+    value_parts <- lapply(value_parts, expand_ranges, env = cenv)
+    parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
+      expr_vectorizable(d$targetExpr)
+    vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
+    # 自我遞迴的決定性宣告（例如沿類別累加的 eta[p, i, k] <- eta[p, i, k - 1] + ...）：
+    # 依相依深度分層，同一層的列互不相依，一層一行向量化。層數多（例如長時間序列）時仍逐列
+    lev_plan <- NULL
+    if (!vec_ok && !blk && length(comp) == 1 && comp %in% self_ref && d$type == "determ" && parts_vec &&
+        length(gids) > 1) {
+      lev_plan <- row_levels(gids, vf, vt)
+      if (max(lev_plan) > 100) lev_plan <- NULL
+    }
+    if (!is.null(lev_plan)) {
+      n_vec <- n_vec + 1
+      rows_all <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+      line <- character(0)
+      for (lev in sort(unique(lev_plan))) {
+        sub <- list()
+        um <- d$unrolledIndicesMatrix[rows_all[lev_plan == lev], , drop = FALSE]
+        for (ix in idx_names) {
+          cname <- sprintf(".i%d_%s_L%d", k, ix, lev)
+          assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+          sub[[ix]] <- as.name(cname)
+        }
+        line <- c(line, paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " "))
+      }
+    } else if (vec_ok) {
       n_vec <- n_vec + 1
       sub <- list()
       rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
@@ -373,6 +400,24 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   sec_tape <- proc.time()[["elapsed"]] - t1
   list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx)
+}
+
+# 同一個宣告內的相依深度：沒有同宣告父節點的列在第 1 層，其餘是父節點最深一層 + 1。
+# nimble 的 graphID 依拓撲排序，所以邊照起點由小到大處理一次就夠
+row_levels <- function(gids, vf, vt) {
+  inside <- vf %in% gids & vt %in% gids
+  ef <- vf[inside]
+  et <- vt[inside]
+  ord <- order(ef)
+  ef <- ef[ord]
+  et <- et[ord]
+  pos_f <- match(ef, gids)
+  pos_t <- match(et, gids)
+  lev <- rep(1L, length(gids))
+  for (j in seq_along(ef)) {
+    lev[pos_t[j]] <- max(lev[pos_t[j]], lev[pos_f[j]] + 1L)
+  }
+  lev
 }
 
 # 這個 R 行程到目前為止的峰值記憶體（Linux）（MB，/proc 的 VmHWM）

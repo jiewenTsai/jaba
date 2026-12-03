@@ -447,12 +447,12 @@ test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite fo
       for (j in 1:J) y[p, j] ~ dbern(ilogit(a[j] * theta[p]))
     }
   })
-  # 同一個模式，但機率用一般式子寫，不會被改寫成 logit 尺度：當參考值
+  # 同一個模式，但乘上 1，不會被改寫成 logit 尺度：當參考值
   code_plain <- nimbleCode({
     for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
-      for (j in 1:J) y[p, j] ~ dbern(1 / (1 + exp(-a[j] * theta[p])))
+      for (j in 1:J) y[p, j] ~ dbern(1 * ilogit(a[j] * theta[p]))
     }
   })
   build <- function(code) {
@@ -472,4 +472,74 @@ test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite fo
   grad_big <- md_ilogit$obj$gr(c(10, 10))
   expect_true(is.finite(nll_big))
   expect_true(all(is.finite(grad_big)))
+})
+
+test_that("probit, cloglog and hand-written logistic links are computed on the eta scale", {
+  set.seed(3)
+  n <- 200
+  x <- rnorm(n)
+  y <- rbinom(n, 1, pnorm(0.3 + 0.8 * x))
+  build <- function(rhs) {
+    code <- eval(parse(text = sprintf("nimbleCode({
+      for (i in 1:n) {
+        y[i] ~ dbern(%s)
+      }
+      b0 ~ dnorm(0, sd = 10)
+      b1 ~ dnorm(0, sd = 10)
+    })", rhs)))
+    jaba(code, constants = list(n = n, x = x), data = list(y = y), inits = list(b0 = 0.3, b1 = 0.8),
+      fixed = c("b0", "b1"))
+  }
+  # 改寫的寫法 vs 乘上 1（照字面算）的參考寫法
+  pairs <- list(
+    probit = c("phi(b0 + b1 * x[i])", "1 * phi(b0 + b1 * x[i])", "dbern_probit"),
+    cloglog = c("icloglog(b0 + b1 * x[i])", "1 * icloglog(b0 + b1 * x[i])", "dbern_cloglog"),
+    logistic = c("1 / (1 + exp(-(b0 + b1 * x[i])))", "1 * ilogit(b0 + b1 * x[i])", "dbern_logit"),
+    logistic_ratio = c("exp(b0 + b1 * x[i]) / (1 + exp(b0 + b1 * x[i]))", "1 * ilogit(b0 + b1 * x[i])",
+      "dbern_logit")
+  )
+  for (pr in pairs) {
+    md_new <- build(pr[1])
+    md_ref <- build(pr[2])
+    expect_true(any(grepl(pr[3], md_new$code_text)))
+    expect_equal(md_new$obj$fn(c(0.3, 0.8)), md_ref$obj$fn(c(0.3, 0.8)), tolerance = 1e-10)
+    # b1 = 30：照字面算的機率是 0 或 1，nll 是 Inf；改寫後有限
+    expect_false(is.finite(md_ref$obj$fn(c(0.3, 30))))
+    expect_true(is.finite(md_new$obj$fn(c(0.3, 30))))
+    expect_true(all(is.finite(md_new$obj$gr(c(0.3, 30)))))
+  }
+  # p[i] <- icloglog(eta) 的決定性節點也改寫；估計值等於 glm
+  code <- nimbleCode({
+    for (i in 1:n) {
+      p[i] <- icloglog(b0 + b1 * x[i])
+      y[i] ~ dbern(p[i])
+    }
+    b0 ~ dnorm(0, sd = 10)
+    b1 ~ dnorm(0, sd = 10)
+  })
+  md <- jaba(code, constants = list(n = n, x = x), data = list(y = y), inits = list(b0 = 0.3, b1 = 0.8),
+    fixed = c("b0", "b1"))
+  expect_true(any(grepl("p__cloglog", md$code_text)))
+  fit <- jaba_ml(md)
+  ref <- glm(y ~ x, family = binomial("cloglog"))
+  expect_equal(unname(fit$par), unname(coef(ref)), tolerance = 1e-5)
+})
+
+test_that("the outer Hessian is exact AD for sr-only models and matches numerical differences", {
+  set.seed(2)
+  y <- matrix(rbinom(200 * 5, 1, 0.6), 200)
+  code <- nimbleCode({
+    for (j in 1:J) b[j] ~ dnorm(0, sd = 3)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(theta[p] - b[j]))
+    }
+  })
+  md <- jaba(code, data = list(y = y), constants = list(P = 200, J = 5),
+    inits = list(b = rep(0, 5), theta = rep(0, 200)), fixed = "b", sr = "theta")
+  par <- rep(-0.4, 5)
+  h_ad <- jaba:::ad_hessian(md$obj, par)
+  expect_false(is.null(h_ad))
+  h_num <- jaba:::scaled_hessian(md$obj$gr, par)
+  expect_equal(h_ad, h_num, tolerance = 1e-6)
 })

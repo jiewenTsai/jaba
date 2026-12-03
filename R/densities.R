@@ -15,8 +15,22 @@ vec_dist <- list(
   dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
   # dbern(ilogit(eta)) 與 dbin(ilogit(eta), n) 改寫成這兩個（見 build.R 的 stmt_row）：
   # 在 logit 尺度上算，eta > 37 時 ilogit 不會變成 1，log(1 - p) 不會是 -Inf
-  dbern_logit = function(x, size = 1, logit_p) RTMB::dbinom_robust(x, 1, logit_p, log = TRUE),
-  dbin_logit = function(x, size, logit_p) RTMB::dbinom_robust(x, size, logit_p, log = TRUE),
+  dbern_logit = function(x, size = 1, eta) RTMB::dbinom_robust(x, 1, eta, log = TRUE),
+  dbin_logit = function(x, size, eta) RTMB::dbinom_robust(x, size, eta, log = TRUE),
+  # probit：log Phi(eta) 與 log Phi(-eta) 用 RTMB 的 log.p（eta = -40 時仍準）
+  dbern_probit = function(x, size = 1, eta) {
+    x * RTMB::pnorm(eta, log.p = TRUE) + (1 - x) * RTMB::pnorm(-eta, log.p = TRUE)
+  },
+  dbin_probit = function(x, size, eta) {
+    lchoose(size, x) + x * RTMB::pnorm(eta, log.p = TRUE) + (size - x) * RTMB::pnorm(-eta, log.p = TRUE)
+  },
+  # cloglog：p = 1 - exp(-exp(eta))，log(1 - p) = -exp(eta)，log p = log(1 - exp(-exp(eta)))
+  dbern_cloglog = function(x, size = 1, eta) {
+    x * RTMB::logspace_sub(0 * eta, -exp(eta)) - (1 - x) * exp(eta)
+  },
+  dbin_cloglog = function(x, size, eta) {
+    lchoose(size, x) + x * RTMB::logspace_sub(0 * eta, -exp(eta)) - (size - x) * exp(eta)
+  },
   dpois = function(x, lambda) RTMB::dpois(x, lambda, log = TRUE),
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
   dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
@@ -117,7 +131,7 @@ vec_fun <- list(
 
 # 可以逐元素向量化的函數
 elementwise_fns <- c("+", "-", "*", "/", "^", "(", "exp", "log", "sqrt", "expit", "ilogit", "logit",
-  "icloglog", "cloglog", "phi", "iprobit", "probit", "pow", "lgamma", "gamma", "abs", "pnorm", "tanh", "atanh", "step", "nimStep", "sign")
+  ".lse_n", "icloglog", "cloglog", "phi", "iprobit", "probit", "pow", "lgamma", "gamma", "abs", "pnorm", "tanh", "atanh", "step", "nimStep", "sign")
 
 
 # 多列版：x 是 n × p 矩陣，回傳每列的對數密度

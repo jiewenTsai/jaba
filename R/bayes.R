@@ -42,7 +42,23 @@ outer_transform <- function(lower, upper) {
     d[both] <- 1 - 2 * stats::plogis(u[both])
     d
   }
-  list(to_x = to_x, to_u = to_u, dx_du = dx_du, log_jac = log_jac, dlog_jac = dlog_jac)
+  d2x_du2 <- function(u) {
+    d <- rep(0, length(u))
+    d[lo_only] <- exp(u[lo_only])
+    d[up_only] <- -exp(u[up_only])
+    pr <- stats::plogis(u[both])
+    d[both] <- width[both] * pr * (1 - pr) * (1 - 2 * pr)
+    d
+  }
+  # log Jacobian 的 Hessian 是對角的
+  d2log_jac <- function(u) {
+    d <- rep(0, length(u))
+    pr <- stats::plogis(u[both])
+    d[both] <- -2 * pr * (1 - pr)
+    d
+  }
+  list(to_x = to_x, to_u = to_u, dx_du = dx_du, log_jac = log_jac, dlog_jac = dlog_jac,
+    d2x_du2 = d2x_du2, d2log_jac = d2log_jac)
 }
 
 # aghq 需要的 ff：log 後驗（在 u 尺度，含轉換的 Jacobian）、梯度、Hessian
@@ -51,8 +67,18 @@ outer_ff <- function(model) {
   tr <- outer_transform(model$lower, model$upper)
   fn <- function(u) -obj$fn(tr$to_x(u)) + tr$log_jac(u)
   gr <- function(u) -as.vector(obj$gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
-  # 步長跟著每個參數的尺度走（見 jaba.R 的 scaled_hessian）
-  he <- function(u) scaled_hessian(gr, u)
+  # AD 的 Hessian 可用時（沒有 Laplace 層）用連鎖律轉到 u 尺度：
+  #   H_u = -(D H_x D + diag(g_x * x'')) + diag(log Jacobian'')，D = diag(dx/du)
+  # 否則對梯度做數值差分，步長跟著每個參數的尺度走（見 jaba.R 的 scaled_hessian）
+  he <- function(u) {
+    x <- tr$to_x(u)
+    h_x <- ad_hessian(obj, x)
+    if (is.null(h_x)) return(scaled_hessian(gr, u))
+    g_x <- as.vector(obj$gr(x))
+    dx <- tr$dx_du(u)
+    h_u <- -(h_x * outer(dx, dx) + diag(g_x * tr$d2x_du2(u), length(u))) + diag(tr$d2log_jac(u), length(u))
+    (h_u + t(h_u)) / 2
+  }
   list(ff = list(fn = fn, gr = gr, he = he), transform = tr)
 }
 
