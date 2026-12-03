@@ -611,6 +611,12 @@ make_nimble_model <- function(code, constants, data, inits) {
       stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
         paste(absent, collapse = ", "), absent[1]), call. = FALSE)
     }
+    # 變數名稱是 C++ 保留字（int、if、for、double 等）：nimble 拒收
+    if (grepl("conflicts with C\\+\\+ keywords", conditionMessage(e))) {
+      word <- sub(".*keywords: *([A-Za-z_]+).*", "\\1", conditionMessage(e))
+      stop(sprintf("jaba: `%s` cannot be a variable name (it is reserved in C++, which nimble uses); rename it in the code and in `data`, for example %s_ ",
+        word, word), call. = FALSE)
+    }
     stop(e)
   })
   class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
@@ -624,7 +630,7 @@ loop_size_names <- function(code) {
   walk <- function(e) {
     if (!is.call(e)) return(invisible())
     if (identical(e[[1]], as.name("for"))) out <<- c(out, all.vars(e[[3]]))
-    for (a in as.list(e)[-1]) walk(a)
+    for (a in call_args(e)) walk(a)
   }
   walk(code)
   unique(out)
@@ -962,4 +968,11 @@ sr_grid_of <- function(sr_grid, v) {
   g <- sr_grid[[v]]
   if (is.null(g)) stop("jaba: `sr_grid` is a named list without an entry for `", v, "`", call. = FALSE)
   g
+}
+
+# 呼叫的引數，去掉空的（例如 T(dnorm(0, 1), 0, ) 留空的上界）；空引數不能當成值傳遞
+call_args <- function(e) {
+  args <- as.list(e)[-1]
+  if (length(args) == 0) return(args)
+  args[as.character(args) != ""]
 }

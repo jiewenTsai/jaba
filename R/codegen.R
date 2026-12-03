@@ -44,7 +44,7 @@ expand_ranges <- function(e, env) {
     if (identical(x[[1]], as.name("[")) && sum(vapply(as.list(x)[-(1:2)], is_range, logical(1))) > 1) {
       multi_range <<- TRUE
     }
-    for (a in as.list(x)[-1]) collect(a)
+    for (a in call_args(x)) collect(a)
   }
   collect(arg)
   if (length(ranges) == 0 || multi_range) return(e)

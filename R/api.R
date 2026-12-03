@@ -31,6 +31,19 @@ as_bayes <- function(model, caller) {
   do.call(jaba, c(model$input, list(bayes = TRUE)), quote = TRUE)
 }
 
+# 貝氏外層要一個固定的目標函數：sr_adaptive 的模式先找後驗眾數（逐輪更新求積中心），
+# 再把求積點固定在眾數下各單位的條件眾數與曲率（gllamm／INLA 的做法），之後 AGHQ、MH 都用這個目標函數。
+# 這樣 ML 與貝氏用同一種內層積分，不會改成 Laplace
+freeze_adaptive <- function(model, start = NULL, control = list()) {
+  if (is.null(model$sr_adaptive)) return(list(model = model, start = start))
+  fit <- adaptive_ml(model, start = start, control = control)
+  frozen <- fit$model
+  frozen$sr_frozen <- model$sr_adaptive
+  frozen$sr_adaptive <- NULL
+  frozen$input$integrate <- list()
+  list(model = frozen, start = fit$par)
+}
+
 #' Integrate the outer layer by quadrature (ELGM)
 #'
 #' Following Stringer, Brown and Stafford (2023), the inner layers are
@@ -84,6 +97,9 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
   grid <- match.arg(grid)
   model <- model_or_build(model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
+  fz <- freeze_adaptive(model, start, control)
+  model <- fz$model
+  start <- fz$start
   d <- length(model$obj$par)
   if (is.null(k)) k <- 3
   # 預設：外層參數不多（3^d ≤ 729，d ≤ 6）用乘積格點；多的時候乘積格點會有上萬點，改用稀疏格點
@@ -214,6 +230,7 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
+    model <- freeze_adaptive(model, control = control)$model
     return(do.call(jaba_stan, c(list(model, chains = chains, iter = iter, warmup = warmup, seed = seed,
       laplace = laplace, thin = thin), stan_args)))
   }
@@ -221,7 +238,9 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
   if (is.null(warmup)) warmup <- 1000
   if (method == "mh") {
     model <- as_bayes(model, "jaba_mcmc")
-    st <- outer_start(model, start, control)$par
+    fz <- freeze_adaptive(model, start, control)
+    model <- fz$model
+    st <- outer_start(model, fz$start, control)$par
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
     if (chains == 1) return(runs[[1]])

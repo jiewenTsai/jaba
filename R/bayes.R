@@ -439,7 +439,13 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
 #' @export
 print.jaba_bayes <- function(x, digits = 4, ...) {
   cat("jaba", x$method, "\n")
-  if (!is.null(x$log_ml)) cat(sprintf("  log evidence log p(y) %.4f (includes the priors)\n", x$log_ml))
+  if (!is.null(x$model$layers)) describe_layers(x$model)
+  if (!is.null(x$log_ml)) {
+    cat(sprintf("  log evidence log p(y) %.4f (includes the priors)\n", x$log_ml))
+    if (has_flat_prior(x$model)) {
+      cat("  note: a prior is improper (dflat), so log p(y) is defined only up to a constant; do not compare it across models\n")
+    }
+  }
   cat(sprintf("  %.2f s\n", x$sec))
   print(x$summary, digits = digits, row.names = FALSE)
   for (v in names(x$discrete)) {
@@ -463,4 +469,13 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     cat("  note: some effective sample sizes are below 400; run more iterations (iter =)\n")
   }
   invisible(x)
+}
+
+# 外層有平坦（improper）先驗
+has_flat_prior <- function(model) {
+  m <- model$nimble
+  if (is.null(m)) return(FALSE)
+  nodes <- tryCatch(m$expandNodeNames(model$layers$fixed), error = function(e) character())
+  nodes <- nodes[m$isStoch(nodes)]
+  any(vapply(nodes, m$getDistribution, character(1)) %in% c("dflat", "dhalfflat"))
 }

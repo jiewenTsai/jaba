@@ -17,7 +17,7 @@ declared_names <- function(code) {
       return(invisible())
     }
     if (identical(head, as.name("for"))) out <<- c(out, as.character(e[[2]]))
-    for (a in as.list(e)[-1]) walk(a)
+    for (a in call_args(e)) walk(a)
   }
   walk(code)
   unique(out)
@@ -69,7 +69,7 @@ prior_roles <- function(code, vars) {
       }
       return(invisible())
     }
-    for (a in as.list(e)[-1]) walk(a)
+    for (a in call_args(e)) walk(a)
   }
   walk(code)
   roles

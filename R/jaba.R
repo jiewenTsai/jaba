@@ -184,14 +184,16 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     if (length(pd_par) == 0) pd_par <- auto$pd_par
     if (is.null(sr_adaptive) && is.null(integrate)) sr_adaptive <- auto$sr_adaptive
     auto$priors <- priors_added
-    fill_inits(m, fixed, mult = product_factors(code))
+    given <- c(names(data), names(constants))
+    roles <- prior_roles(code, fixed)
+    scale <- lapply(setNames(fixed, fixed), \(v) if (roles[[v]] %in% c("sd", "prec", "var")) prior_scale(m, v, data))
+    fill_inits(m, fixed, mult = product_factors(code, given), roles = roles, scale = scale)
     warn_many_fixed(m, fixed, names(data))
   }
   if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
   if (!is.null(sr_adaptive)) {
     if (length(sr) == 0) stop("jaba: `sr_adaptive` needs variables in `sr`", call. = FALSE)
     if (!is.null(integrate)) stop("jaba: give `sr_adaptive` or `integrate`, not both", call. = FALSE)
-    if (bayes) stop("jaba: `sr_adaptive` is for jaba_ml(); use `sr_grid` with bayes = TRUE", call. = FALSE)
     if (length(sr_adaptive) != 1 || sr_adaptive < 1) stop("jaba: `sr_adaptive` is the number of points per dimension", call. = FALSE)
   }
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
@@ -300,6 +302,7 @@ jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), che
   if (!is.null(model$sr_adaptive)) return(adaptive_ml(model, start = start, control = control))
   obj <- model$obj
   par0 <- if (is.null(start)) obj$par else start
+  check_start_objective(model, par0, "jaba_ml")
   t0 <- proc.time()[["elapsed"]]
   ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
   # nlminb 試到參數空間外的點（例如共變矩陣不正定）時會警告 NA/NaN function evaluation，再自己退回來。
@@ -330,6 +333,10 @@ jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), che
     opt <- opt2
   }
   sec <- proc.time()[["elapsed"]] - t0
+  if (!is.finite(opt$objective)) {
+    stop("jaba_ml: the objective is not finite at the end of the optimization (-logLik ", opt$objective,
+      "); try other `inits`", call. = FALSE)
+  }
   # 格點檢查要讀 BUGS 的先驗並重建模式：jaba_rtmb() 的模式沒有這些，跳過
   has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !is.null(model$nimble)
   # 先只看先驗在格點外的機率（不警告），再決定要不要加寬重算
@@ -391,16 +398,51 @@ nan_message <- function(caller, e) {
   if (!grepl("NA/NaN", msg)) return(paste0(caller, ": ", msg))
   peak <- peak_mb()
   peak_txt <- if (is.na(peak)) "" else sprintf(" Peak memory of this R process so far: %.1f GB (a failed allocation is not counted).", peak / 1024)
+  big <- !is.na(peak) && peak > 4096
+  cause_par <- paste0(" The parameters left the support of a prior or a density, or a probability became 0",
+    " (for example ordered cut points that cross); try other `inits` (closer to the data scale) or tighter",
+    " `lower`/`upper`.")
+  cause_mem <- paste0(" Memory may have run out (ulimit or the system limit); TMB then returns NaN instead of an",
+    " error. Use a coarser `sr_grid`, a narrower grid range, or more memory.")
   paste0(caller, ": ", msg, ". The objective or its gradient became NaN.", peak_txt,
-    " Two common causes: (1) memory ran out (ulimit or the system limit); TMB then returns NaN instead of an",
-    " error. Use a coarser `sr_grid`, a narrower grid range, or more memory. (2) The parameters left the",
-    " support of a prior or a density; try other `inits` or tighter `lower`/`upper`.")
+    if (big) paste0(cause_mem, " Or:", cause_par) else cause_par)
 }
 
 new_fit <- function(model, opt, sec, extra = list()) {
-  grad <- model$obj$gr(opt$par)
+  grad <- as.numeric(model$obj$gr(opt$par))
+  # 停在界限上的參數，梯度本來就不是 0（例如 LCA 的機率是 0 或 1）：不算進 max_grad
+  free <- !at_bound(opt$par, model$lower, model$upper, tol = 1e-4)
+  max_grad <- if (any(free)) max(abs(grad[free])) else 0
+  if (!isTRUE(model$bayes) && opt$objective < -1e-6 && all_discrete_data(model)) {
+    warning(sprintf(paste0("jaba_ml: -logLik is %.4g, but with discrete data it cannot be negative: the ",
+      "integral over the latent variables failed at the estimate (for example a grid that is too coarse, or a ",
+      "correlation that ran to 1). Do not use this fit; give other `inits`, bounds, or a finer `sr_grid`."),
+      opt$objective), call. = FALSE)
+  }
   structure(c(list(model = model, opt = opt, par = opt$par, nll = opt$objective, convergence = opt$convergence,
-    max_grad = max(abs(grad)), sec_fit = sec), extra), class = "jaba_fit")
+    max_grad = max_grad, sec_fit = sec), extra), class = "jaba_fit")
+}
+
+# 資料全是離散分配（機率 ≤ 1，所以 -logLik ≥ 0）
+all_discrete_data <- function(model) {
+  m <- model$nimble
+  if (is.null(m)) return(FALSE)
+  nodes <- tryCatch(m$getNodeNames(dataOnly = TRUE), error = function(e) character())
+  if (length(nodes) == 0) return(FALSE)
+  dists <- unique(vapply(nodes, m$getDistribution, character(1)))
+  all(dists %in% c("dbern", "dbin", "dpois", "dcat", "dnegbin", "dmulti", "dgeom"))
+}
+
+# 起始值的目標函數不是有限值：先說清楚是哪些起始值，而不是讓 nlminb 第一步就停在 NaN
+check_start_objective <- function(model, par, caller) {
+  val <- tryCatch(as.numeric(model$obj$fn(par)), error = function(e) NaN)
+  if (is.finite(val)) return(invisible(val))
+  labs <- outer_labels(model)
+  shown <- paste(sprintf("%s = %.3g", labs, par)[seq_len(min(12, length(par)))], collapse = ", ")
+  stop(sprintf(paste0("%s: the objective is %s at the starting values (%s%s). Give `inits` closer to the data ",
+    "scale for the parameters above (for example a standard deviation near sd(y), ordered cut points, and ",
+    "small slopes for covariates with large values)."), caller, format(val), shown,
+    if (length(par) > 12) ", ..." else ""), call. = FALSE)
 }
 
 #' Values of the fixed-layer variables at the estimate, in nimble's shapes
@@ -531,10 +573,15 @@ summary.jaba_fit <- function(object, ...) {
   sdr <- NULL
   if (length(at_bound) == 0) {
     h <- outer_hessian(model$obj, object$par)
-    sdr <- cov_from_hessian(h)
+    if (all(is.finite(h))) sdr <- cov_from_hessian(h)
   }
   se <- if (is.null(sdr)) rep(NA_real_, length(est)) else suppressWarnings(sqrt(diag(sdr$cov.fixed)))
-  if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
+  bad_hessian <- !is.null(h) && !all(is.finite(h))
+  if (bad_hessian) {
+    warning(paste0("summary.jaba_fit: the Hessian has NaN or Inf entries, so no standard errors are given. ",
+      "The objective is not finite near the estimate; check the fit (-logLik, convergence) and the starting values."),
+      call. = FALSE)
+  } else if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
     # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
     # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
     # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
@@ -568,8 +615,9 @@ summary.jaba_fit <- function(object, ...) {
   }
   if (length(boundary) > 0) {
     warning(sprintf(paste0("summary.jaba_fit: the Hessian is singular in the direction of %s (estimates at or near a ",
-      "boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. ",
-      "This is common in latent class models with small classes; fewer classes, or priors with jaba_elgm(), avoid it."), paste(labels[boundary], collapse = ", ")),
+      "boundary, e.g. a probability of 0 or 1, a variance of 0, or not identified, e.g. an intercept and a full set ",
+      "of group effects); their SEs are NA and the other SEs treat them as fixed. Fix one of the confounded ",
+      "parameters to a constant (give it in `data`), or use priors with jaba_elgm()."), paste(labels[boundary], collapse = ", ")),
       call. = FALSE)
   }
   if (length(c(at_bound, ridge, boundary)) == 0 && !isTRUE(sdr$pdHess)) {
@@ -779,6 +827,11 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
     if (length(nodes) == 0) next
     sds <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "sd")), numeric(1))
     means <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "mean")), numeric(1))
+    # 先驗平均依賴其他潛在變數（例如 AR(1) 的 rho * v[t - 1]）：在這裡是 NA，算不出來
+    if (!all(is.finite(c(sds, means)))) {
+      max_outside <- NA_real_
+      next
+    }
     if (min(sds) < step) {
       msgs <- c(msgs, sprintf("`%s` (prior SD at the estimate %.3g, grid step %.3g)", v, min(sds), step))
     }

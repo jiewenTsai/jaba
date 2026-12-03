@@ -324,7 +324,7 @@ adaptive_obj <- function(model, par, q) {
 }
 
 # jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
-adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6) {
+adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6, check_q = TRUE) {
   t0 <- proc.time()[["elapsed"]]
   base <- model
   base$sr_adaptive <- NULL
@@ -334,6 +334,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
   fit <- list(par = if (is.null(start)) base$obj$par else start)
+  check_start_objective(base, fit$par, "jaba_ml")
   ll_path <- numeric()
   prev <- -Inf
   for (r in seq_len(max_rounds)) {
@@ -341,8 +342,30 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
     fit <- jaba_ml(m_r, start = fit$par, control = control)
     ll_path[paste0("round", r)] <- -fit$nll
-    if (abs(-fit$nll - prev) < tol) break
+    if (!is.finite(fit$nll) || abs(-fit$nll - prev) < tol) break
     prev <- -fit$nll
+  }
+  # 求積點夠不夠：在估計值用兩倍點數重算一次。差超過 0.01 時（每單位資料少、變異大，例如每人 4 個二元反應、
+  # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
+  if (check_q && is.finite(fit$nll)) {
+    q <- model$sr_adaptive
+    ul <- unit_labels(model$nimble, model$layers$sr, character(), model$idx)
+    dim_u <- max(tabulate(ul$elem_unit))
+    cost <- (2 * q)^dim_u * ul$n_unit
+    if (cost <= 4e6) {
+      nll_2q <- tryCatch(as.numeric(adaptive_obj(model, fit$par, 2 * q)$fn(fit$par)), error = function(e) NA_real_)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q)
+      if (is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01) {
+        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension -logLik is %.4f, with %d it is %.4f; ",
+          "refitting with %d (set sr_adaptive to choose)"), q, fit$nll, 2 * q, nll_2q, 2 * q))
+        model_2q <- model
+        model_2q$sr_adaptive <- 2 * q
+        return(adaptive_ml(model_2q, start = fit$par, control = control, max_rounds = max_rounds, tol = tol,
+          check_q = FALSE))
+      }
+    } else {
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = NA_real_)
+    }
   }
   fit$model$sr_adaptive <- model$sr_adaptive
   fit$model$input$integrate <- model$input$integrate
