@@ -144,3 +144,16 @@ test_that("summary names boundary estimates and keeps the other SEs", {
   # 第二組 p = 0.5、n = 40：SE = 1 / sqrt(40 * 0.25)
   expect_equal(sm$se[2], 1 / sqrt(10), tolerance = 1e-3)
 })
+
+test_that("nimble class definitions are removed after the model is garbage-collected", {
+  before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
+  local({
+    md <- make_2pl(lsat7_y()[1:50, ])
+    expect_length(md$nimble$expandNodeNames("theta"), 50)
+  })
+  gc()
+  gc()
+  remove_pending_classes()
+  after <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
+  expect_length(setdiff(after, before), 0)
+})

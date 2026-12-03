@@ -21,6 +21,7 @@ Imports:
     RTMB,
     TMB,
     Matrix,
+    methods,
     numDeriv,
     stats,
     utils

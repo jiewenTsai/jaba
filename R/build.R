@@ -11,8 +11,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   t0 <- proc.time()[["elapsed"]]
   # userEnv 預設是呼叫者的框架（這裡就是 jaba_build 的框架）；nimble 會把模式留在全域登記，
   # 框架因此回收不了，連帶 obj 與內層帶子一直佔著記憶體（實測每個模式約 1 GB）。改指到 globalenv。
+  # nimble 不論 userEnv 為何，每個模式都在 globalenv 定義幾個 R5 類別（.__C__...），methods 的
+  # .classTable 也會快取一份；不清掉會留在使用者的工作區，每個模式約 4 MB 回收不了。
+  # 模式物件被回收後，下一次建模式時用 removeClass() 連快取一起移除（rm() 清不到快取）
+  remove_pending_classes()
+  class_before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
   m <- suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
     check = FALSE, calculate = FALSE, userEnv = globalenv()))
+  class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
+  release_nimble_classes(m, class_new)
   sec_parse <- proc.time()[["elapsed"]] - t0
   check_layers(m, data, fixed, random, sr, marginalize, log_par, pd_par)
   t_gen <- proc.time()[["elapsed"]]
@@ -341,6 +348,27 @@ peak_mb <- function() {
   round(kb / 1024)
 }
 
+
+# 類別定義在模式物件還活著時都要留著（方法是第一次用到才裝進物件，欄位賦值也要查類別）。
+# 模式物件被回收時，finalizer 只把類別名稱記進待清單；GC 可能發生在 setClass() 進行中，
+# 那時呼叫 removeClass() 會弄壞 methods 的狀態。真正的移除留到下一次建模式前（安全時間點）
+.jaba_pending <- new.env(parent = emptyenv())
+.jaba_pending$classes <- character()
+
+release_nimble_classes <- function(m, class_new) {
+  classes <- sub("^\\.__C__", "", class_new)
+  reg.finalizer(as.environment(m), function(e) {
+    .jaba_pending$classes <- c(.jaba_pending$classes, classes)
+  })
+  invisible()
+}
+
+remove_pending_classes <- function() {
+  classes <- .jaba_pending$classes
+  .jaba_pending$classes <- character()
+  for (cl in classes) suppressWarnings(try(methods::removeClass(cl, where = globalenv()), silent = TRUE))
+  invisible(length(classes))
+}
 
 # nimble 節點名稱 → 變數內的線性位置
 node_index <- function(m, var, nodes) {
