@@ -63,7 +63,6 @@ check_bayes <- function(model, caller) {
   if (!isTRUE(model$bayes)) {
     stop(caller, ": build the model with jaba_model(..., bayes = TRUE) so the objective includes the priors")
   }
-  if (caller != "jaba_stan" && !requireNamespace("numDeriv", quietly = TRUE)) stop(caller, ": install the numDeriv package")
 }
 
 # 起點：使用者給的，否則先做一次後驗眾數（blavaan 有殘差共變時走兩階段）
@@ -376,14 +375,16 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #' @param n Number of draws for EB and AGHQ results.
 #' @param method `"auto"`, `"gaussian"` or `"sir"` (EB and AGHQ results only).
 #' @param inflate Variance inflation of the importance proposal.
+#' @param seed Random seed, as in `jaba_mh()` (the global RNG state is restored).
 #' @return A matrix, one row per draw.
 #' @export
-jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5) {
+jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1) {
   if (!is.null(x$draws)) {
     if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for MCMC results (jaba_stan, jaba_mh, jaba_gibbs)")
     return(x$draws)
   }
   method <- match.arg(method)
+  local_seed(seed)
   if (method == "auto") method <- if (x$k == 1) "gaussian" else "sir"
   use_sir <- method == "sir"
 

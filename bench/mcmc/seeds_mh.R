@@ -4,7 +4,7 @@ source("../nimblequad/common.R")
 md <- jaba_model(code_seeds, data = data_seeds, constants = const_seeds, inits = inits_seeds,
   fixed = c("alpha0", "alpha1", "alpha2", "alpha12", "tau"), random = "b", log_par = "tau", bayes = TRUE)
 fit_aghq <- jaba_aghq(md, k = 3)
-fit_mh <- jaba_mh(md, n_iter = 20000, burn = 2000)
+fit_mh <- jaba_mh(md, iter = 22000, warmup = 2000)
 print(fit_aghq)
 print(fit_mh)
 cmp <- data.frame(par = fit_mh$summary$par, mean_aghq = fit_aghq$summary$mean, mean_mh = fit_mh$summary$mean,

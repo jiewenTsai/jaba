@@ -106,3 +106,22 @@ test_that("model objects are garbage-collected (nimble must not keep the build f
   invisible(gc())
   expect_true(freed)
 })
+
+test_that("seeded samplers leave the global RNG state unchanged", {
+  set.seed(42)
+  before <- .Random.seed
+  f <- function() {
+    local_seed(1)
+    stats::runif(3)
+  }
+  x1 <- f()
+  expect_identical(.Random.seed, before)
+  x2 <- f()
+  expect_identical(x1, x2)
+})
+
+test_that("MH and Gibbs reject inconsistent iteration settings", {
+  expect_error(check_iter(1000, 1000, 1, "jaba_mh"), "iter - warmup")
+  expect_error(check_iter(2000, -1, 1, "jaba_mh"), "warmup >= 0")
+  expect_silent(check_iter(2000, 1000, 1, "jaba_mh"))
+})

@@ -11,8 +11,8 @@ jaba_gibbs(
   constants = list(),
   inits = list(),
   ...,
-  n_iter = 5000,
-  burn = 1000,
+  iter = 6000,
+  warmup = 1000,
   thin = 1,
   mh_steps = 1,
   seed = 1,
@@ -28,7 +28,7 @@ jaba_gibbs(
 \code{inits} may hold starting values of the discrete parameters; otherwise the
 first value is used.}
 
-\item{n_iter, burn, thin, seed}{As in \code{jaba_mh()}.}
+\item{iter, warmup, thin, seed}{As in \code{jaba_mh()}.}
 
 \item{mh_steps}{MH steps for the continuous parameters per iteration.}
 

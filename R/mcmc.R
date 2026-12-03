@@ -41,13 +41,33 @@ mcmc_summary <- function(draws) {
     q975 = apply(draws, 2, stats::quantile, 0.975), ess = unname(ess), row.names = NULL)
 }
 
+# 亂數種子：設定後在呼叫者離開時還原全域 RNG，函數不改變使用者之後的亂數
+local_seed <- function(seed, envir = parent.frame()) {
+  if (is.null(seed)) return(invisible())
+  had_seed <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  old <- if (had_seed) get(".Random.seed", envir = globalenv()) else NULL
+  restore <- function() {
+    if (had_seed) assign(".Random.seed", old, envir = globalenv())
+    if (!had_seed && exists(".Random.seed", envir = globalenv(), inherits = FALSE)) rm(".Random.seed", envir = globalenv())
+  }
+  do.call(on.exit, list(call("(", as.call(list(restore))), add = TRUE), envir = envir)
+  set.seed(seed)
+  invisible()
+}
+
+check_iter <- function(iter, warmup, thin, caller) {
+  ok <- is.numeric(iter) && is.numeric(warmup) && is.numeric(thin) && warmup >= 0 && thin >= 1 && iter - warmup >= thin
+  if (!ok) stop(caller, ": need warmup >= 0, thin >= 1 and iter - warmup >= thin (iter counts warmup, as in jaba_stan())")
+  invisible()
+}
+
 #' Random-walk Metropolis-Hastings for the outer parameters
 #'
 #' Samples the outer parameters with the inner layers integrated inside the
 #' objective (Laplace for `random`, a grid sum for `sr`, an exact sum for
 #' `marginalize`), as in MCMC-INLA (Gómez-Rubio and Rue, 2018). Proposals are
 #' Gaussian on the unconstrained scale with covariance equal to the inverse
-#' Hessian at the posterior mode; the step size is adapted during burn-in
+#' Hessian at the posterior mode; the step size is adapted during warmup
 #' towards an acceptance rate of 0.234 and then held fixed. Each step costs one
 #' evaluation of the objective (one inner optimization when there is a
 #' `random` layer).
@@ -58,20 +78,25 @@ mcmc_summary <- function(draws) {
 #' checking it, and as the continuous step of `jaba_gibbs()`.
 #'
 #' @param model A `jaba_model` built with `bayes = TRUE`.
-#' @param n_iter Number of kept iterations.
-#' @param burn Number of burn-in iterations (step-size adaptation happens here).
-#' @param thin Keep every `thin`-th draw.
+#' @param iter Total number of iterations, warmup included (as in `jaba_stan()`).
+#' @param warmup Number of warmup iterations; the step size is adapted here and
+#'   the draws are discarded.
+#' @param thin Keep every `thin`-th draw after warmup.
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
-#' @param seed Random seed (`NULL` leaves the RNG alone).
+#' @param seed Random seed. The global RNG state is restored on exit, so the
+#'   call does not change later random numbers; `NULL` uses the current state.
 #' @param control Extra `nlminb()` settings for finding the mode.
 #' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
 #'   scale of `model$obj$par`), the acceptance rate (`$accept`) and a summary
 #'   table with effective sample sizes from coda.
 #' @export
-jaba_mh <- function(model, n_iter = 5000, burn = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
+jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
   check_bayes(model, "jaba_mh")
-  if (!is.null(seed)) set.seed(seed)
+  check_iter(iter, warmup, thin, "jaba_mh")
+  local_seed(seed)
+  n_iter <- iter - warmup
+  burn <- warmup
   t0 <- proc.time()[["elapsed"]]
   outer <- outer_ff(model)
   tr <- outer$transform
@@ -131,7 +156,7 @@ jaba_mh <- function(model, n_iter = 5000, burn = 1000, thin = 1, start = NULL, s
 #' @param data,constants,inits,... Passed to `jaba_model()` (with `bayes = TRUE`).
 #'   `inits` may hold starting values of the discrete parameters; otherwise the
 #'   first value is used.
-#' @param n_iter,burn,thin,seed As in `jaba_mh()`.
+#' @param iter,warmup,thin,seed As in `jaba_mh()`.
 #' @param mh_steps MH steps for the continuous parameters per iteration.
 #' @param max_models Refuse more combinations than this.
 #' @return An object of class `jaba_bayes` with the draws of the continuous
@@ -139,8 +164,8 @@ jaba_mh <- function(model, n_iter = 5000, burn = 1000, thin = 1, start = NULL, s
 #'   frequencies of the discrete values (`$discrete`), the built models
 #'   (`$models`) and the time spent building them (`$sec_build`).
 #' @export
-jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = list(), ..., n_iter = 5000,
-                       burn = 1000, thin = 1, mh_steps = 1, seed = 1, max_models = 500) {
+jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = list(), ..., iter = 6000,
+                       warmup = 1000, thin = 1, mh_steps = 1, seed = 1, max_models = 500) {
   if (!is.list(gibbs) || is.null(names(gibbs)) || any(names(gibbs) == "")) {
     stop("jaba_gibbs: `gibbs` must be a named list of possible values, for example list(cp = 1:20)")
   }
@@ -148,7 +173,10 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   if (nrow(grid) > max_models) {
     stop(sprintf("jaba_gibbs: %d combinations of the discrete values exceed max_models = %d", nrow(grid), max_models))
   }
-  if (!is.null(seed)) set.seed(seed)
+  check_iter(iter, warmup, thin, "jaba_gibbs")
+  local_seed(seed)
+  n_iter <- iter - warmup
+  burn <- warmup
   gvars <- names(gibbs)
   inits_cont <- inits[setdiff(names(inits), gvars)]
   t0 <- proc.time()[["elapsed"]]

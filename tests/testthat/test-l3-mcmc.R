@@ -8,7 +8,7 @@ test_that("MH matches the closed-form Poisson-gamma posterior", {
   })
   md <- jaba_model(code_pg, data = list(y = y_cnt), constants = list(N = length(y_cnt)),
     inits = list(lambda = 3), fixed = "lambda", log_par = "lambda", bayes = TRUE)
-  fit <- jaba_mh(md, n_iter = 8000, burn = 1000)
+  fit <- jaba_mh(md, iter = 9000, warmup = 1000)
   shape_post <- 2 + sum(y_cnt)
   rate_post <- 1 + length(y_cnt)
   # log λ 的事後平均與 SD（Gamma 的 log 矩）
@@ -41,7 +41,7 @@ test_that("Gibbs over a change point matches the closed-form posterior", {
   post_cp <- post_cp / sum(post_cp)
   fit <- jaba_gibbs(code_cp, gibbs = list(cp = 1:n_k), data = list(y = y),
     constants = list(T = n_t, K = n_k, pi = rep(1 / n_k, n_k)), inits = list(cp = 3, l1 = 2, l2 = 2),
-    fixed = c("l1", "l2"), log_par = c("l1", "l2"), n_iter = 6000, burn = 1000)
+    fixed = c("l1", "l2"), log_par = c("l1", "l2"), iter = 7000, warmup = 1000)
   tv <- 0.5 * sum(abs(fit$discrete$cp$prob - post_cp))
   expect_lt(tv, 0.03)
   expect_equal(colnames(fit$draws), c("log(l1)", "log(l2)", "cp"))

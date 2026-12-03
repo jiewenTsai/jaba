@@ -21,6 +21,7 @@ Imports:
     RTMB,
     TMB,
     Matrix,
+    numDeriv,
     stats,
     utils
 Suggests:
@@ -32,7 +33,6 @@ Suggests:
     blavaan,
     lavaan,
     mirt,
-    numDeriv,
     testthat (>= 3.0.0)
 Config/testthat/edition: 3
 Roxygen: list(markdown = TRUE)

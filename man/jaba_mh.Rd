@@ -6,8 +6,8 @@
 \usage{
 jaba_mh(
   model,
-  n_iter = 5000,
-  burn = 1000,
+  iter = 6000,
+  warmup = 1000,
   thin = 1,
   start = NULL,
   seed = 1,
@@ -17,16 +17,18 @@ jaba_mh(
 \arguments{
 \item{model}{A \code{jaba_model} built with \code{bayes = TRUE}.}
 
-\item{n_iter}{Number of kept iterations.}
+\item{iter}{Total number of iterations, warmup included (as in \code{jaba_stan()}).}
 
-\item{burn}{Number of burn-in iterations (step-size adaptation happens here).}
+\item{warmup}{Number of warmup iterations; the step size is adapted here and
+the draws are discarded.}
 
-\item{thin}{Keep every \code{thin}-th draw.}
+\item{thin}{Keep every \code{thin}-th draw after warmup.}
 
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
 
-\item{seed}{Random seed (\code{NULL} leaves the RNG alone).}
+\item{seed}{Random seed. The global RNG state is restored on exit, so the
+call does not change later random numbers; \code{NULL} uses the current state.}
 
 \item{control}{Extra \code{nlminb()} settings for finding the mode.}
 }
@@ -40,7 +42,7 @@ Samples the outer parameters with the inner layers integrated inside the
 objective (Laplace for \code{random}, a grid sum for \code{sr}, an exact sum for
 \code{marginalize}), as in MCMC-INLA (Gómez-Rubio and Rue, 2018). Proposals are
 Gaussian on the unconstrained scale with covariance equal to the inverse
-Hessian at the posterior mode; the step size is adapted during burn-in
+Hessian at the posterior mode; the step size is adapted during warmup
 towards an acceptance rate of 0.234 and then held fixed. Each step costs one
 evaluation of the objective (one inner optimization when there is a
 \code{random} layer).

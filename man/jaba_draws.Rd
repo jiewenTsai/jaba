@@ -4,7 +4,13 @@
 \alias{jaba_draws}
 \title{Draws of the outer parameters}
 \usage{
-jaba_draws(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5)
+jaba_draws(
+  x,
+  n = 4000,
+  method = c("auto", "gaussian", "sir"),
+  inflate = 1.5,
+  seed = 1
+)
 }
 \arguments{
 \item{x}{A \code{jaba_bayes}.}
@@ -14,6 +20,8 @@ jaba_draws(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5)
 \item{method}{\code{"auto"}, \code{"gaussian"} or \code{"sir"} (EB and AGHQ results only).}
 
 \item{inflate}{Variance inflation of the importance proposal.}
+
+\item{seed}{Random seed, as in \code{jaba_mh()} (the global RNG state is restored).}
 }
 \value{
 A matrix, one row per draw.
