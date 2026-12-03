@@ -18,6 +18,8 @@ vec_dist <- list(
   dbern_logit = function(x, size = 1, logit_p) RTMB::dbinom_robust(x, 1, logit_p, log = TRUE),
   dbin_logit = function(x, size, logit_p) RTMB::dbinom_robust(x, size, logit_p, log = TRUE),
   dpois = function(x, lambda) RTMB::dpois(x, lambda, log = TRUE),
+  # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
+  dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
   dexp_nimble = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
   dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),

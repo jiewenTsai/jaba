@@ -175,47 +175,92 @@ lifted_chol_map <- function(decls) {
   }
   out
 }
-# 只以 ilogit(E)／expit(E) 定義的決定性變數 X（nimble 把 dbern(ilogit(eta)) 拆出的 lifted 節點，
-# 或使用者寫的 p[i] <- ilogit(eta)）：改存 X__logit <- E，用到 X 的地方換成 ilogit(X__logit)。
-# 這樣 dbern(prob = X[i]) 會變成 dbern(prob = ilogit(X__logit[i]))，再由 stmt_row 改成 logit 尺度的密度
-logit_vars <- function(decls, exclude = character()) {
+# ---- 連結尺度的決定性變數 ----
+# 機率或強度在原尺度上會溢位：ilogit(eta) 在 eta > 37 時等於 1，exp(eta) 在 |eta| > 709 時是 Inf 或 0，
+# 接著 log(1 - p)、log(lambda)、Inf / Inf 變成 -Inf 或 NaN，sr 的格點加總再把它變成 NaN。
+# 所以這些變數改存連結尺度，用到的地方換成反函數，密度再直接吃連結尺度（見 stmt_row）：
+# - logit 類：只以 ilogit(E)／expit(E) 定義（含 nimble 的 lifted 節點與 logit(p) <- eta）→ X__logit <- E
+# - log 類：只以 exp(E) 或正的常數定義（含 log(lambda) <- eta）→ X__log <- E（常數 c 存 log(c)）；
+#   以及 softmax：只以 X[...] / sum(X[...範圍]) 定義、X 是 log 類 → P__log <- X__log[...] - .lse(X__log[...範圍])
+# 回傳具名向量：名稱是變數，值是 "logit" 或 "log"
+link_vars <- function(decls, exclude = character()) {
   tgt <- vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1))
-  is_logit <- vapply(decls, \(d) {
-    v <- d$valueExpr
-    d$type == "determ" && is.call(v) && length(v) == 2 && as.character(v[[1]]) %in% c("ilogit", "expit")
-  }, logical(1))
-  cand <- unique(tgt[is_logit])
-  # 同一個變數若還有其他形式的宣告，就不改
-  other <- unique(tgt[!is_logit])
-  setdiff(cand, c(other, exclude))
+  is_determ <- vapply(decls, \(d) d$type == "determ", logical(1))
+  unary <- function(v, funs) is.call(v) && length(v) == 2 && as.character(v[[1]]) %in% funs
+  # 某變數的所有宣告都滿足 ok，而且至少一個滿足 need（排除只有常數的變數）
+  all_decls <- function(ok, need = ok) {
+    good <- vapply(seq_along(decls), \(k) is_determ[k] && ok(decls[[k]]$valueExpr), logical(1))
+    must <- vapply(seq_along(decls), \(k) is_determ[k] && need(decls[[k]]$valueExpr), logical(1))
+    cand <- unique(tgt[must])
+    setdiff(cand, c(unique(tgt[!good]), exclude))
+  }
+  lv_logit <- all_decls(\(v) unary(v, c("ilogit", "expit")))
+  is_pos_const <- function(v) is.numeric(v) && length(v) == 1 && v > 0
+  lv_exp <- all_decls(\(v) unary(v, "exp") || is_pos_const(v), \(v) unary(v, "exp"))
+  is_softmax <- function(v) {
+    if (!is.call(v) || !identical(v[[1]], as.name("/")) || length(v) != 3) return(FALSE)
+    num <- v[[2]]
+    den <- v[[3]]
+    is_x <- function(e) is.call(e) && identical(e[[1]], as.name("[")) && is.name(e[[2]]) &&
+      as.character(e[[2]]) %in% lv_exp
+    is_x(num) && unary(den, "sum") && is_x(den[[2]]) && identical(num[[2]], den[[2]][[2]])
+  }
+  lv_softmax <- all_decls(is_softmax)
+  out <- c(setNames(rep("logit", length(lv_logit)), lv_logit), setNames(rep("log", length(lv_exp)), lv_exp),
+    setNames(rep("log", length(lv_softmax)), lv_softmax))
+  out[!duplicated(names(out))]
 }
-logit_name <- function(v) if (length(v) == 0) character() else paste0(v, "__logit")
-subst_logit <- function(e, lv) {
+link_name <- function(v, lv) {
+  if (length(v) == 0) return(character())
+  paste0(v, "__", lv[v])
+}
+link_inverse <- function(kind) if (kind == "logit") "ilogit" else "exp"
+subst_link <- function(e, lv) {
   if (length(lv) == 0) return(e)
   if (is.name(e)) {
     nm <- as.character(e)
-    if (nm %in% lv) return(call("ilogit", as.name(logit_name(nm))))
+    if (nm %in% names(lv)) return(call(link_inverse(lv[[nm]]), as.name(link_name(nm, lv))))
     return(e)
   }
   if (!is.call(e)) return(e)
-  if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) %in% lv) {
-    inner <- e
-    inner[[2]] <- as.name(logit_name(as.character(e[[2]])))
-    if (length(e) > 2) for (i in 3:length(e)) inner[[i]] <- subst_logit(e[[i]], lv)
-    return(call("ilogit", inner))
+  if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) %in% names(lv)) {
+    nm <- as.character(e[[2]])
+    return(call(link_inverse(lv[[nm]]), rename_link_target(e, lv)))
   }
   for (i in seq_along(e)[-1]) {
-    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- subst_logit(e[[i]], lv)
+    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- subst_link(e[[i]], lv)
   }
   e
 }
-# 目標 X[...] 改成 X__logit[...]（索引式子照樣改寫）
-rename_logit_target <- function(e, lv) {
-  if (is.name(e)) return(as.name(logit_name(as.character(e))))
+# 目標 X[...] 改成 X__logit[...] 或 X__log[...]（索引式子照樣改寫）
+rename_link_target <- function(e, lv) {
+  if (is.name(e)) return(as.name(link_name(as.character(e), lv)))
   out <- e
-  out[[2]] <- as.name(logit_name(as.character(e[[2]])))
-  if (length(e) > 2) for (i in 3:length(e)) out[[i]] <- subst_logit(e[[i]], lv)
+  out[[2]] <- as.name(link_name(as.character(e[[2]]), lv))
+  if (length(e) > 2) for (i in 3:length(e)) out[[i]] <- subst_link(e[[i]], lv)
   out
+}
+# 連結尺度變數的定義式：ilogit(E) 或 exp(E) → E；常數 c → log(c)；softmax → X__log[k] - .lse(X__log[範圍])
+link_value <- function(value, lv) {
+  if (is.numeric(value)) return(log(value))
+  if (identical(value[[1]], as.name("/"))) {
+    num <- rename_link_target(value[[2]], lv)
+    den <- rename_link_target(value[[3]][[2]], lv)
+    return(call("-", num, call(".lse", den)))
+  }
+  subst_link(value[[2]], lv)
+}
+# log(exp(E)) → E：dcat 的 log(prob[y]) 遇到 softmax 變數時不必先取 exp 再取 log（避免 log(0)）
+simplify_log_exp <- function(e) {
+  if (!is.call(e)) return(e)
+  for (i in seq_along(e)[-1]) {
+    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- simplify_log_exp(e[[i]])
+  }
+  if (identical(e[[1]], as.name("log")) && length(e) == 2 && is.call(e[[2]]) &&
+      identical(e[[2]][[1]], as.name("exp")) && length(e[[2]]) == 2) {
+    return(e[[2]][[2]])
+  }
+  e
 }
 
 subst_lifted_chol <- function(value, chol_map) {

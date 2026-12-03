@@ -4,7 +4,7 @@
 \alias{jaba_ml}
 \title{Maximum likelihood for the outer layer}
 \usage{
-jaba_ml(model, start = NULL, control = list())
+jaba_ml(model, start = NULL, control = list(), check_grid = NULL)
 }
 \arguments{
 \item{model}{A \code{jaba_model}.}
@@ -12,6 +12,14 @@ jaba_ml(model, start = NULL, control = list())
 \item{start}{Optional start vector for \code{model$obj$par}.}
 
 \item{control}{Extra \code{nlminb()} control settings.}
+
+\item{check_grid}{Check the range of the \code{sr} grid by rebuilding the model
+with each grid widened by half its range on both sides and comparing the
+objective at the estimate (warns if it changes by more than 0.01). \code{NULL}
+(default) does this when the model took less than 10 s to build and the
+prior puts more than 1e-10 of its mass outside the grid (or the prior is not
+\code{dnorm}); otherwise only the prior mass outside the grid is checked (warns
+above 1e-4).}
 }
 \value{
 An object of class \code{jaba_fit}.

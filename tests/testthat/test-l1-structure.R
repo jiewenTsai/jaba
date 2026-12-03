@@ -310,7 +310,131 @@ test_that("an sr grid range that is narrow for the estimated prior SD is reporte
   })
   md <- jaba(code, data = list(y = y), constants = list(P = 300, J = 10),
     inits = list(b = rep(0, 10), sigma = 1, theta = rep(0, 300)), fixed = c("b", "sigma"), sr = "theta")
-  expect_warning(jaba_ml(md), "sr grid range is too narrow for `theta`")
+  # 預設：先驗在格點外的機率 > 1e-10，建模也快，所以加寬重算
+  expect_warning(jaba_ml(md), "sr grid range is too narrow: at the estimate, -logLik changes by")
+  # 不重算時退回只看先驗的檢查
+  expect_warning(jaba_ml(md, check_grid = FALSE), "sr grid range is too narrow for `theta`")
+})
+
+test_that("an sr grid range that the posterior outgrows is reported", {
+  # 題目很簡單，約一半的人全對；格點 ±4 時先驗在格點外只有 6e-5，但後驗被推到格點邊緣
+  set.seed(5)
+  theta <- rnorm(1000, 0, 1.5)
+  b <- seq(-4, -2, length.out = 10)
+  y <- matrix(rbinom(10000, 1, plogis(outer(theta, b, "-"))), 1000)
+  code <- nimbleCode({
+    for (j in 1:J) b[j] ~ dnorm(0, sd = 5)
+    sigma ~ dunif(0, 20)
+    for (p in 1:P) {
+      z[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(sigma * z[p] - b[j]))
+    }
+  })
+  build <- function(grid) {
+    jaba(code, data = list(y = y), constants = list(P = 1000, J = 10),
+      inits = list(b = rep(0, 10), sigma = 1, z = rep(0, 1000)), fixed = c("b", "sigma"), sr = "z", sr_grid = grid)
+  }
+  expect_warning(jaba_ml(build(seq(-4, 4, 0.2))), "-logLik changes by 0.049")
+  expect_no_warning(jaba_ml(build(seq(-7, 7, 0.2))))
+})
+
+test_that("dpois(exp(eta)) and softmax dcat are computed on the log scale", {
+  set.seed(1)
+  P <- 20
+  build <- function(code, y) {
+    jaba(code, data = list(y = y), constants = list(P = P, J = 2),
+      inits = list(a = c(1, 1), theta = rep(0, P)), fixed = "a", sr = "theta", log_par = "a")
+  }
+  # Poisson：log(lam) <- eta 改存 lam__log；1 * exp(eta) 不會被改寫，當參考值
+  y_pois <- matrix(rpois(40, 2), P)
+  md_log <- build(nimbleCode({
+    for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) {
+        log(lam[p, j]) <- a[j] * theta[p]
+        y[p, j] ~ dpois(lam[p, j])
+      }
+    }
+  }), y_pois)
+  md_plain <- build(nimbleCode({
+    for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dpois(1 * exp(a[j] * theta[p]))
+    }
+  }), y_pois)
+  expect_true(any(grepl("dpois_log", md_log$code_text)))
+  expect_equal(md_log$obj$fn(c(0.3, -0.2)), md_plain$obj$fn(c(0.3, -0.2)), tolerance = 1e-10)
+  # a = exp(5)：eta 到 ±1000，一般寫法的 nll 是 NaN（實測）
+  expect_true(is.finite(md_log$obj$fn(c(5, 5))))
+  expect_true(all(is.finite(md_log$obj$gr(c(5, 5)))))
+  # dcat：pc = e / sum(e) 改存 log 尺度；寫成 e / (e1 + e2 + e3) 不會被改寫，當參考值
+  y_cat <- matrix(sample(1:3, 40, TRUE), P)
+  code_cat <- function(softmax) {
+    pc_line <- if (softmax) {
+      quote(pc[p, j, k] <- e[p, j, k] / sum(e[p, j, 1:3]))
+    } else {
+      quote(pc[p, j, k] <- e[p, j, k] / (e[p, j, 1] + e[p, j, 2] + e[p, j, 3]))
+    }
+    body <- substitute(nimbleCode({
+      for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
+      for (p in 1:P) {
+        theta[p] ~ dnorm(0, sd = 1)
+        for (j in 1:J) {
+          e[p, j, 1] <- exp(a[j] * theta[p])
+          e[p, j, 2] <- exp(-a[j] * theta[p])
+          e[p, j, 3] <- 1
+          for (k in 1:3) PC_LINE
+          y[p, j] ~ dcat(pc[p, j, 1:3])
+        }
+      }
+    }), list(PC_LINE = pc_line))
+    eval(body)
+  }
+  md_soft <- build(code_cat(TRUE), y_cat)
+  md_ratio <- build(code_cat(FALSE), y_cat)
+  expect_true(any(grepl("pc__log", md_soft$code_text)))
+  expect_equal(md_soft$obj$fn(c(0.3, -0.2)), md_ratio$obj$fn(c(0.3, -0.2)), tolerance = 1e-10)
+  expect_true(is.finite(md_soft$obj$fn(c(7, 7))))
+  expect_true(all(is.finite(md_soft$obj$gr(c(7, 7)))))
+})
+
+test_that("a softmax class-probability vector works inside marginalize", {
+  set.seed(2)
+  n <- 200
+  cls <- sample(1:2, n, TRUE)
+  y <- matrix(rbinom(n * 4, 1, plogis(c(-1.5, 1.5)[cls])), n)
+  code_lca <- function(softmax) {
+    alpha_line <- if (softmax) {
+      quote(alpha[k] <- ea[k] / sum(ea[1:2]))
+    } else {
+      quote(alpha[k] <- ea[k] / (ea[1] + ea[2]))
+    }
+    eval(substitute(nimbleCode({
+      for (k in 1:2) {
+        for (j in 1:J) lp[k, j] ~ dnorm(0, sd = 10)
+      }
+      a_logit ~ dnorm(0, sd = 10)
+      ea[1] <- exp(a_logit)
+      ea[2] <- 1
+      for (k in 1:2) ALPHA_LINE
+      for (i in 1:N) {
+        cls[i] ~ dcat(alpha[1:2])
+        for (j in 1:J) y[i, j] ~ dbern(ilogit(lp[cls[i], j]))
+      }
+    }), list(ALPHA_LINE = alpha_line)))
+  }
+  build <- function(code) {
+    jaba(code, data = list(y = y), constants = list(N = n, J = 4),
+      inits = list(lp = rbind(rep(-1, 4), rep(1, 4)), a_logit = 0, cls = rep(1, n)),
+      fixed = c("lp", "a_logit"), marginalize = "cls")
+  }
+  md_soft <- build(code_lca(TRUE))
+  md_ratio <- build(code_lca(FALSE))
+  expect_true(any(grepl("alpha__log", md_soft$code_text)))
+  par <- md_soft$obj$par + 0.1
+  expect_equal(md_soft$obj$fn(par), md_ratio$obj$fn(par), tolerance = 1e-10)
 })
 
 test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta", {

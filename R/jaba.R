@@ -154,9 +154,16 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' @param model A `jaba_model`.
 #' @param start Optional start vector for `model$obj$par`.
 #' @param control Extra `nlminb()` control settings.
+#' @param check_grid Check the range of the `sr` grid by rebuilding the model
+#'   with each grid widened by half its range on both sides and comparing the
+#'   objective at the estimate (warns if it changes by more than 0.01). `NULL`
+#'   (default) does this when the model took less than 10 s to build and the
+#'   prior puts more than 1e-10 of its mass outside the grid (or the prior is not
+#'   `dnorm`); otherwise only the prior mass outside the grid is checked (warns
+#'   above 1e-4).
 #' @return An object of class `jaba_fit`.
 #' @export
-jaba_ml <- function(model, start = NULL, control = list()) {
+jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
   }
@@ -164,13 +171,25 @@ jaba_ml <- function(model, start = NULL, control = list()) {
   par0 <- if (is.null(start)) obj$par else start
   t0 <- proc.time()[["elapsed"]]
   ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
+  # nlminb 試到參數空間外的點（例如共變矩陣不正定）時會警告 NA/NaN function evaluation，再自己退回來。
+  # 這不代表結果有問題（PoliticalDemocracy SEM 照樣和 lavaan 一致到 1e-8），所以不轉給使用者，
+  # 只記次數（fit$n_nan_eval）；結果可不可靠看最後的收斂碼與梯度
+  n_nan_eval <- 0
+  quiet_nan <- function(expr) {
+    withCallingHandlers(expr, warning = function(w) {
+      if (grepl("NA/NaN function evaluation", conditionMessage(w))) {
+        n_nan_eval <<- n_nan_eval + 1
+        invokeRestart("muffleWarning")
+      }
+    })
+  }
   opt <- tryCatch(
-    stats::nlminb(par0, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl),
+    quiet_nan(stats::nlminb(par0, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl)),
     error = function(e) stop(nan_message("jaba_ml", e), call. = FALSE))
   ctrl$rel.tol <- 1e-14
   # 第二輪只是精修：失敗時保留第一輪的結果
   opt2 <- tryCatch(
-    stats::nlminb(opt$par, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl),
+    quiet_nan(stats::nlminb(opt$par, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl)),
     error = function(e) list(objective = NA_real_, convergence = NA_integer_))
   # 收斂碼報第一輪的（第二輪在 1e−14 常回 1，代表已到數值極限），第二輪的另存
   refine_code <- opt2$convergence
@@ -179,8 +198,57 @@ jaba_ml <- function(model, start = NULL, control = list()) {
     opt <- opt2
   }
   sec <- proc.time()[["elapsed"]] - t0
-  check_sr_resolution(model, opt$par)
-  new_fit(model, opt, sec, extra = list(refine_convergence = refine_code))
+  has_sr <- length(model$layers$sr) > 0 && is.null(model$args$integrate)
+  # 先只看先驗在格點外的機率（不警告），再決定要不要加寬重算
+  outside <- if (has_sr) suppressWarnings(check_sr_resolution(model, opt$par, check_range = FALSE)) else 0
+  if (is.null(check_grid)) {
+    # 後驗在格點外的機率 ≤ 先驗在格點外的機率 / p(y_i)：先驗的部分小於 1e-10 時不必重算
+    # （預設 ±7 的格點配標準常態先驗是 2.6e-12）；非 dnorm 的先驗算不出來，照樣重算
+    risky <- is.na(outside) || outside > 1e-10
+    check_grid <- has_sr && risky && sum(model$timing) < 10
+  }
+  check_grid <- isTRUE(check_grid) && has_sr
+  check_sr_resolution(model, opt$par, check_range = !check_grid)
+  if (check_grid) check_sr_range(model, opt$par)
+  new_fit(model, opt, sec, extra = list(refine_convergence = refine_code, n_nan_eval = n_nan_eval))
+}
+
+# sr 格點範圍夠不夠：把每個 sr 變數的格點兩端各加寬一半範圍（±7 → ±14），在同一個估計值重算目標函數。
+# 範圍外的先驗或後驗質量都會反映在差值上（例如全對、全錯的人很多時，後驗被推到格點邊緣）。
+# 代價是多建一次模式；預設只在建模少於 10 秒時做（jaba_ml 的 check_grid）
+check_sr_range <- function(model, par, widen = 0.5, tol = 0.01) {
+  sr_grid <- model$args$sr_grid
+  widen_one <- function(g) {
+    g <- sort(g)
+    step <- min(diff(g))
+    n_add <- ceiling(widen * (max(g) - min(g)) / step)
+    c(min(g) - step * rev(seq_len(n_add)), g, max(g) + step * seq_len(n_add))
+  }
+  wide <- if (is.list(sr_grid)) lapply(sr_grid, widen_one) else widen_one(sr_grid)
+  args <- model$input
+  args$sr_grid <- wide
+  args$bayes <- isTRUE(model$bayes)
+  # quote = TRUE：BUGS 程式碼是語法樹，不能被 do.call 當成 R 程式求值
+  md_wide <- tryCatch(suppressWarnings(do.call(jaba, args, quote = TRUE)), error = function(e) e)
+  if (inherits(md_wide, "error")) {
+    # 例如加寬後的格點超出先驗的支撐（dgamma 等）：說明沒做，不中斷估計
+    message("jaba_ml: the sr grid range check was skipped (", conditionMessage(md_wide), ")")
+    return(invisible(NA_real_))
+  }
+  nll <- as.numeric(model$obj$fn(par))
+  nll_wide <- as.numeric(md_wide$obj$fn(par))
+  invisible(model$obj$fn(par))
+  diff <- nll - nll_wide
+  if (is.finite(diff) && abs(diff) > tol) {
+    rng <- function(g) sprintf("[%g, %g]", min(g), max(g))
+    old_rng <- if (is.list(sr_grid)) paste(vapply(sr_grid, rng, ""), collapse = ", ") else rng(sr_grid)
+    new_rng <- if (is.list(wide)) paste(vapply(wide, rng, ""), collapse = ", ") else rng(wide)
+    warning(sprintf(paste0("jaba_ml: the sr grid range is too narrow: at the estimate, -logLik changes by %.3g ",
+      "when the grid is widened from %s to %s. Mass outside the grid (prior or posterior, e.g. many all-correct ",
+      "or all-wrong response patterns) is dropped. Widen `sr_grid`, or write the effect non-centered ",
+      "(z ~ dnorm(0, 1) in `sr` and u <- mu + sigma * z)."), diff, old_rng, new_rng), call. = FALSE)
+  }
+  invisible(diff)
 }
 
 # nlminb 遇到 NaN 時的說明：TMB 在記憶體配置失敗時回傳 NaN，不會報記憶體不足
@@ -520,7 +588,7 @@ runaway_direction <- function(obj, par, free, vec, val, h, rise = 2, max_sd = 10
 # sr 格點相對於估計出的先驗 SD 太粗：中點求和失準，可能造出假的極值
 # （GLMM 的 σ 真值為 0、u 直接放 sr、格點 0.2：jaba_ml 停在 σ = 0.113，收斂碼 0，梯度 1e-5）
 # 只檢查 dnorm 先驗；SD 用估計值代入 nimble 模式算，檢查完把模式的值還原
-check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
+check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, check_range = TRUE) {
   sr <- model$layers$sr
   if (length(sr) == 0 || !is.null(model$args$integrate)) return(invisible(NULL))
   m <- model$nimble
@@ -533,13 +601,17 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
   sr_grid <- model$args$sr_grid
   msgs <- character()
   msgs_range <- character()
+  max_outside <- 0
   for (v in sr) {
     grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
     if (is.null(grid) || length(grid) < 2) next
     step <- min(diff(sort(grid)))
     nodes <- m$expandNodeNames(v)
     nodes <- nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))]
-    nodes <- unique(nodes[m$getDistribution(nodes) == "dnorm"])
+    is_norm <- m$getDistribution(nodes) == "dnorm"
+    # 不是 dnorm 的先驗：範圍外的機率算不出來
+    if (!all(is_norm)) max_outside <- NA_real_
+    nodes <- unique(nodes[is_norm])
     if (length(nodes) == 0) next
     sds <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "sd")), numeric(1))
     means <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "mean")), numeric(1))
@@ -548,7 +620,8 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
     }
     # 先驗在格點範圍外的機率：SR 只在 [min(grid), max(grid)] 上加總，範圍外的部分直接丟掉
     outside <- stats::pnorm(min(grid), means, sds) + stats::pnorm(max(grid), means, sds, lower.tail = FALSE)
-    if (max(outside) > tol_outside) {
+    max_outside <- max(max_outside, outside)
+    if (check_range && max(outside) > tol_outside) {
       worst <- which.max(outside)
       msgs_range <- c(msgs_range, sprintf("`%s` (prior mean %.3g and SD %.3g at the estimate put %.2g of the mass outside [%g, %g])",
         v, means[worst], sds[worst], outside[worst], min(grid), max(grid)))
@@ -564,7 +637,8 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
       ". The grid sum drops that mass, which biases the likelihood and pulls the SD estimate down. Write the effect ",
       "non-centered (z ~ dnorm(0, 1) in `sr` and u <- mu + sigma * z), or widen `sr_grid`."), call. = FALSE)
   }
-  invisible(NULL)
+  # 先驗在格點外的最大機率（有非 dnorm 的先驗時是 NA）：jaba_ml 用它決定要不要做加寬重算的檢查
+  invisible(max_outside)
 }
 
 #' Posterior class probabilities of a marginalized index node

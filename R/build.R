@@ -73,6 +73,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   assign("diag<-", RTMB::ADoverload("diag<-"), envir = cenv)
   for (nm in names(vec_fun)) assign(nm, vec_fun[[nm]], envir = cenv)
   for (nm in names(vec_dist)) assign(paste0(".d_", nm), vec_dist[[nm]], envir = cenv)
+  # log-sum-exp（softmax 改存 log 尺度時用，見 link_vars）
+  assign(".lse", function(v) Reduce(RTMB::logspace_add, lapply(seq_along(v), \(i) v[i])), envir = cenv)
   assign("[<-", RTMB::ADoverload("[<-"), envir = cenv)
   for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
   for (nm in names(data)) assign(nm, m[[nm]], envir = cenv)
@@ -96,7 +98,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
 
   chol_map <- lifted_chol_map(decls)
-  lv <- logit_vars(decls, exclude = c(vars_est, names(data)))
+  lv <- link_vars(decls, exclude = c(vars_est, names(data)))
 
   # 每個宣告的一行程式（向量版與逐列版）
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
@@ -104,13 +106,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     value <- subst_lifted_chol(d$valueExpr, chol_map)
     if (acc != "ll") value <- subst_marg(value, mz$z)
     target <- d$targetExpr
-    if (d$type == "determ" && all.vars(target)[1] %in% lv) {
-      # X <- ilogit(E) 改存 X__logit <- E
-      inner <- subst_logit(value[[2]], lv)
-      return(call("<-", rename_logit_target(target, lv), inner))
+    if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
+      # X <- ilogit(E) 改存 X__logit <- E；X <- exp(E) 改存 X__log <- E（見 link_vars）
+      return(call("<-", rename_link_target(target, lv), link_value(value, lv)))
     }
-    value <- subst_logit(value, lv)
-    if (length(all.vars(target)) > 1) target <- subst_logit(target, lv)
+    value <- subst_link(value, lv)
+    if (length(all.vars(target)) > 1) target <- subst_link(target, lv)
     if (d$type == "determ") return(call("<-", target, value))
     dist <- d$distributionName
     # nimble 標準化後的多變量分配：有 _chol 版本就用它
@@ -130,8 +131,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       args$prob <- NULL
       args$logit_p <- prob[[2]]
     }
+    # dpois(exp(eta))：exp 在 eta < -745 時是 0，y > 0 的 log(lambda) 變成 -Inf。改在 log 尺度上算
+    lambda <- args$lambda
+    if (dist == "dpois" && is.call(lambda) && identical(lambda[[1]], as.name("exp")) && length(lambda) == 2) {
+      dist <- "dpois_log"
+      args$lambda <- NULL
+      args$log_lambda <- lambda[[2]]
+    }
     dcall <- as.call(c(list(as.name(paste0(".d_", dist)), x = target), args))
-    if (!is.null(dcat_dens)) dcall <- dcat_dens
+    if (!is.null(dcat_dens)) dcall <- simplify_log_exp(subst_link(dcat_dens, lv))
+    dcall <- simplify_log_exp(dcall)
     if (acc == "grp_vec") {
       grp_sum <- call("as.vector", call("%*%", as.name(g_name), dcall))
       return(call("<-", as.name(".lzk"), call("+", as.name(".lzk"), grp_sum)))
@@ -244,7 +253,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
   if (!is.null(mz)) {
     dz <- decls[[mz$z_decl]]
-    prob_k <- subst_range(as.list(dz$valueExpr)[["prob"]])
+    prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
     sub <- list()
     z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
     for (ix in decl_index_names(dz)) {
@@ -280,12 +289,13 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     x[is.na(x)] <- 0
     x
   })
-  # ilogit 決定性變數改存 logit 尺度（見 logit_vars）：用同樣形狀的陣列
-  for (v in intersect(lv, model_vars)) {
-    init_vals[[logit_name(v)]] <- init_vals[[v]] * 0
+  # 連結尺度的決定性變數（見 link_vars）：改存 X__logit／X__log，用同樣形狀的陣列
+  lv_used <- intersect(names(lv), model_vars)
+  for (v in lv_used) {
+    init_vals[[link_name(v, lv)]] <- init_vals[[v]] * 0
     init_vals[[v]] <- NULL
   }
-  model_vars <- c(setdiff(model_vars, lv), logit_name(intersect(lv, model_vars)))
+  model_vars <- c(setdiff(model_vars, names(lv)), link_name(lv_used, lv))
   assign(".init", init_vals, envir = cenv)
   assign(".idx", idx, envir = cenv)
   head_lines <- vapply(model_vars, \(v) sprintf("%s <- RTMB::AD(.init[[\"%s\"]])", v, v), character(1))
