@@ -227,3 +227,40 @@ test_that("a likelihood ridge (one item: b and sigma) is reported as not identif
   expect_warning(sm <- summary(fit), "not identified by the data")
   expect_true(all(is.na(sm$se)))
 })
+
+test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta", {
+  set.seed(1)
+  y <- matrix(rbinom(40, 1, 0.5), 20)
+  code_ilogit <- nimbleCode({
+    for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(a[j] * theta[p]))
+    }
+  })
+  # 同一個模式，但機率用一般式子寫，不會被改寫成 logit 尺度：當參考值
+  code_plain <- nimbleCode({
+    for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = 1)
+      for (j in 1:J) y[p, j] ~ dbern(1 / (1 + exp(-a[j] * theta[p])))
+    }
+  })
+  build <- function(code) {
+    jaba(code, data = list(y = y), constants = list(P = 20, J = 2),
+      inits = list(a = c(1, 1), theta = rep(0, 20)), fixed = "a", sr = "theta", log_par = "a")
+  }
+  md_ilogit <- build(code_ilogit)
+  md_plain <- build(code_plain)
+  expect_true(any(grepl("dbern_logit", md_ilogit$code_text)))
+  # 中等的 a：兩種寫法相同
+  nll_ilogit <- md_ilogit$obj$fn(c(0.3, -0.2))
+  nll_plain <- md_plain$obj$fn(c(0.3, -0.2))
+  expect_equal(nll_ilogit, nll_plain, tolerance = 1e-10)
+  # a = exp(10)：機率在雙精度下等於 1，一般寫法的 nll 與梯度是 NaN（實測）；
+  # logit 尺度的寫法仍然有限
+  nll_big <- md_ilogit$obj$fn(c(10, 10))
+  grad_big <- md_ilogit$obj$gr(c(10, 10))
+  expect_true(is.finite(nll_big))
+  expect_true(all(is.finite(grad_big)))
+})

@@ -96,13 +96,22 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
 
   chol_map <- lifted_chol_map(decls)
+  lv <- logit_vars(decls, exclude = c(vars_est, names(data)))
 
   # 每個宣告的一行程式（向量版與逐列版）
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
     value <- subst_lifted_chol(d$valueExpr, chol_map)
     if (acc != "ll") value <- subst_marg(value, mz$z)
-    if (d$type == "determ") return(call("<-", d$targetExpr, value))
+    target <- d$targetExpr
+    if (d$type == "determ" && all.vars(target)[1] %in% lv) {
+      # X <- ilogit(E) 改存 X__logit <- E
+      inner <- subst_logit(value[[2]], lv)
+      return(call("<-", rename_logit_target(target, lv), inner))
+    }
+    value <- subst_logit(value, lv)
+    if (length(all.vars(target)) > 1) target <- subst_logit(target, lv)
+    if (d$type == "determ") return(call("<-", target, value))
     dist <- d$distributionName
     # nimble 標準化後的多變量分配：有 _chol 版本就用它
     if (!dist %in% names(vec_dist) && paste0(dist, "_chol") %in% names(vec_dist)) dist <- paste0(dist, "_chol")
@@ -112,7 +121,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     args <- as.list(value)[-1]
     drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
     args <- args[!drop]
-    dcall <- as.call(c(list(as.name(paste0(".d_", dist)), x = d$targetExpr), args))
+    # dbern(ilogit(eta))：ilogit 在 eta > 37 時等於 1，y = 0 的 log(1 - p) 變成 -Inf，
+    # sr 的格點加總再把它變成 NaN（交叉 2PL 在 a 約 7 時實測）。改在 logit 尺度上算
+    prob <- args$prob
+    if (dist %in% c("dbern", "dbin") && is.call(prob) && as.character(prob[[1]]) %in% c("ilogit", "expit") &&
+        length(prob) == 2) {
+      dist <- paste0(dist, "_logit")
+      args$prob <- NULL
+      args$logit_p <- prob[[2]]
+    }
+    dcall <- as.call(c(list(as.name(paste0(".d_", dist)), x = target), args))
     if (!is.null(dcat_dens)) dcall <- dcat_dens
     if (acc == "grp_vec") {
       grp_sum <- call("as.vector", call("%*%", as.name(g_name), dcall))
@@ -262,6 +280,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     x[is.na(x)] <- 0
     x
   })
+  # ilogit 決定性變數改存 logit 尺度（見 logit_vars）：用同樣形狀的陣列
+  for (v in intersect(lv, model_vars)) {
+    init_vals[[logit_name(v)]] <- init_vals[[v]] * 0
+    init_vals[[v]] <- NULL
+  }
+  model_vars <- c(setdiff(model_vars, lv), logit_name(intersect(lv, model_vars)))
   assign(".init", init_vals, envir = cenv)
   assign(".idx", idx, envir = cenv)
   head_lines <- vapply(model_vars, \(v) sprintf("%s <- RTMB::AD(.init[[\"%s\"]])", v, v), character(1))

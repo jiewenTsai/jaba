@@ -139,6 +139,8 @@ jaba() 建模時會檢查：
 
 資料裡的 `NA` 會被略過（隨機缺失下的 ML），結果和先刪掉 NA 再用長格式寫完全相同。
 
+`dbern(ilogit(eta))` 與 `dbin(ilogit(eta), n)` 會自動改在 logit 尺度上算（`RTMB::dbinom_robust`）。原因：eta 大於約 37 時，ilogit 在雙精度下等於 1，y = 0 的 log(1 − p) 變成 −Inf，`sr` 的格點加總再把它變成 NaN。交叉 2PL 的壓力測試裡，a 估到約 7 時就遇到一次。這個改寫也涵蓋 nimble 自動拆出的 `lifted_ilogit_...` 節點，以及使用者寫的 `p[i] <- ilogit(eta[i])`（只要 `p` 沒有其他寫法的宣告）。用其他式子寫機率（例如 `1 / (1 + exp(-eta))`）不會被改寫。
+
 ### 尺度：`log_par` 影響哪些輸出
 
 | 輸出 | 尺度 |

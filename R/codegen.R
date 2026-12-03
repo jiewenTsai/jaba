@@ -175,6 +175,49 @@ lifted_chol_map <- function(decls) {
   }
   out
 }
+# 只以 ilogit(E)／expit(E) 定義的決定性變數 X（nimble 把 dbern(ilogit(eta)) 拆出的 lifted 節點，
+# 或使用者寫的 p[i] <- ilogit(eta)）：改存 X__logit <- E，用到 X 的地方換成 ilogit(X__logit)。
+# 這樣 dbern(prob = X[i]) 會變成 dbern(prob = ilogit(X__logit[i]))，再由 stmt_row 改成 logit 尺度的密度
+logit_vars <- function(decls, exclude = character()) {
+  tgt <- vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1))
+  is_logit <- vapply(decls, \(d) {
+    v <- d$valueExpr
+    d$type == "determ" && is.call(v) && length(v) == 2 && as.character(v[[1]]) %in% c("ilogit", "expit")
+  }, logical(1))
+  cand <- unique(tgt[is_logit])
+  # 同一個變數若還有其他形式的宣告，就不改
+  other <- unique(tgt[!is_logit])
+  setdiff(cand, c(other, exclude))
+}
+logit_name <- function(v) if (length(v) == 0) character() else paste0(v, "__logit")
+subst_logit <- function(e, lv) {
+  if (length(lv) == 0) return(e)
+  if (is.name(e)) {
+    nm <- as.character(e)
+    if (nm %in% lv) return(call("ilogit", as.name(logit_name(nm))))
+    return(e)
+  }
+  if (!is.call(e)) return(e)
+  if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) %in% lv) {
+    inner <- e
+    inner[[2]] <- as.name(logit_name(as.character(e[[2]])))
+    if (length(e) > 2) for (i in 3:length(e)) inner[[i]] <- subst_logit(e[[i]], lv)
+    return(call("ilogit", inner))
+  }
+  for (i in seq_along(e)[-1]) {
+    if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- subst_logit(e[[i]], lv)
+  }
+  e
+}
+# 目標 X[...] 改成 X__logit[...]（索引式子照樣改寫）
+rename_logit_target <- function(e, lv) {
+  if (is.name(e)) return(as.name(logit_name(as.character(e))))
+  out <- e
+  out[[2]] <- as.name(logit_name(as.character(e[[2]])))
+  if (length(e) > 2) for (i in 3:length(e)) out[[i]] <- subst_logit(e[[i]], lv)
+  out
+}
+
 subst_lifted_chol <- function(value, chol_map) {
   if (length(chol_map) == 0 || !is.call(value)) return(value)
   args <- as.list(value)

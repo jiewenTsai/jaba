@@ -13,6 +13,10 @@ vec_dist <- list(
   dlnorm = function(x, meanlog, sdlog) RTMB::dnorm(log(x), meanlog, sdlog, log = TRUE) - log(x),
   dbern = function(x, size = 1, prob) RTMB::dbinom(x, 1, prob, log = TRUE),
   dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
+  # dbern(ilogit(eta)) 與 dbin(ilogit(eta), n) 改寫成這兩個（見 build.R 的 stmt_row）：
+  # 在 logit 尺度上算，eta > 37 時 ilogit 不會變成 1，log(1 - p) 不會是 -Inf
+  dbern_logit = function(x, size = 1, logit_p) RTMB::dbinom_robust(x, 1, logit_p, log = TRUE),
+  dbin_logit = function(x, size, logit_p) RTMB::dbinom_robust(x, size, logit_p, log = TRUE),
   dpois = function(x, lambda) RTMB::dpois(x, lambda, log = TRUE),
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
   dexp_nimble = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
