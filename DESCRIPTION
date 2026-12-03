@@ -15,6 +15,8 @@ Description: Writes BUGS models (as used by JAGS, WinBUGS and nimble) as
     discrete parameters, or NUTS via tmbstan). blavaan2bugs() translates
     blavaan models through blavaan's JAGS export.
 License: GPL (>= 3)
+URL: https://github.com/jiewenTsai/jaba
+BugReports: https://github.com/jiewenTsai/jaba/issues
 Encoding: UTF-8
 Depends:
     R (>= 4.1.0),

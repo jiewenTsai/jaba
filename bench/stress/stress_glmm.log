@@ -20,10 +20,10 @@ glmm rep 19 conv 0 grad 9.4e-06 se TRUE gap -1.2421 rmse 0.111 fit 0.0s se 0.0s 
 glmm rep 20 conv 0 grad 1.3e-04 se TRUE gap -1.4046 rmse 0.144 fit 0.0s se 0.0s mem 274MB 
 glmm rep 21 conv 0 grad 4.9e-05 se TRUE gap -3.0771 rmse 0.246 fit 0.0s se 0.0s mem 274MB 
 glmm rep 22 conv 0 grad 3.1e-06 se TRUE gap -0.2216 rmse 0.060 fit 0.0s se 0.0s mem 274MB 
-glmm rep 23 conv 0 grad 5.9e-06 se TRUE gap -1.8946 rmse 0.169 fit 0.0s se 0.0s mem 274MB 
-glmm rep 24 conv 0 grad 1.5e-05 se TRUE gap -1.2305 rmse 0.142 fit 0.0s se 0.0s mem 274MB 
-glmm rep 25 conv 0 grad 6.8e-06 se TRUE gap -2.9834 rmse 0.244 fit 0.0s se 0.0s mem 274MB 
-glmm rep 26 conv 0 grad 3.0e-05 se TRUE gap -1.9352 rmse 0.157 fit 0.0s se 0.0s mem 274MB 
+glmm rep 23 conv 0 grad 5.9e-06 se TRUE gap -1.8946 rmse 0.169 fit 0.0s se 0.0s mem 275MB 
+glmm rep 24 conv 0 grad 1.5e-05 se TRUE gap -1.2305 rmse 0.142 fit 0.0s se 0.0s mem 275MB 
+glmm rep 25 conv 0 grad 6.8e-06 se TRUE gap -2.9834 rmse 0.244 fit 0.0s se 0.0s mem 275MB 
+glmm rep 26 conv 0 grad 3.0e-05 se TRUE gap -1.9352 rmse 0.157 fit 0.0s se 0.0s mem 275MB 
 glmm rep 27 conv 0 grad 6.9e-05 se TRUE gap -0.0351 rmse 0.024 fit 0.0s se 0.0s mem 275MB 
 glmm rep 28 conv 0 grad 1.7e-04 se TRUE gap -2.6630 rmse 0.208 fit 0.0s se 0.0s mem 275MB 
 glmm rep 29 conv 0 grad 1.6e-06 se TRUE gap -1.9055 rmse 0.188 fit 0.0s se 0.0s mem 275MB 
@@ -45,6 +45,6 @@ glmm rep 44 conv 0 grad 3.1e-06 se TRUE gap -0.3708 rmse 0.069 fit 0.0s se 0.0s 
 glmm rep 45 conv 0 grad 1.8e-06 se TRUE gap -1.1397 rmse 0.156 fit 0.0s se 0.0s mem 275MB 
 glmm rep 46 conv 0 grad 2.3e-05 se TRUE gap -0.4764 rmse 0.085 fit 0.0s se 0.0s mem 275MB 
 glmm rep 47 conv 0 grad 6.5e-06 se TRUE gap -0.5858 rmse 0.100 fit 0.0s se 0.0s mem 275MB 
-glmm rep 48 conv 0 grad 1.5e-06 se TRUE gap -1.8619 rmse 0.179 fit 0.0s se 0.0s mem 275MB 
-glmm rep 49 conv 0 grad 7.9e-05 se TRUE gap -1.5468 rmse 0.154 fit 0.0s se 0.0s mem 275MB 
-glmm rep 50 conv 0 grad 3.7e-06 se TRUE gap -2.2086 rmse 0.191 fit 0.0s se 0.0s mem 275MB 
+glmm rep 48 conv 0 grad 1.5e-06 se TRUE gap -1.8619 rmse 0.179 fit 0.0s se 0.0s mem 276MB 
+glmm rep 49 conv 0 grad 7.9e-05 se TRUE gap -1.5468 rmse 0.154 fit 0.0s se 0.0s mem 276MB 
+glmm rep 50 conv 0 grad 3.7e-06 se TRUE gap -2.2086 rmse 0.191 fit 0.0s se 0.0s mem 276MB 

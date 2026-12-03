@@ -1,4 +1,4 @@
-lca8 rep  1 conv 0 grad 1.9e-05 se TRUE gap -13.9744 rmse 0.266 fit 0.0s se 0.0s mem 285MB 
+lca8 rep  1 conv 0 grad 1.9e-05 se TRUE gap -13.9744 rmse 0.266 fit 0.0s se 0.1s mem 285MB 
 lca8 rep  2 conv 0 grad 3.8e-06 se TRUE gap -20.8259 rmse 0.438 fit 0.0s se 0.1s mem 286MB 
 lca8 rep  3 conv 0 grad 1.3e-05 se TRUE gap -10.7734 rmse 0.232 fit 0.0s se 0.0s mem 286MB 
 lca8 rep  4 conv 0 grad 6.2e-06 se TRUE gap -8.8941 rmse 0.191 fit 0.0s se 0.0s mem 286MB 
@@ -15,10 +15,10 @@ lca8 rep 14 conv 0 grad 1.4e-05 se TRUE gap -10.7257 rmse 0.422 fit 0.0s se 0.0s
 lca8 rep 15 conv 0 grad 2.7e-05 se TRUE gap -17.1729 rmse 0.387 fit 0.0s se 0.0s mem 286MB 
 lca8 rep 16 conv 0 grad 1.7e-05 se TRUE gap -11.1185 rmse 0.551 fit 0.0s se 0.0s mem 286MB 
 lca8 rep 17 conv 0 grad 2.5e-05 se TRUE gap -11.6107 rmse 0.197 fit 0.0s se 0.0s mem 286MB 
-lca8 rep 18 conv 0 grad 1.5e-04 se FALSE gap -12.4101 rmse 2.372 fit 0.0s se 0.0s mem 286MB summary.jaba_fit: the Hessian is singular in the direction of lp[3, 6] (estimates at or near a boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. Fix them with `map`, or add priors (bayes = TRUE).
-lca8 rep 19 conv 0 grad 2.5e-05 se TRUE gap -17.4469 rmse 0.665 fit 0.0s se 0.0s mem 286MB 
-lca8 rep 20 conv 0 grad 2.3e-05 se TRUE gap -14.4563 rmse 0.306 fit 0.0s se 0.0s mem 286MB 
-lca8 rep 21 conv 0 grad 1.6e-05 se TRUE gap -14.6119 rmse 0.335 fit 0.0s se 0.0s mem 286MB 
+lca8 rep 18 conv 0 grad 1.5e-04 se FALSE gap -12.4101 rmse 2.372 fit 0.0s se 0.0s mem 287MB summary.jaba_fit: the Hessian is singular in the direction of lp[3, 6] (estimates at or near a boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. Fix them with `map`, or add priors (bayes = TRUE).
+lca8 rep 19 conv 0 grad 2.5e-05 se TRUE gap -17.4469 rmse 0.665 fit 0.0s se 0.0s mem 287MB 
+lca8 rep 20 conv 0 grad 2.3e-05 se TRUE gap -14.4563 rmse 0.306 fit 0.0s se 0.0s mem 287MB 
+lca8 rep 21 conv 0 grad 1.6e-05 se TRUE gap -14.6119 rmse 0.335 fit 0.0s se 0.0s mem 287MB 
 lca8 rep 22 conv 0 grad 2.0e-05 se TRUE gap -10.3252 rmse 0.475 fit 0.0s se 0.0s mem 287MB 
 lca8 rep 23 conv 0 grad 5.9e-06 se TRUE gap -13.7522 rmse 0.315 fit 0.0s se 0.0s mem 287MB 
 lca8 rep 24 conv 0 grad 1.8e-05 se TRUE gap -13.8179 rmse 0.748 fit 0.0s se 0.0s mem 287MB 
@@ -34,8 +34,8 @@ lca8 rep 33 conv 0 grad 8.1e-06 se TRUE gap -9.8192 rmse 0.451 fit 0.0s se 0.0s 
 lca8 rep 34 conv 0 grad 7.6e-06 se TRUE gap -12.1762 rmse 0.373 fit 0.0s se 0.0s mem 287MB 
 lca8 rep 35 conv 0 grad 4.9e-06 se TRUE gap -11.1037 rmse 0.242 fit 0.0s se 0.0s mem 287MB 
 lca8 rep 36 conv 0 grad 2.4e-05 se TRUE gap -12.2135 rmse 0.312 fit 0.0s se 0.0s mem 287MB 
-lca8 rep 37 conv 0 grad 2.4e-05 se TRUE gap -9.6189 rmse 0.193 fit 0.0s se 0.0s mem 287MB 
-lca8 rep 38 conv 0 grad 1.8e-05 se FALSE gap -12.5895 rmse 2.453 fit 0.0s se 0.0s mem 287MB summary.jaba_fit: the Hessian is singular in the direction of lp[3, 4] (estimates at or near a boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. Fix them with `map`, or add priors (bayes = TRUE).
+lca8 rep 37 conv 0 grad 2.4e-05 se TRUE gap -9.6189 rmse 0.193 fit 0.0s se 0.0s mem 288MB 
+lca8 rep 38 conv 0 grad 1.8e-05 se FALSE gap -12.5895 rmse 2.453 fit 0.0s se 0.0s mem 288MB summary.jaba_fit: the Hessian is singular in the direction of lp[3, 4] (estimates at or near a boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. Fix them with `map`, or add priors (bayes = TRUE).
 lca8 rep 39 conv 0 grad 3.2e-05 se TRUE gap -13.7787 rmse 0.178 fit 0.0s se 0.0s mem 288MB 
 lca8 rep 40 conv 0 grad 6.5e-06 se TRUE gap -11.2899 rmse 0.253 fit 0.0s se 0.0s mem 288MB 
 lca8 rep 41 conv 0 grad 2.4e-05 se TRUE gap -12.6183 rmse 0.304 fit 0.0s se 0.0s mem 288MB 
