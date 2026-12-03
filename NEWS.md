@@ -18,6 +18,11 @@
   expanded, and the sr grid check recomputes only the nodes it probes.
   TPPCM with 2400 persons: build 34 -> 8.5 s, `jaba_ml()` 24 -> 0.6 s,
   `summary()` 46 -> 1 s.
+- `jaba()` accepts BUGS/JAGS model text or a file path; JAGS truncation
+  `T(a, b)` (and WinBUGS `I(a, b)`) is rewritten to nimble's form. The JAGS
+  code written by `birt::jags_code()` fits unchanged.
+- Comparison tutorials against tppcm/TAM, birtRcpp, birt and kits in
+  `tutorials/`.
 - LICENSE.md (GPL-3) added.
 
 # jaba 0.3.0 (2026-12-03)

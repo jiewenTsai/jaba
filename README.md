@@ -266,6 +266,16 @@ fit <- jaba_ml(jaba(spec))
 coef(fit)   # lavaan parameter names: variances (not precisions), residual covariances
 ```
 
+BUGS/JAGS model text works too, as a string or a file path. JAGS truncation (`T(0,)`) is
+rewritten to nimble's form:
+
+```r
+mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
+```
+
+Comparison tutorials against other packages (tppcm/TAM, birtRcpp, birt, kits), with
+estimates, standard errors and time, are in [`tutorials/`](tutorials/README.md).
+
 Full scripts are in `inst/examples/`:
 
 | File | Content |

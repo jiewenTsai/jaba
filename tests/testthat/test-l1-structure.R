@@ -543,3 +543,35 @@ test_that("the outer Hessian is exact AD for sr-only models and matches numerica
   h_num <- jaba:::scaled_hessian(md$obj$gr, par)
   expect_equal(h_ad, h_num, tolerance = 1e-6)
 })
+
+test_that("BUGS/JAGS model text with T() truncation gives the same model as nimbleCode", {
+  set.seed(4)
+  y <- rnorm(50, 1, 2)
+  txt <- c(
+    "# JAGS style",
+    "model {",
+    "  for (i in 1:N) {",
+    "    y[i] ~ dnorm(mu, 1 / pow(s, 2))  # precision",
+    "  }",
+    "  mu ~ dnorm(0, 0.01)",
+    "  s ~ dt(0, 1, 3) T(0,)",
+    "}"
+  )
+  code <- nimbleCode({
+    for (i in 1:N) {
+      y[i] ~ dnorm(mu, 1 / pow(s, 2))
+    }
+    mu ~ dnorm(0, 0.01)
+    s ~ T(dt(0, 1, 3), 0, )
+  })
+  expect_equal(jaba:::bugs_text_to_code(txt)[[4]], code[[4]])
+  args <- list(constants = list(N = 50), data = list(y = y), inits = list(mu = 0, s = 1),
+    fixed = c("mu", "s"), log_par = "s")
+  md_text <- do.call(jaba, c(list(code = paste(txt, collapse = "\n")), args), quote = TRUE)
+  md_code <- do.call(jaba, c(list(code = code), args), quote = TRUE)
+  expect_equal(md_text$obj$fn(c(0.5, 0.2)), md_code$obj$fn(c(0.5, 0.2)))
+  path <- tempfile(fileext = ".bug")
+  writeLines(txt, path)
+  md_file <- do.call(jaba, c(list(code = path), args), quote = TRUE)
+  expect_equal(md_file$obj$fn(c(0.5, 0.2)), md_code$obj$fn(c(0.5, 0.2)))
+})

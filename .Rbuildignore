@@ -5,3 +5,4 @@
 ^\.git$
 ^\.claude$
 ^LICENSE\.md$
+^tutorials$

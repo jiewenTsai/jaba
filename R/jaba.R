@@ -43,7 +43,10 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   log-Cholesky scale;
 #' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
 #'
-#' @param code A `nimbleCode()` object, or the output of `blavaan2bugs()`.
+#' @param code A `nimbleCode()` object, the output of `blavaan2bugs()`, or BUGS/JAGS
+#'   model text: a character string (or vector of lines) with `model { ... }`, or
+#'   the path of a file holding it. In text, JAGS truncation `x ~ dt(0, 1, 3) T(0, )`
+#'   and WinBUGS `I(0, )` are rewritten to nimble's `T(dt(0, 1, 3), 0, )`.
 #' @param data,constants,inits Lists as in `nimble::nimbleModel()`.
 #' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
 #' @param lower,upper Bounds for the outer parameters, on the scale of
@@ -78,6 +81,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one)
   source_info <- list(type = "bugs")
+  if (is.character(code)) code <- bugs_text_to_code(code)
   if (inherits(code, "jaba_bugs")) {
     spec <- code
     source_info <- spec$source
@@ -701,4 +705,25 @@ print.jaba_fit <- function(x, ...) {
   cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
     x$max_grad, x$sec_fit))
   invisible(x)
+}
+
+# BUGS/JAGS 模式文字（或檔案路徑）→ nimbleCode 的 { ... } 呼叫
+# - 去掉 # 註解與外層的 model；
+# - JAGS 的截斷 x ~ ddist(...) T(a, b)（WinBUGS 的 I(a, b) 同義）改成 nimble 的 x ~ T(ddist(...), a, b)
+bugs_text_to_code <- function(text) {
+  if (length(text) == 1 && !grepl("[{\n]", text) && file.exists(text)) text <- readLines(text, warn = FALSE)
+  lines <- unlist(strsplit(paste(text, collapse = "\n"), "\n", fixed = TRUE))
+  lines <- sub("#.*$", "", lines)
+  txt <- paste(lines, collapse = "\n")
+  txt <- sub("^\\s*model\\s*(?=\\{)", "", txt, perl = TRUE)
+  # 分配呼叫允許巢狀括號（例如 dnorm(0, 1 / pow(s, 2))）
+  pat <- "(d[A-Za-z_.0-9]*(\\((?:[^()]++|(?2))*\\)))\\s*[TI]\\(([^,()]*),([^()]*)\\)"
+  txt <- gsub(pat, "T(\\1, \\3, \\4)", txt, perl = TRUE)
+  parsed <- tryCatch(parse(text = txt), error = function(e) {
+    stop("jaba: could not parse the BUGS model text: ", conditionMessage(e), call. = FALSE)
+  })
+  if (length(parsed) != 1 || !is.call(parsed[[1]]) || !identical(parsed[[1]][[1]], as.name("{"))) {
+    stop("jaba: the BUGS model text must be one block `model { ... }`", call. = FALSE)
+  }
+  parsed[[1]]
 }

@@ -1,0 +1,16 @@
+# Comparison tutorials
+
+Each tutorial fits one model twice: with a specialized package and with jaba, from a BUGS
+model. It compares the estimates, the standard errors and the time, and shows which layer each
+unknown goes in.
+
+| Tutorial | Other package | Model | Estimator there |
+|---|---|---|---|
+| [compare-tppcm.md](compare-tppcm.md) | tppcm (on TAM) | two-parameter partial credit model | MML, EM over fixed nodes |
+| [compare-birtRcpp.md](compare-birtRcpp.md) | birtRcpp | responses and response times (van der Linden, 2007) | MML by ECM in C++ |
+| [compare-birt.md](compare-birt.md) | birt | the same model, from the JAGS code birt writes | MML by per-person AGHQ in RTMB |
+| [compare-kits.md](compare-kits.md) | kits | partial credit model; two cohorts in one model | CML |
+
+The `.qmd` files are the sources; render one with `quarto render compare-tppcm.qmd`. They need
+the other packages installed (`TAM`, `CDM`, `tppcm`, `birtRcpp`, `birt`, `kits`). Times are
+from one run on one machine and only their relative sizes are meaningful.
