@@ -4,3 +4,5 @@
 ^\.gitignore$
 ^\.git$
 ^\.claude$
+^LICENSE\.md$
+^tutorials$

@@ -26,7 +26,10 @@ jaba(
 )
 }
 \arguments{
-\item{code}{A \code{nimbleCode()} object, or the output of \code{blavaan2bugs()}.}
+\item{code}{A \code{nimbleCode()} object, the output of \code{blavaan2bugs()}, or BUGS/JAGS
+model text: a character string (or vector of lines) with \verb{model \{ ... \}}, or
+the path of a file holding it. In text, JAGS truncation \verb{x ~ dt(0, 1, 3) T(0, )}
+and WinBUGS \code{I(0, )} are rewritten to nimble's \code{T(dt(0, 1, 3), 0, )}.}
 
 \item{data, constants, inits}{Lists as in \code{nimble::nimbleModel()}.}
 

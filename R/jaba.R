@@ -43,7 +43,10 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   log-Cholesky scale;
 #' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
 #'
-#' @param code A `nimbleCode()` object, or the output of `blavaan2bugs()`.
+#' @param code A `nimbleCode()` object, the output of `blavaan2bugs()`, or BUGS/JAGS
+#'   model text: a character string (or vector of lines) with `model { ... }`, or
+#'   the path of a file holding it. In text, JAGS truncation `x ~ dt(0, 1, 3) T(0, )`
+#'   and WinBUGS `I(0, )` are rewritten to nimble's `T(dt(0, 1, 3), 0, )`.
 #' @param data,constants,inits Lists as in `nimble::nimbleModel()`.
 #' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
 #' @param lower,upper Bounds for the outer parameters, on the scale of
@@ -78,6 +81,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one)
   source_info <- list(type = "bugs")
+  if (is.character(code)) code <- bugs_text_to_code(code)
   if (inherits(code, "jaba_bugs")) {
     spec <- code
     source_info <- spec$source
@@ -373,7 +377,7 @@ summary.jaba_fit <- function(object, ...) {
   sdr <- NULL
   if (length(at_bound) == 0) {
     h <- outer_hessian(model$obj, object$par)
-    sdr <- quiet_sdreport(model$obj, object$par, h)
+    sdr <- cov_from_hessian(h)
   }
   se <- if (is.null(sdr)) rep(NA_real_, length(est)) else suppressWarnings(sqrt(diag(sdr$cov.fixed)))
   if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
@@ -419,11 +423,12 @@ summary.jaba_fit <- function(object, ...) {
 
 # sdreport 對 SR 與 Laplace 混用的模式會警告「Cannot mix inner and outer integration methods」；
 # 這只影響隨機效果的 SE（jaba 不報），固定參數的 SE 不受影響，所以只把這一則吞掉
-quiet_sdreport <- function(obj, par, hessian = NULL) {
-  withCallingHandlers(RTMB::sdreport(obj, par.fixed = par, hessian.fixed = hessian),
-    warning = function(w) {
-      if (grepl("Cannot mix inner and outer integration", conditionMessage(w))) invokeRestart("muffleWarning")
-    })
+# 外層共變異 = Hessian 的反矩陣，和 sdreport(hessian.fixed = h)$cov.fixed 相同。
+# 不呼叫 sdreport：它另外重錄帶子並算隨機效果的部分，summary 用不到（TPPCM 2400 人實測占 5 秒）
+cov_from_hessian <- function(h) {
+  ev <- eigen(h, symmetric = TRUE, only.values = TRUE)$values
+  cov <- tryCatch(solve(h), error = function(e) matrix(NaN, nrow(h), ncol(h)))
+  list(cov.fixed = cov, pdHess = all(is.finite(ev)) && min(ev) > 0)
 }
 
 # 估計值停在有限的 lower/upper 上
@@ -462,10 +467,9 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
   h <- if (!is.null(h_full)) {
     h_full[free, free, drop = FALSE]
-  } else if (length(obj$env$random) == 0) {
-    obj$he(par)[free, free, drop = FALSE]
   } else {
-    scaled_hessian(gr_free, par[free])
+    h_ad <- ad_hessian(obj, par)
+    if (!is.null(h_ad)) h_ad[free, free, drop = FALSE] else scaled_hessian(gr_free, par[free])
   }
   h <- (h + t(h)) / 2
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
@@ -543,12 +547,19 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
   (h + t(h)) / 2
 }
 
-# 外層參數的 Hessian：沒有 random 時用 AD 的精確 Hessian，有 random 時用 scaled_hessian
+# AD 的精確外層 Hessian；做不到時回傳 NULL。
+# 沒有 random，或 random 全部用 sr 積分時（TMB 把 SR 錄成一般的帶子），obj$he() 可用。
+# 有 Laplace 時 TMB 不提供（Laplace 近似的 Hessian 要用到聯合目標的三、四階導數），會報錯
+ad_hessian <- function(obj, par) {
+  h <- tryCatch(obj$he(par), error = function(e) NULL)
+  if (is.null(h) || !all(is.finite(h))) return(NULL)
+  (h + t(h)) / 2
+}
+
+# 外層參數的 Hessian：能用 AD 就用 AD，否則對 AD 梯度做 scaled_hessian
 outer_hessian <- function(obj, par) {
-  if (length(obj$env$random) == 0) {
-    h <- obj$he(par)
-    return((h + t(h)) / 2)
-  }
+  h <- ad_hessian(obj, par)
+  if (!is.null(h)) return(h)
   h <- scaled_hessian(obj$gr, par)
   invisible(obj$fn(par))
   h
@@ -596,8 +607,14 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, ch
   old <- lapply(setNames(names(vals), names(vals)), \(v) m[[v]])
   on.exit(for (v in names(old)) m[[v]] <- old[[v]], add = TRUE)
   for (v in names(vals)) m[[v]] <- vals[[v]]
-  det_nodes <- m$getDependencies(names(vals), determOnly = TRUE)
-  if (length(det_nodes) > 0) m$calculate(det_nodes)
+  # 只抽查一部分 sr 節點，所以只重算它們上游的決定性節點（全部重算要走 nimble 的 R 層 calculate，
+  # 大型模式很慢：TPPCM 2400 人實測占 jaba_ml 時間的 98%）
+  probe <- lapply(setNames(sr, sr), \(v) {
+    nodes <- m$expandNodeNames(v)
+    nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))]
+  })
+  det_nodes <- m$getParents(unique(unlist(probe)), determOnly = TRUE, upstream = TRUE)
+  if (length(det_nodes) > 0) m$calculate(m$topologicallySortNodes(det_nodes))
   sr_grid <- model$args$sr_grid
   msgs <- character()
   msgs_range <- character()
@@ -606,8 +623,7 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, ch
     grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
     if (is.null(grid) || length(grid) < 2) next
     step <- min(diff(sort(grid)))
-    nodes <- m$expandNodeNames(v)
-    nodes <- nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))]
+    nodes <- probe[[v]]
     is_norm <- m$getDistribution(nodes) == "dnorm"
     # 不是 dnorm 的先驗：範圍外的機率算不出來
     if (!all(is_norm)) max_outside <- NA_real_
@@ -689,4 +705,25 @@ print.jaba_fit <- function(x, ...) {
   cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
     x$max_grad, x$sec_fit))
   invisible(x)
+}
+
+# BUGS/JAGS 模式文字（或檔案路徑）→ nimbleCode 的 { ... } 呼叫
+# - 去掉 # 註解與外層的 model；
+# - JAGS 的截斷 x ~ ddist(...) T(a, b)（WinBUGS 的 I(a, b) 同義）改成 nimble 的 x ~ T(ddist(...), a, b)
+bugs_text_to_code <- function(text) {
+  if (length(text) == 1 && !grepl("[{\n]", text) && file.exists(text)) text <- readLines(text, warn = FALSE)
+  lines <- unlist(strsplit(paste(text, collapse = "\n"), "\n", fixed = TRUE))
+  lines <- sub("#.*$", "", lines)
+  txt <- paste(lines, collapse = "\n")
+  txt <- sub("^\\s*model\\s*(?=\\{)", "", txt, perl = TRUE)
+  # 分配呼叫允許巢狀括號（例如 dnorm(0, 1 / pow(s, 2))）
+  pat <- "(d[A-Za-z_.0-9]*(\\((?:[^()]++|(?2))*\\)))\\s*[TI]\\(([^,()]*),([^()]*)\\)"
+  txt <- gsub(pat, "T(\\1, \\3, \\4)", txt, perl = TRUE)
+  parsed <- tryCatch(parse(text = txt), error = function(e) {
+    stop("jaba: could not parse the BUGS model text: ", conditionMessage(e), call. = FALSE)
+  })
+  if (length(parsed) != 1 || !is.call(parsed[[1]]) || !identical(parsed[[1]][[1]], as.name("{"))) {
+    stop("jaba: the BUGS model text must be one block `model { ... }`", call. = FALSE)
+  }
+  parsed[[1]]
 }
