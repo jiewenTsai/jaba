@@ -98,6 +98,22 @@ chi-square, df, p-value, baseline chi-square, CFI, TLI, RMSEA and its 90% interv
 and the sample-size adjusted BIC. 3.11 has covariates; there the saturated model is the
 regression of y on x (`jaba_fit_indices(fit, y = Y, x = X)`).
 
+## Other R packages on the same examples
+
+Two examples were also fitted with R packages that implement Mplus's algorithm in compiled
+code, to have a second, open-source reference:
+
+| Example | Package | logLik | Mplus | jaba | time (package / Mplus / jaba) |
+|---|---|---|---|---|---|
+| 5.13 LMS | `modsem(method = "lms")` | −9672.065 | −9672.065 | −9672.065 | 0.9 s / 3.9 s / 11 s (`sr_adaptive = 10`) |
+| 8.13 LTA | `LMest::lmest(k = 3, latentFormula = ~ g \| g)`, 10 random starts | −13209.994 + (−1386.245) = −14596.240 | −14596.240 | −14596.240 | 14 s / 2.1 s / 3.1 s |
+
+- **5.13:** modsem's LMS estimates equal Mplus to the third decimal (interaction 0.396 against
+  0.397, SE 0.063 for both). modsem's QML is an approximation and gives 0.362.
+- **8.13:** LMest conditions on the known class g; Mplus also models its distribution. Adding
+  the multinomial log-likelihood of g, `sum(n_g * log(n_g / n))`, gives Mplus's value. Both
+  have 31 parameters plus the proportion of g.
+
 ## Speed
 
 - **Small models:** Mplus takes 0.01–0.2 s and jaba 0.3–1.5 s. Almost all of jaba's time is
