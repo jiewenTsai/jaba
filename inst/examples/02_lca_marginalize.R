@@ -21,7 +21,7 @@ code <- nimbleCode({
     }
   }
 })
-mod <- jaba_model(code, data = list(y = y), constants = list(N = n, J = 4, K = 3),
+mod <- jaba(code, data = list(y = y), constants = list(N = n, J = 4, K = 3),
   inits = list(lp = lp_true * 0.5, a_logit = c(0, 0), cls = rep(1, n)),
   fixed = c("lp", "a_logit"), marginalize = "cls")
 fit <- jaba_ml(mod)

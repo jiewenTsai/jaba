@@ -7,7 +7,7 @@ jaba 把 BUGS 模式（JAGS、WinBUGS、nimble 的寫法）改寫成向量化的
 - 讓使用者用熟悉的 BUGS 寫法描述模式；
 - 讓每個未知量各自選一種積分方法。
 
-版本：0.2.0（2026-12-03）。v0.1 只有外層 ML；v0.2 加上貝氏外層（EB、AGHQ／ELGM、tmbstan）。
+版本：0.3.0（2026-12-03）。v0.1 只有外層 ML；v0.2 加上貝氏外層（EB、AGHQ／ELGM、tmbstan、MH、Gibbs）；v0.3 把估計函數收攏成 `jaba()` 加三個入口 `jaba_ml()`、`jaba_elgm()`、`jaba_mcmc()`。
 
 ## 術語
 
@@ -17,7 +17,7 @@ jaba 把 BUGS 模式（JAGS、WinBUGS、nimble 的寫法）改寫成向量化的
 | 內層 | 在目標函數裡先積掉的未知量：`random`、`sr`、`marginalize` |
 | Laplace | 把被積函數在眾數附近當成常態來積分；資訊多時準，資訊少時有偏 |
 | SR | sequential reduction：在固定的中點格點上直接加總，每個單位各自算 |
-| ML／MML | 最大概似；θ 已積掉，所以是 IRT 的邊際最大概似。`jaba_ml()` 的 `-logLik` 就是它 |
+| ML／MML | 最大概似。`jaba_ml()` 對 `fixed` 求最大值，內層（`random`、`sr`、`marginalize`）先積掉，所以有內層時就是邊際最大概似（MML；Laplace 與格點是近似積分）。放進 `fixed` 的量是被最大化而不是被積掉（profile），例如把 θ 放進 `fixed` 就是 JML |
 | MAP | 後驗眾數；`bayes = TRUE` 時 `jaba_ml()` 給的是它，不是 ML |
 | EB | 本套件指「外層後驗在眾數的高斯近似」（INLA／ELGM 的用法），不是把超參數當已知的古典經驗貝氏。SD 常偏小 |
 | AGHQ | 自適應 Gauss–Hermite 求積：以眾數和曲率擺放 k 個點／維 |
@@ -32,45 +32,44 @@ jaba 把 BUGS 模式（JAGS、WinBUGS、nimble 的寫法）改寫成向量化的
 BUGS 程式碼 ──nimble 剖析（不編譯）──> 宣告（declInfo）
            ──jaba 產生程式──> 向量化 RTMB 目標函數（−log L）
            ──RTMB::MakeADFun──> 錄帶
-           ──外層──> jaba_ml()     ML（bayes = FALSE）
-                      jaba_eb()     EB：外層後驗的高斯近似（AGHQ k = 1；SD 常偏小）
-                      jaba_aghq()   AGHQ：外層後驗的求積（ELGM）
-                      jaba_stan()   tmbstan：NUTS（random 可抽樣或維持 Laplace）
-                      jaba_mh()     隨機漫步 MH（外層連續參數；不需 Stan）
-                      jaba_gibbs()  離散外層用 Gibbs 精確列舉，連續外層用 MH
+           ──外層──> jaba_ml()    最大化（ML；bayes = TRUE 時是 MAP）
+                      jaba_elgm()  求積（k = 1 是眾數的高斯近似，k > 1 是 AGHQ，grid = "sparse" 是稀疏格點）
+                      jaba_mcmc()  抽樣（method = "mh"、"stan"、"gibbs"）
 ```
 
-`jaba_model(..., bayes = TRUE)` 會把 `fixed` 變數的先驗，以及 `log_par`、`pd_par` 轉換的 Jacobian 加進目標函數。這時 −`obj$fn` 是外層參數的對數後驗（差一個常數）；`random`、`sr`、`marginalize` 在裡面已經積掉。
+使用者只需要四個函數：`jaba()` 建模，`jaba_ml()`、`jaba_elgm()`、`jaba_mcmc()` 三選一處理外層。`jaba_elgm()` 和 `jaba_mcmc()` 需要先驗；模式若是用 `bayes = FALSE` 建的，它們會自動用同樣的設定重建（並印出訊息）。結果的後處理：`summary()`、`coef()`、`jaba_values()`、`jaba_draws()`、`jaba_moment()`、`post_class()`。
+
+`jaba(..., bayes = TRUE)` 會把 `fixed` 變數的先驗，以及 `log_par`、`pd_par` 轉換的 Jacobian 加進目標函數。這時 −`obj$fn` 是外層參數的對數後驗（差一個常數）；`random`、`sr`、`marginalize` 在裡面已經積掉。
 
 ### 貝氏外層怎麼做
 
 - **無限制尺度。** 有界的外層參數（例如 `dgamma` 先驗的精確度、`dbeta` 先驗的 ρ）先用 log 或 logit 轉到無限制尺度 u，再加上轉換的 log Jacobian。EB 與 AGHQ 都在 u 尺度上做；摘要再逐元素轉回原尺度。
-- **EB**（`jaba_eb()`）：在 u 尺度找後驗眾數，用 Hessian 給高斯近似，等於 AGHQ 取 k = 1。它也給 Laplace 近似的對數邊際概似 log p(y)。
-- **AGHQ**（`jaba_aghq(k)`）：用 aghq 套件在眾數附近放 kᵈ 個 Gauss–Hermite 點。平均數和 SD 用求積的動差，分位數用邊際後驗的分位數轉回原尺度。kᵈ 超過 `max_points` 時拒絕執行。
-- **稀疏格點**（`jaba_aghq(k, grid = "sparse")`）：外層參數多時，改用 mvQuad 建的 Smolyak 稀疏格點（level k），交給 aghq 當 `basegrid`。其他參數函數的後驗期望用 `jaba_moment(fit, f)`。d = 30、level 3 只有 1,891 點（乘積格點是 3³⁰）。稀疏格點只做正規化與動差，所以摘要只有平均與 SD，分位數是 NA；要區間請用 `jaba_draws()`。
+- **k = 1**（`jaba_elgm(k = 1)`，INLA／ELGM 所說的 EB）：在 u 尺度找後驗眾數，用 Hessian 給高斯近似，等於 AGHQ 取 k = 1。它也給 Laplace 近似的對數邊際概似 log p(y)。
+- **AGHQ**（`jaba_elgm(k)`，預設 k = 3）：用 aghq 套件在眾數附近放 kᵈ 個 Gauss–Hermite 點。平均數和 SD 用求積的動差，分位數用邊際後驗的分位數轉回原尺度。kᵈ 超過 `max_points` 時拒絕執行。
+- **稀疏格點**（`jaba_elgm(k, grid = "sparse")`）：外層參數多時，改用 mvQuad 建的 Smolyak 稀疏格點（level k），交給 aghq 當 `basegrid`。其他參數函數的後驗期望用 `jaba_moment(fit, f)`。d = 30、level 3 只有 1,891 點（乘積格點是 3³⁰）。稀疏格點只做正規化與動差，所以摘要只有平均與 SD，分位數是 NA；要區間請用 `jaba_draws()`。
 - **抽樣**（`jaba_draws()`）：
   - EB 預設從高斯近似抽樣；
   - AGHQ 預設用 sampling importance resampling（SIR）。提議分配是變異數放大 1.5 倍的高斯，權重用真正的對數後驗（內層已積掉）。
   - 實測（Seeds）：log τ 的尾巴很長，AGHQ k = 5 的 SD 少了 13%，SIR 把它拉回到和 tmbstan 一致。
-- **tmbstan**（`jaba_stan()`）：
+- **tmbstan**（`jaba_mcmc(method = "stan")`）：
   - `laplace = FALSE`（預設）時 `random` 也抽樣，是黃金標準；
   - `laplace = TRUE` 時 `random` 維持 Laplace，抽的是和 EB／AGHQ 同一個後驗，用來分開「內層 Laplace 的誤差」和「外層求積的誤差」。
   - 不論哪一種，`sr` 和 `marginalize` 都在目標函數裡積掉：`marginalize` 對類別精確加總，`sr` 在給定的格點上加總（格點夠寬夠細才準）。
 
-- **MH**（`jaba_mh()`）：
+- **MH**（`jaba_mcmc()`，預設方法）：
   - 外層的隨機漫步 Metropolis–Hastings，內層照樣在目標函數裡積掉。這是 MCMC-INLA 的結構：外層抽樣，內層近似積分。
-  - 提議分配是 u 尺度上的高斯，共變異取眾數處 Hessian 的反矩陣。warmup 期間調整步長（`iter` 含 warmup，和 `jaba_stan()` 相同），目標接受率 0.234，之後固定。
+  - 提議分配是 u 尺度上的高斯，共變異取眾數處 Hessian 的反矩陣。warmup 期間調整步長（`iter` 含 warmup，和 Stan 相同），目標接受率 0.234，之後固定。
   - 每一步做一次目標函數評估；有 `random` 層時，就是一次內層最佳化。
   - 抽的是和 AGHQ 同一個近似後驗。用途是檢查 AGHQ 的 k 夠不夠，並當作 Gibbs 的連續步驟。
   - 實測（Seeds，20,000 次，8 秒）：log τ 的 SD，MH 是 1.23。AGHQ k = 3、5、7 依序是 0.97、1.13、1.22，SIR 是 1.25。k 太小會低估長尾。
-- **Gibbs**（`jaba_gibbs(code, gibbs = list(cp = 1:K), ...)`）：
+- **Gibbs**（`jaba_mcmc(model, gibbs = list(cp = 1:K))`）：
   - 適用於離散外層參數，例如變點、模式指標。這類參數沒有梯度，不能放 `fixed`。
-  - BUGS 裡照常寫先驗（`cp ~ dcat(pi[1:K])`）。jaba 對每個值各建一個模式，把該值當資料傳入，所以先驗會自動算進去。
+  - BUGS 裡照常寫先驗（`cp ~ dcat(pi[1:K])`），`jaba()` 時在 `data` 給 cp 一個起始值。jaba 對每個值各建一個模式，把該值當資料傳入，所以先驗會自動算進去。
   - 每次迭代：先對每個離散參數列舉候選值，從精確的條件分配抽；再對連續參數做 MH。
   - 模式數是各離散參數值數的乘積，所以只適合少數幾個、各有幾十個值的離散參數。
   - 離散變數若是每人一個（潛在類別），請用 `marginalize`：一次評估就精確加總，比 Gibbs 便宜。
   - 實測（Poisson 變點，T = 30，29 個模式）：建模式 9.7 秒，抽樣 16 秒。cp 的後驗和封閉解的全變異距離是 0.005，E[λ₁]、E[λ₂] 的誤差在 2 個 MCSE 以內（`bench/mcmc/changepoint.R`）。
-- **為什麼不做 MALA**：外層全是連續參數時，`jaba_stan()` 的 NUTS 已經比 MALA 好；需要 MH 的場合主要是離散參數，而離散參數沒有梯度。
+- **為什麼不做 MALA**：外層全是連續參數時，`jaba_mcmc(method = "stan")` 的 NUTS 已經比 MALA 好；需要 MH 的場合主要是離散參數，而離散參數沒有梯度。
 
 `blavaan2bugs()` 接在最前面。它用 blavaan 自己的 JAGS 匯出（`target = "jags"`），把 lavaan 語法的模式變成 BUGS 程式碼。
 
@@ -108,17 +107,17 @@ ML 下哪些 BUGS 行會用到：只有 `fixed` 變數的先驗被丟掉。`thet
   | J = 200（a 約 3） | 2.2，b 差到 0.1 |
 
   題數多時，請把步長減半確認結果不變，或改放 `random`。
-- 先驗有界的 `sr` 變數（`dunif`、`dbeta`、正值分配），格點必須落在支撐內，否則 jaba_model() 會報錯。
+- 先驗有界的 `sr` 變數（`dunif`、`dbeta`、正值分配），格點必須落在支撐內，否則 jaba() 會報錯。
 - 每人超過一維時（例如 `theta[p, 1:2] ~ dmnorm(...)`），格點是各維格點的乘積。成本是格點數的維數次方。目前只有一個二維 2PL 對照過 mirt。
 
-jaba_model() 建模時會檢查：
+jaba() 建模時會檢查：
 - 各層的名稱是否存在；
 - 各層是否互斥；
 - `log_par`、`pd_par` 是否屬於 `fixed`；
 - `fixed` 變數的起始值是否齊全，`log_par` 的起始值是否為正；
 - 影響資料的隨機節點是否都放進了某一層。
 
-沒放進任何一層的未知量會被當成常數。所以 jaba_model() 遇到這種情況會報錯，請你決定它的歸屬，或改放 `constants`。只用來預測、不影響資料的節點（例如 `y_new`）不需要分層。
+沒放進任何一層的未知量會被當成常數。所以 jaba() 遇到這種情況會報錯，請你決定它的歸屬，或改放 `constants`。只用來預測、不影響資料的節點（例如 `y_new`）不需要分層。
 
 ### 尺度：`log_par` 影響哪些輸出
 
@@ -126,7 +125,7 @@ jaba_model() 建模時會檢查：
 |---|---|
 | `jaba_values(fit)` | 原尺度（a，不是 log a） |
 | `coef(fit)`、`summary(fit)` 的 `est`／`se`、`fit$par` | `model$obj$par` 的尺度，名稱標成 `log(a)`；`summary()` 另給原尺度的 `par_orig`／`est_orig`／`se_orig`（標籤是 `a`，SE 用 delta 法） |
-| `jaba_eb()`／`jaba_aghq()` 的摘要、`jaba_draws()`、`jaba_moment()` 的 `f` 收到的值 | `model$obj$par` 的尺度：`log_par` 變數是 log 值。`jaba_moment()` 的 `f` 裡名字仍是 `a`，值是 log a |
+| `jaba_elgm()`／`jaba_mcmc()` 的摘要、`jaba_draws()`、`jaba_moment()` 的 `f` 收到的值 | `model$obj$par` 的尺度：`log_par` 變數是 log 值。`jaba_moment()` 的 `f` 裡名字仍是 `a`，值是 log a |
 | `lower`、`upper` | `model$obj$par` 的尺度 |
 
 正值先驗（`dgamma` 等）在沒有 `log_par` 時，外層下界是 1e−8；`dunif(min, max)` 的界限取自 min、max。像 `dgamma(0.001, 0.001)` 這種先驗，有 97.6% 的質量在 1e−8 以下，所以這時的後驗與 log p(y) 等於用了截斷的先驗。那一段的概似通常可以忽略，但要知道有這件事。改用 `log_par` 就沒有截斷。`dflat`、`dhalfflat` 這類不正常先驗下，log p(y) 沒有意義。
@@ -135,7 +134,7 @@ jaba_model() 建模時會檢查：
 
 ### `dcat_sum_one`：省掉 dcat 的正規化
 
-資料節點 `y[i] ~ dcat(p[i, 1:K])` 的對數密度預設是 `log p[i, y_i] − log Σ_k p[i, k]`。如果 BUGS 程式碼已經讓機率加總為 1（例如有序模式寫成累積機率的差），可以設 `jaba_model(..., dcat_sum_one = TRUE)`，省掉後面那一項。機率沒有加總為 1 時開這個選項，目標函數就是錯的，jaba 不會檢查。`marginalize` 的索引節點一律正規化。
+資料節點 `y[i] ~ dcat(p[i, 1:K])` 的對數密度預設是 `log p[i, y_i] − log Σ_k p[i, k]`。如果 BUGS 程式碼已經讓機率加總為 1（例如有序模式寫成累積機率的差），可以設 `jaba(..., dcat_sum_one = TRUE)`，省掉後面那一項。機率沒有加總為 1 時開這個選項，目標函數就是錯的，jaba 不會檢查。`marginalize` 的索引節點一律正規化。
 
 k23（Kruschke 電影評分，有序 probit，7 類）：
 
@@ -160,16 +159,16 @@ k23（Kruschke 電影評分，有序 probit，7 類）：
 - **RTMB／TMB**：Kristensen, Nielsen, Berg, Skaug & Bell (2016, *JSS* 70(5))，doi:10.18637/jss.v070.i05。自動微分與內層 Laplace。
 - **nimble**（只用來剖析 BUGS）：de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413)，doi:10.1080/10618600.2016.1172487。
 - **blavaan**（`blavaan2bugs()` 的來源）：Merkle & Rosseel (2018, *JSS* 85(4))，doi:10.18637/jss.v085.i04。
-- **aghq 套件**（`jaba_aghq()` 的外層求積）：Stringer (2021, arXiv:2101.04468，預印本)。
+- **aghq 套件**（`jaba_elgm()` 的外層求積）：Stringer (2021, arXiv:2101.04468，預印本)。
 - **稀疏格點**（`grid = "sparse"`）：Heiss & Winschel (2008, *Journal of Econometrics* 144(1), 62–80)，doi:10.1016/j.jeconom.2007.12.004。Smolyak 型稀疏格點用在概似積分；格點由 mvQuad 套件建立。
-- **tmbstan**（`jaba_stan()`，含 `laplace = TRUE`）：Monnahan & Kristensen (2018, *PLOS ONE* 13(5), e0197954)，doi:10.1371/journal.pone.0197954。
-- **MCMC 外層加近似內層**（`jaba_mh()`、`jaba_gibbs()`）：Gómez-Rubio & Rue (2018, *Statistics and Computing*)，MCMC-INLA。卷期尚未核對。
+- **tmbstan**（`jaba_mcmc(method = "stan")`，含 `laplace = TRUE`）：Monnahan & Kristensen (2018, *PLOS ONE* 13(5), e0197954)，doi:10.1371/journal.pone.0197954。
+- **MCMC 外層加近似內層**（`jaba_mcmc()` 的 MH 與 Gibbs）：Gómez-Rubio & Rue (2018, *Statistics and Computing*)，MCMC-INLA。卷期尚未核對。
 - **SIR**（`jaba_draws()`）：Rubin (1988) 的 sampling–importance resampling，收於 *Bayesian Statistics 3*；書章沒有 DOI，頁碼尚未核對。
 
 誠實說明：
 
 - `jaba_ml()` 是 ML，不是貝氏。`bayes = TRUE` 時 `jaba_ml()` 給的是後驗眾數（MAP），在 `model$obj$par` 的尺度上找（見上方「尺度」）。標準誤用 `summary(fit)`（`RTMB::sdreport()`）。
-- jaba 的 AGHQ 是用 aghq 套件對外層做求積，內層由 RTMB 處理，這和 ELGM 的分工相同。jaba 沒有呼叫 `aghq::marginal_laplace_tmb()`，所以不會產生隨機效果的後驗抽樣。要隨機效果的後驗，請用 `jaba_stan(laplace = FALSE)`。
+- jaba 的 AGHQ 是用 aghq 套件對外層做求積，內層由 RTMB 處理，這和 ELGM 的分工相同。jaba 沒有呼叫 `aghq::marginal_laplace_tmb()`，所以不會產生隨機效果的後驗抽樣。要隨機效果的後驗，請用 `jaba_mcmc(method = "stan", laplace = FALSE)`。
 - AGHQ 的乘積格點數是 kᵈ，只適合外層參數少的模式。外層參數多時（例如 blavaan 的 CFA，d = 30）用稀疏格點、EB，或 EB 加 SIR。
 
 ## 範例
@@ -190,7 +189,7 @@ code <- nimbleCode({
     }
   }
 })
-mod <- jaba_model(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
+mod <- jaba(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
   inits = list(a = rep(1, ncol(y)), b = rep(0, ncol(y))),   # theta 沒給起始值時從 0 開始
   fixed = c("a", "b"), sr = "theta", log_par = "a", sr_grid = seq(-7, 7, 0.1))   # 0.1：和 mirt 的點數對齊
 fit <- jaba_ml(mod)   # -logLik 2658.805
@@ -205,7 +204,7 @@ spec <- blavaan2bugs("visual =~ x1 + x2 + x3
                       textual =~ x4 + x5 + x6
                       speed =~ x7 + x8 + x9",
   data = lavaan::HolzingerSwineford1939, fun = "bcfa")
-fit <- jaba_ml(jaba_model(spec))
+fit <- jaba_ml(jaba(spec))
 coef(fit)   # lavaan 的參數名稱：變異數（不是精確度）、殘差共變
 ```
 
@@ -289,12 +288,12 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
   1. ρ 固定在 1e−4，估其他參數；
   2. 以 Laplace 眾數的殘差相關乘 0.8 作為 ρ 的起點，再估全部參數。
 - **`marginalize` 一次只能一個索引節點**，而且它的先驗必須是 `dcat()`。
-- **貝氏外層的起點。** `jaba_eb()`／`jaba_aghq()` 預設先跑 `jaba_ml()`（blavaan 有殘差共變時走兩階段），再在 u 尺度重新找眾數。
+- **貝氏外層的起點。** `jaba_elgm()`／`jaba_mcmc()` 預設先跑 `jaba_ml()`（blavaan 有殘差共變時走兩階段），再在 u 尺度重新找眾數。
 - **AGHQ 的 Hessian 用 numDeriv 對 AD 梯度做數值差分**，所以外層 d 大時要做 d 次梯度計算。
 - **錄帶時間隨節點數增加。** 每列一個迴圈的寫法（例如列的參數不同的 `dmnorm`）沒辦法完全向量化。
 
 ## 之後可以做
 
-- 隨機效果的後驗（暫不做，2026-12-03 決定）：在 AGHQ 每個外層格點存下內層眾數與 Hessian（SR 存格點權重），對外層權重加總成高斯混合，做法同 INLA／ELGM。目前要隨機效果的後驗請用 `jaba_stan(laplace = FALSE)`。
+- 隨機效果的後驗（暫不做，2026-12-03 決定）：在 AGHQ 每個外層格點存下內層眾數與 Hessian（SR 存格點權重），對外層權重加總成高斯混合，做法同 INLA／ELGM。目前要隨機效果的後驗請用 `jaba_mcmc(method = "stan", laplace = FALSE)`。
 - `sr` 層的個人後驗（θ 的 EAP 與後驗 SD），對應 `marginalize` 層的 `post_class()`。
 - 偵測 `sr` 格點太窄：檢查格點兩端的後驗質量。

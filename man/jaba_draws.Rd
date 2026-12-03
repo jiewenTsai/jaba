@@ -21,18 +21,18 @@ jaba_draws(
 
 \item{inflate}{Variance inflation of the importance proposal.}
 
-\item{seed}{Random seed, as in \code{jaba_mh()} (the global RNG state is restored).}
+\item{seed}{Random seed; the global RNG state is restored on exit.}
 }
 \value{
 A matrix, one row per draw.
 }
 \description{
 \itemize{
-\item \code{jaba_stan()}, \code{jaba_mh()} and \code{jaba_gibbs()} results: the MCMC draws.
-\item \code{method = "gaussian"} (default for \code{jaba_eb()}): draws from the Gaussian
+\item \code{jaba_mcmc()} results: the MCMC draws.
+\item \code{method = "gaussian"} (default for \code{jaba_elgm(k = 1)}): draws from the Gaussian
 approximation on the unconstrained scale, mapped back (this is what EB
 assumes).
-\item \code{method = "sir"} (default for \code{jaba_aghq()} with \code{k > 1}): sampling
+\item \code{method = "sir"} (default for \code{jaba_elgm()} with \code{k > 1}): sampling
 importance resampling. The
 proposal is the Gaussian at the mode with covariance inflated by
 \code{inflate}; the weights use the model's log posterior (inner layers already

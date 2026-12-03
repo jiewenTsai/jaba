@@ -17,7 +17,7 @@ test_that("blavaan2bugs CFA matches lavaan (HolzingerSwineford1939)", {
   skip_on_cran()
   ref <- reference$hs_cfa
   spec <- blavaan2bugs(ref$model, data = lavaan::HolzingerSwineford1939, fun = "bcfa")
-  fit <- jaba_ml(jaba_model(spec))
+  fit <- jaba_ml(jaba(spec))
   # eta 用 Laplace：線性高斯模型下 Laplace 是精確的，差異只來自最佳化門檻
   expect_equal(-fit$nll, ref$loglik, tolerance = 1e-8)
   both <- merge(coef(fit), ref$est, by = c("lhs", "op", "rhs"), suffixes = c("_jaba", "_lavaan"))

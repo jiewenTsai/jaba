@@ -14,7 +14,7 @@ model <- '
 '
 pdem <- lavaan::PoliticalDemocracy
 spec <- blavaan2bugs(model, data = pdem, fun = "bsem")
-mod <- jaba_model(spec)
+mod <- jaba(spec)
 fit <- jaba_ml(mod)
 fit
 fit_lav <- lavaan::sem(model, data = pdem, meanstructure = TRUE)

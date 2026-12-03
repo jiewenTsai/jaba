@@ -6,7 +6,7 @@ model <- ' visual  =~ x1 + x2 + x3
 hs <- lavaan::HolzingerSwineford1939
 spec <- blavaan2bugs(model, data = hs, fun = "bcfa")
 spec
-mod <- jaba_model(spec)
+mod <- jaba(spec)
 fit <- jaba_ml(mod)
 fit
 est <- coef(fit)

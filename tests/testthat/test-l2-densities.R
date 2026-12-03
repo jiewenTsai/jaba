@@ -1,6 +1,6 @@
 # 每個分配的翻譯對照 nimble 未編譯的 calculate()（獨立實作）：bayes = TRUE、沒有內層時 -fn 就是 nimble 的 logProb 總和
 nimble_gap <- function(code, data, inits, fixed, constants = list()) {
-  md <- jaba_model(code, data = data, constants = constants, inits = inits, fixed = fixed, bayes = TRUE)
+  md <- jaba(code, data = data, constants = constants, inits = inits, fixed = fixed, bayes = TRUE)
   m <- suppressMessages(nimble::nimbleModel(code, data = data, constants = constants, inits = inits, check = FALSE))
   -md$obj$fn(md$obj$par) - m$calculate()
 }
@@ -37,6 +37,6 @@ test_that("an sr grid outside the prior support is refused", {
     }
     mu ~ dnorm(0, 1)
   })
-  expect_error(jaba_model(code, data = list(y = c(1, 3, 4)), constants = list(N = 3), inits = list(mu = 0),
+  expect_error(jaba(code, data = list(y = c(1, 3, 4)), constants = list(N = 3), inits = list(mu = 0),
     fixed = "mu", sr = "th"), "outside the support")
 })

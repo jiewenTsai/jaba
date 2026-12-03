@@ -6,7 +6,7 @@ dat <- sim_crossed(1)
 sr <- if (layout == "three_layer") "theta" else character()
 random <- if (layout == "three_layer") "b" else c("b", "theta")
 t0 <- elapsed()
-mod <- jaba_model(code_crossed, data = list(y = dat$y), constants = const_crossed, inits = inits_crossed,
+mod <- jaba(code_crossed, data = list(y = dat$y), constants = const_crossed, inits = inits_crossed,
   fixed = c("a", "mu_b", "sigma_b"), random = random, sr = sr, log_par = c("a", "sigma_b"),
   sr_grid = seq(-7, 7, 0.2))
 t1 <- elapsed()

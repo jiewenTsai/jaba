@@ -24,7 +24,7 @@ make_2pl <- function(y, layer = c("sr", "random"), grid = seq(-7, 7, 0.1)) {
   inits <- list(a = rep(1, n_item), b = rep(0, n_item), theta = rep(0, n_person))
   sr <- if (layer == "sr") "theta" else character()
   random <- if (layer == "random") "theta" else character()
-  jaba_model(code_2pl, data = list(y = y), constants = list(P = n_person, J = n_item), inits = inits,
+  jaba(code_2pl, data = list(y = y), constants = list(P = n_person, J = n_item), inits = inits,
     fixed = c("a", "b"), sr = sr, random = random, log_par = "a", sr_grid = grid)
 }
 
@@ -69,7 +69,7 @@ code_lca <- nimble::nimbleCode({
 
 make_lca <- function(dat) {
   n <- nrow(dat$y)
-  jaba_model(code_lca, data = list(y = dat$y), constants = list(N = n, J = 4, K = 3),
+  jaba(code_lca, data = list(y = dat$y), constants = list(N = n, J = 4, K = 3),
     inits = list(lp = dat$lp_true * 0.5, a_logit = c(0, 0), cls = rep(1, n)),
     fixed = c("lp", "a_logit"), marginalize = "cls")
 }
@@ -104,7 +104,7 @@ code_conj <- nimble::nimbleCode({
 })
 
 make_conj <- function(y) {
-  jaba_model(code_conj, data = list(y = y), constants = list(N = length(y)), inits = list(mu = 0),
+  jaba(code_conj, data = list(y = y), constants = list(N = length(y)), inits = list(mu = 0),
     fixed = "mu", bayes = TRUE)
 }
 
@@ -119,7 +119,7 @@ code_wish <- nimble::nimbleCode({
 make_wish <- function(bayes) {
   set.seed(3)
   y <- matrix(rnorm(60), 30, 2)
-  jaba_model(code_wish, data = list(y = y), constants = list(N = 30, R = diag(2), mu = c(0, 0)),
+  jaba(code_wish, data = list(y = y), constants = list(N = 30, R = diag(2), mu = c(0, 0)),
     inits = list(W = diag(2)), fixed = "W", pd_par = "W", bayes = bayes)
 }
 

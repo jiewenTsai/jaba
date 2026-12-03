@@ -15,7 +15,7 @@ test_that("SR layer sums theta out inside the objective (not an outer or random 
 })
 
 test_that("layers are validated", {
-  expect_error(jaba_model(code_2pl, data = list(y = lsat7_y())), "fixed")
+  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "fixed")
 })
 
 test_that("marginalized model reports class probabilities that sum to one", {
@@ -51,7 +51,7 @@ test_that("dcat_sum_one gives the same objective when probabilities sum to one",
   y <- findInterval(0.8 * x + rnorm(n_obs), c(-0.5, 0.5)) + 1
   ini <- list(c1 = -0.5, gap = 1, b = 0)
   build <- function(sum_one) {
-    jaba_model(ord_code, data = list(y = y), constants = list(N = n_obs, x = x), inits = ini,
+    jaba(ord_code, data = list(y = y), constants = list(N = n_obs, x = x), inits = ini,
       fixed = c("c1", "gap", "b"), log_par = "gap", dcat_sum_one = sum_one)
   }
   md_norm <- build(FALSE)
@@ -67,7 +67,7 @@ test_that("dcat_sum_one gives the same objective when probabilities sum to one",
 test_that("unplaced, duplicated, misspelled and unstarted variables are refused with a clear message", {
   y <- lsat7_y()[1:50, ]
   build <- function(...) {
-    jaba_model(code_2pl, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)), ...)
+    jaba(code_2pl, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)), ...)
   }
   inits <- list(a = rep(1, 5), b = rep(0, 5))
   expect_error(build(inits = inits, fixed = c("a", "b"), log_par = "a"), "theta .*in no layer")
@@ -136,7 +136,7 @@ test_that("summary names boundary estimates and keeps the other SEs", {
   })
   grp <- rep(1:2, each = 40)
   y <- c(rep(1, 40), rep(c(1, 0, 0, 1), 10))
-  md <- jaba_model(code_sep, data = list(y = y), constants = list(N = 80, grp = grp), inits = list(b = c(0, 0)),
+  md <- jaba(code_sep, data = list(y = y), constants = list(N = 80, grp = grp), inits = list(b = c(0, 0)),
     fixed = "b")
   fit <- jaba_ml(md)
   expect_warning(sm <- summary(fit), "b\\[1\\]")

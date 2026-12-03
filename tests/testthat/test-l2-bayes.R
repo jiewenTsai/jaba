@@ -34,7 +34,13 @@ test_that("bayes objective adds the priors of the fixed variables", {
   expect_equal(mod_b$obj$fn(mu), expected, tolerance = 1e-10)
 })
 
-test_that("outer layers refuse a likelihood-only model", {
-  mod <- make_2pl(lsat7_y())
-  expect_error(jaba_eb(mod), "bayes = TRUE")
+test_that("ELGM and MCMC rebuild a likelihood-only model with its priors", {
+  y <- conj_data()
+  mod_ml <- jaba(code_conj, data = list(y = y), constants = list(N = length(y)), inits = list(mu = 0),
+    fixed = "mu")
+  expect_false(mod_ml$bayes)
+  expect_message(fit <- jaba_elgm(mod_ml, k = 1), "rebuilding the model with bayes = TRUE")
+  expect_true(fit$model$bayes)
+  fit_b <- jaba_elgm(make_conj(y), k = 1)
+  expect_equal(fit$summary$mean, fit_b$summary$mean, tolerance = 1e-8)
 })

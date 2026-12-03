@@ -13,7 +13,7 @@ code <- nimbleCode({
     }
   }
 })
-mod <- jaba_model(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
+mod <- jaba(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
   inits = list(a = rep(1, 5), b = rep(0, 5), theta = rep(0, nrow(y))),
   fixed = c("a", "b"), sr = "theta", log_par = "a", sr_grid = seq(-7, 7, 0.1))
 mod

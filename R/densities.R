@@ -33,7 +33,7 @@ vec_dist <- list(
   dflat = function(x) 0 * x,
   dhalfflat = function(x) 0 * x,
   dcat = function(x, prob) log(prob[x]) - log(sum(prob)),
-  # jaba_model(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
+  # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
   dcat_sum_one = function(x, prob) log(prob[x]),
   # nimble 的 dmnorm 標準化成 cholesky（上三角）＋ prec_param；
   # mat：引擎把提升的 chol(X) 節點換回 X 時直接給矩陣（prec_param = 1 時是精確矩陣），不做 Cholesky

@@ -26,9 +26,9 @@ post_cp <- post_cp / sum(post_cp)
 mean_l1 <- sum(post_cp * vapply(1:n_k, \(k) (2 + sum(y[1:k])) / (1 + k), numeric(1)))
 mean_l2 <- sum(post_cp * vapply(1:n_k, \(k) (2 + sum(y[-(1:k)])) / (1 + n_t - k), numeric(1)))
 
-fit <- jaba_gibbs(code_cp, gibbs = list(cp = 1:n_k), data = list(y = y), constants = const,
-  inits = list(cp = 15, l1 = 3, l2 = 3), fixed = c("l1", "l2"), log_par = c("l1", "l2"),
-  iter = 22000, warmup = 2000)
+md <- jaba(code_cp, data = list(y = y, cp = 15), constants = const, inits = list(l1 = 3, l2 = 3),
+  fixed = c("l1", "l2"), log_par = c("l1", "l2"))
+fit <- jaba_mcmc(md, gibbs = list(cp = 1:n_k), iter = 22000, warmup = 2000)
 print(fit)
 cat(sprintf("build %.1f s (%d models), sampling %.1f s\n", fit$sec_build, length(fit$models), fit$sec))
 draws_l <- exp(fit$draws[, 1:2])

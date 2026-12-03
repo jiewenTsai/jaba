@@ -7,7 +7,7 @@
 jaba_moment(x, f)
 }
 \arguments{
-\item{x}{A \code{jaba_bayes} object from \code{jaba_aghq()} with \code{k > 1}.}
+\item{x}{A \code{jaba_bayes} object from \code{jaba_elgm()} with \code{k > 1}.}
 
 \item{f}{A function of the named parameter vector.}
 }
@@ -15,7 +15,7 @@ jaba_moment(x, f)
 The expectation (a vector of the length of \code{f()}'s value).
 }
 \description{
-Computes \code{E[f(par) | y]} with the quadrature of a \code{jaba_aghq()} fit (product
+Computes \code{E[f(par) | y]} with the quadrature of a \code{jaba_elgm()} fit (product
 or sparse grid), where \code{par} is the outer parameter vector on the scale of
 \code{model$obj$par}, named as in \code{model$obj$par}. \code{f} may return a vector.
 }

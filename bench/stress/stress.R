@@ -80,14 +80,14 @@ sim_2pl <- function(n_person, n_item) {
 setups <- list(
   `2pl_sr` = function() {
     dat <- sim_2pl(500, 10)
-    md <- jaba_model(code_2pl, data = list(y = dat$y), constants = list(P = 500, J = 10),
+    md <- jaba(code_2pl, data = list(y = dat$y), constants = list(P = 500, J = 10),
       inits = list(a = rep(1, 10), b = rep(0, 10), theta = rep(0, 500)),
       fixed = c("a", "b"), sr = "theta", log_par = "a")
     list(model = md, truth = c(log(dat$a), dat$b))
   },
   `2pl_lap` = function() {
     dat <- sim_2pl(500, 10)
-    md <- jaba_model(code_2pl, data = list(y = dat$y), constants = list(P = 500, J = 10),
+    md <- jaba(code_2pl, data = list(y = dat$y), constants = list(P = 500, J = 10),
       inits = list(a = rep(1, 10), b = rep(0, 10), theta = rep(0, 500)),
       fixed = c("a", "b"), random = "theta", log_par = "a")
     list(model = md, truth = c(log(dat$a), dat$b))
@@ -97,7 +97,7 @@ setups <- list(
     lp_true <- rbind(c(-2, -2, -1, -2), c(0, 1, 0, 0), c(2, 2, 1, 2))
     cls <- sample(1:3, n, TRUE, c(0.5, 0.3, 0.2))
     y <- matrix(rbinom(n * 4, 1, plogis(lp_true[cls, ])), n)
-    md <- jaba_model(code_lca, data = list(y = y), constants = list(N = n, J = 4, K = 3),
+    md <- jaba(code_lca, data = list(y = y), constants = list(N = n, J = 4, K = 3),
       inits = list(lp = lp_true * 0.5, a_logit = c(0, 0), cls = rep(1, n)),
       fixed = c("lp", "a_logit"), marginalize = "cls")
     list(model = md, truth = c(as.vector(lp_true), log(0.5 / 0.2), log(0.3 / 0.2)))
@@ -109,7 +109,7 @@ setups <- list(
     x <- rnorm(n_group * n_per)
     u_true <- rnorm(n_group, 0, 0.8)
     y <- rbinom(n_group * n_per, 1, plogis(-0.5 + 1 * x + u_true[group]))
-    md <- jaba_model(code_glmm, data = list(y = y, x = x), constants = list(N = length(y), G = n_group, group = group),
+    md <- jaba(code_glmm, data = list(y = y, x = x), constants = list(N = length(y), G = n_group, group = group),
       inits = list(beta0 = 0, beta1 = 0, sigma = 1, u = rep(0, n_group)),
       fixed = c("beta0", "beta1", "sigma"), random = "u")
     list(model = md, truth = c(-0.5, 1, 0.8))
@@ -119,7 +119,7 @@ setups <- list(
     dat$b <- rnorm(10, 0, 1)
     eta <- outer(rnorm(200), dat$b, "-") * rep(dat$a, each = 200)
     y <- matrix(rbinom(200 * 10, 1, plogis(eta)), 200)
-    md <- jaba_model(code_crossed, data = list(y = y), constants = list(P = 200, J = 10),
+    md <- jaba(code_crossed, data = list(y = y), constants = list(P = 200, J = 10),
       inits = list(a = rep(1, 10), b = rep(0, 10), mu_b = 0, sigma_b = 1, theta = rep(0, 200)),
       fixed = c("a", "mu_b", "sigma_b"), random = "b", sr = "theta", log_par = "a", sr_grid = seq(-6, 6, 0.2))
     list(model = md, truth = c(log(dat$a), 0, 1))

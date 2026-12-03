@@ -6,8 +6,8 @@ model <- ' visual  =~ x1 + x2 + x3
            speed   =~ x7 + x8 + x9 '
 hs <- lavaan::HolzingerSwineford1939
 spec <- blavaan2bugs(model, data = hs, fun = "bcfa")
-mod <- jaba_model(spec, bayes = TRUE)
-fit_eb <- jaba_eb(mod)
+mod <- jaba(spec, bayes = TRUE)
+fit_eb <- jaba_elgm(mod, k = 1)
 cat("EB seconds", fit_eb$sec, "\n")
 set.seed(1)
 post_gauss <- blavaan_posterior(fit_eb, n = 2000, method = "gaussian")
@@ -15,7 +15,7 @@ post_sir <- blavaan_posterior(fit_eb, n = 2000, method = "sir")
 cat("SIR ESS", attr(jaba_draws(fit_eb, n = 2000, method = "sir"), "ess"), "of", 5 * 2000, "proposals\n")
 
 # 稀疏格點：外層參數的平均與 SD 由求積動差給；換算成 lavaan 參數也用求積動差
-fit_sparse <- jaba_aghq(mod, k = 3, grid = "sparse", start = fit_eb$mode)
+fit_sparse <- jaba_elgm(mod, k = 3, grid = "sparse", start = fit_eb$mode)
 fit_sparse
 lavaan_values <- function(par) {
   blavaan_estimates(fit_sparse, par = par)$est

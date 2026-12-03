@@ -16,7 +16,7 @@ test_that("blavaan2bugs SEM with residual covariances matches lavaan", {
     y6 ~~ y8
   "
   pdem <- lavaan::PoliticalDemocracy
-  fit <- jaba_ml(jaba_model(blavaan2bugs(model, data = pdem, fun = "bsem")))
+  fit <- jaba_ml(jaba(blavaan2bugs(model, data = pdem, fun = "bsem")))
   fit_lav <- lavaan::sem(model, data = pdem, meanstructure = TRUE)
   expect_equal(-fit$nll, as.numeric(lavaan::fitMeasures(fit_lav, "logl")), tolerance = 1e-8)
   pe <- lavaan::parameterEstimates(fit_lav)

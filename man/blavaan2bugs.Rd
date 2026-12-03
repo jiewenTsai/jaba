@@ -16,7 +16,7 @@ blavaan2bugs(model, data, fun = c("bsem", "bcfa", "bgrowth"), ...)
 \item{...}{Further arguments for the blavaan function (for example \code{group}).}
 }
 \value{
-An object of class \code{jaba_bugs}, accepted by \code{jaba_model()}.
+An object of class \code{jaba_bugs}, accepted by \code{jaba()}.
 }
 \description{
 Calls blavaan with \verb{target = "jags", mcmcfile = TRUE, do.fit = FALSE}, reads

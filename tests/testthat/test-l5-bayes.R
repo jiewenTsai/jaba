@@ -18,13 +18,13 @@ test_that("Seeds: AGHQ and SIR agree with tmbstan", {
   dat <- list(r = c(10, 23, 23, 26, 17, 5, 53, 55, 32, 46, 10, 8, 10, 8, 23, 0, 3, 22, 15, 32, 3))
   cons <- list(N = 21, n = c(39, 62, 81, 51, 39, 6, 74, 72, 51, 79, 13, 16, 30, 28, 45, 4, 12, 41, 30, 51, 7),
     x1 = rep(0:1, c(11, 10)), x2 = c(rep(0, 5), rep(1, 6), rep(0, 5), rep(1, 5)))
-  mod <- jaba_model(code, data = dat, constants = cons,
+  mod <- jaba(code, data = dat, constants = cons,
     inits = list(alpha0 = 0, alpha1 = 0, alpha2 = 0, alpha12 = 0, tau = 1, b = rep(0, 21)),
     fixed = c("alpha0", "alpha1", "alpha2", "alpha12", "tau"), random = "b", log_par = "tau", bayes = TRUE)
-  fit_aghq <- jaba_aghq(mod, k = 5)
+  fit_aghq <- jaba_elgm(mod, k = 5)
   set.seed(1)
   sir <- jaba_draws(fit_aghq, n = 4000)
-  fit_stan <- suppressWarnings(jaba_stan(mod, chains = 4, iter = 4000, laplace = FALSE, refresh = 0))
+  fit_stan <- suppressWarnings(jaba_mcmc(mod, method = "stan", chains = 4, iter = 4000, laplace = FALSE, refresh = 0))
   stan_mean <- fit_stan$summary$mean
   stan_sd <- fit_stan$summary$sd
   alphas <- 1:4

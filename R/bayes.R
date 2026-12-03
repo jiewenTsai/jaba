@@ -61,7 +61,7 @@ outer_ff <- function(model) {
 check_bayes <- function(model, caller) {
   if (!inherits(model, "jaba_model")) stop(caller, ": `model` must be a jaba_model")
   if (!isTRUE(model$bayes)) {
-    stop(caller, ": build the model with jaba_model(..., bayes = TRUE) so the objective includes the priors")
+    stop(caller, ": build the model with jaba(..., bayes = TRUE) so the objective includes the priors")
   }
 }
 
@@ -85,7 +85,7 @@ outer_start <- function(model, start, control) {
 #'
 #' @inheritParams jaba_aghq
 #' @return An object of class `jaba_bayes`.
-#' @export
+#' @noRd
 jaba_eb <- function(model, start = NULL, control = list()) {
   out <- jaba_aghq(model, k = 1, start = start, control = control)
   out$method <- "EB (AGHQ k = 1)"
@@ -121,24 +121,24 @@ jaba_eb <- function(model, start = NULL, control = list()) {
 #' @return An object of class `jaba_bayes` with the aghq object (`$quad`, on the
 #'   unconstrained scale), the log marginal likelihood (`$log_ml`) and a summary
 #'   table on the original scale (`$summary`).
-#' @export
+#' @noRd
 jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
                       max_points = 1e5) {
-  check_bayes(model, "jaba_aghq")
+  check_bayes(model, "jaba_elgm")
   grid <- match.arg(grid)
-  if (!requireNamespace("aghq", quietly = TRUE)) stop("jaba_aghq: install the aghq package")
+  if (!requireNamespace("aghq", quietly = TRUE)) stop("jaba_elgm: install the aghq package")
   d <- length(model$obj$par)
   basegrid <- NULL
   if (grid == "sparse" && k > 1) {
-    if (!requireNamespace("mvQuad", quietly = TRUE)) stop("jaba_aghq: grid = \"sparse\" needs the mvQuad package")
+    if (!requireNamespace("mvQuad", quietly = TRUE)) stop("jaba_elgm: grid = \"sparse\" needs the mvQuad package")
     n_sparse <- sparse_size(d, k)
     if (n_sparse > max_points) {
-      stop(sprintf("jaba_aghq: the sparse grid of level %d in %d dimensions has up to %.0f points, more than max_points",
+      stop(sprintf("jaba_elgm: the sparse grid of level %d in %d dimensions has up to %.0f points, more than max_points",
         k, d, n_sparse))
     }
     basegrid <- mvQuad::createNIGrid(d, "GHe", k, "sparse")
   } else if (k^d > max_points) {
-    stop(sprintf("jaba_aghq: k^d = %d^%d grid points is more than max_points; use grid = \"sparse\", jaba_eb() or a smaller k",
+    stop(sprintf("jaba_elgm: k^d = %d^%d grid points is more than max_points; use grid = \"sparse\" or a smaller k (k = 1 is the Gaussian at the mode)",
       k, d))
   }
   t0 <- proc.time()[["elapsed"]]
@@ -191,19 +191,19 @@ sparse_count <- function(d, extra) {
 
 #' Posterior expectation by quadrature
 #'
-#' Computes `E[f(par) | y]` with the quadrature of a `jaba_aghq()` fit (product
+#' Computes `E[f(par) | y]` with the quadrature of a `jaba_elgm()` fit (product
 #' or sparse grid), where `par` is the outer parameter vector on the scale of
 #' `model$obj$par`, named as in `model$obj$par`. `f` may return a vector.
 #'
 #' The scale is that of `model$obj$par`: a `log_par` parameter `v` arrives as
 #' log(v) under the name `v` (the summary labels it `log(v)`).
 #'
-#' @param x A `jaba_bayes` object from `jaba_aghq()` with `k > 1`.
+#' @param x A `jaba_bayes` object from `jaba_elgm()` with `k > 1`.
 #' @param f A function of the named parameter vector.
 #' @return The expectation (a vector of the length of `f()`'s value).
 #' @export
 jaba_moment <- function(x, f) {
-  if (is.null(x$quad) || x$k == 1) stop("jaba_moment: needs a jaba_aghq() fit with k > 1; for EB use jaba_draws()")
+  if (is.null(x$quad) || x$k == 1) stop("jaba_moment: needs a jaba_elgm() fit with k > 1; for k = 1 use jaba_draws()")
   tr <- outer_transform(x$model$lower, x$model$upper)
   par_names <- names(x$model$obj$par)
   # 自己逐節點加權：aghq::compute_moment() 在 f 回傳純量時會把整張節點表一次傳給 f
@@ -252,7 +252,7 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
     var_x <- mean_x2 - mean_x^2
     # Smolyak 權重有負值：變異數可能算成負的，給 NA 並警告，不要靜默變成 0
     if (any(var_x < 0)) {
-      warning(sprintf("jaba_aghq: the sparse grid gives a negative variance for %s; SD set to NA, use jaba_draws()",
+      warning(sprintf("jaba_elgm: the sparse grid gives a negative variance for %s; SD set to NA, use jaba_draws()",
         paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
     }
     sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
@@ -319,11 +319,11 @@ gauss_hermite <- function(n) {
 #'   `control`).
 #' @return An object of class `jaba_bayes` with the stanfit (`$stanfit`) and a
 #'   summary table of the outer parameters (`$summary`).
-#' @export
+#' @noRd
 jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), seed = 1, laplace = FALSE,
                       init = "par", ...) {
-  check_bayes(model, "jaba_stan")
-  if (!requireNamespace("tmbstan", quietly = TRUE)) stop("jaba_stan: install the tmbstan package")
+  check_bayes(model, "jaba_mcmc")
+  if (!requireNamespace("tmbstan", quietly = TRUE)) stop("jaba_mcmc: method = \"stan\" needs the tmbstan package")
   obj <- model$obj
   lower <- model$lower
   upper <- model$upper
@@ -336,6 +336,9 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   if (identical(init, "par")) {
     init_vec <- if (laplace) obj$par else obj$env$par
     init <- rep(list(unname(init_vec)), chains)
+    # tmbstan 把起始值轉成純量時，Stan 要的是長度 1 的向量，只有一個參數會失敗
+    # （"no more scalars to read"）；這時改用 Stan 的隨機起點
+    if (length(init_vec) == 1) init <- "random"
   }
   t0 <- proc.time()[["elapsed"]]
   fit <- tmbstan::tmbstan(obj, chains = chains, iter = iter, warmup = warmup, seed = seed, laplace = laplace,
@@ -356,11 +359,11 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 
 #' Draws of the outer parameters
 #'
-#' * `jaba_stan()`, `jaba_mh()` and `jaba_gibbs()` results: the MCMC draws.
-#' * `method = "gaussian"` (default for `jaba_eb()`): draws from the Gaussian
+#' * `jaba_mcmc()` results: the MCMC draws.
+#' * `method = "gaussian"` (default for `jaba_elgm(k = 1)`): draws from the Gaussian
 #'   approximation on the unconstrained scale, mapped back (this is what EB
 #'   assumes).
-#' * `method = "sir"` (default for `jaba_aghq()` with `k > 1`): sampling
+#' * `method = "sir"` (default for `jaba_elgm()` with `k > 1`): sampling
 #'   importance resampling. The
 #'   proposal is the Gaussian at the mode with covariance inflated by
 #'   `inflate`; the weights use the model's log posterior (inner layers already
@@ -375,7 +378,7 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #' @param n Number of draws for EB and AGHQ results.
 #' @param method `"auto"`, `"gaussian"` or `"sir"` (EB and AGHQ results only).
 #' @param inflate Variance inflation of the importance proposal.
-#' @param seed Random seed, as in `jaba_mh()` (the global RNG state is restored).
+#' @param seed Random seed; the global RNG state is restored on exit.
 #' @return A matrix, one row per draw.
 #' @export
 jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1) {
@@ -431,7 +434,7 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     cat(sprintf("  %s (posterior frequencies):\n", v))
     print(tab, digits = digits, row.names = FALSE)
   }
-  if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_aghq() or jaba_draws(method = \"sir\").\n")
+  if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (any(x$model$layers$log_par %in% names(x$model$obj$par))) cat("  log_par variables are shown as log(v).\n")
   invisible(x)
 }

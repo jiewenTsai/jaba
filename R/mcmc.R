@@ -28,7 +28,7 @@ proposal_chol <- function(ff, u) {
   hess <- -ff$he(u)
   cov_u <- tryCatch(solve(hess), error = function(e) NULL)
   if (is.null(cov_u) || any(!is.finite(cov_u)) || any(eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
-    warning("jaba_mh: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
+    warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
     cov_u <- diag(length(u))
   }
   chol(cov_u)
@@ -57,7 +57,7 @@ local_seed <- function(seed, envir = parent.frame()) {
 
 check_iter <- function(iter, warmup, thin, caller) {
   ok <- is.numeric(iter) && is.numeric(warmup) && is.numeric(thin) && warmup >= 0 && thin >= 1 && iter - warmup >= thin
-  if (!ok) stop(caller, ": need warmup >= 0, thin >= 1 and iter - warmup >= thin (iter counts warmup, as in jaba_stan())")
+  if (!ok) stop(caller, ": need warmup >= 0, thin >= 1 and iter - warmup >= thin (iter counts warmup)")
   invisible()
 }
 
@@ -90,10 +90,10 @@ check_iter <- function(iter, warmup, thin, caller) {
 #' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
 #'   scale of `model$obj$par`), the acceptance rate (`$accept`) and a summary
 #'   table with effective sample sizes from coda.
-#' @export
+#' @noRd
 jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
-  check_bayes(model, "jaba_mh")
-  check_iter(iter, warmup, thin, "jaba_mh")
+  check_bayes(model, "jaba_mcmc")
+  check_iter(iter, warmup, thin, "jaba_mcmc")
   local_seed(seed)
   n_iter <- iter - warmup
   burn <- warmup
@@ -153,7 +153,7 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
 #'
 #' @param code BUGS code (`nimbleCode()`).
 #' @param gibbs Named list: for each discrete parameter, its possible values.
-#' @param data,constants,inits,... Passed to `jaba_model()` (with `bayes = TRUE`).
+#' @param data,constants,inits,... Passed to `jaba()` (with `bayes = TRUE`).
 #'   `inits` may hold starting values of the discrete parameters; otherwise the
 #'   first value is used.
 #' @param iter,warmup,thin,seed As in `jaba_mh()`.
@@ -163,17 +163,17 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
 #'   outer parameters and the discrete ones (`$draws`), the posterior
 #'   frequencies of the discrete values (`$discrete`), the built models
 #'   (`$models`) and the time spent building them (`$sec_build`).
-#' @export
+#' @noRd
 jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = list(), ..., iter = 6000,
                        warmup = 1000, thin = 1, mh_steps = 1, seed = 1, max_models = 500) {
   if (!is.list(gibbs) || is.null(names(gibbs)) || any(names(gibbs) == "")) {
-    stop("jaba_gibbs: `gibbs` must be a named list of possible values, for example list(cp = 1:20)")
+    stop("jaba_mcmc: `gibbs` must be a named list of possible values, for example list(cp = 1:20)")
   }
   grid <- expand.grid(gibbs, KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
   if (nrow(grid) > max_models) {
-    stop(sprintf("jaba_gibbs: %d combinations of the discrete values exceed max_models = %d", nrow(grid), max_models))
+    stop(sprintf("jaba_mcmc: %d combinations of the discrete values exceed max_models = %d", nrow(grid), max_models))
   }
-  check_iter(iter, warmup, thin, "jaba_gibbs")
+  check_iter(iter, warmup, thin, "jaba_mcmc")
   local_seed(seed)
   n_iter <- iter - warmup
   burn <- warmup
@@ -182,12 +182,12 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   t0 <- proc.time()[["elapsed"]]
   models <- lapply(seq_len(nrow(grid)), \(r) {
     data_r <- utils::modifyList(data, as.list(grid[r, , drop = FALSE]))
-    jaba_model(code, data = data_r, constants = constants, inits = inits_cont, bayes = TRUE, ...)
+    jaba(code, data = data_r, constants = constants, inits = inits_cont, bayes = TRUE, ...)
   })
   sec_build <- proc.time()[["elapsed"]] - t0
   par_names <- names(models[[1]]$obj$par)
   same_par <- vapply(models, \(md) identical(names(md$obj$par), par_names), logical(1))
-  if (!all(same_par)) stop("jaba_gibbs: the outer parameters differ between values of the discrete parameters")
+  if (!all(same_par)) stop("jaba_mcmc: the outer parameters differ between values of the discrete parameters")
   posts <- lapply(models, \(md) {
     outer <- outer_ff(md)
     list(fn = safe_log_post(outer$ff$fn), ff = outer$ff, tr = outer$transform)
@@ -196,7 +196,7 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   # 起點：離散參數用 inits（沒有就取第一個值），連續參數用該組合的後驗眾數
   start_val <- lapply(setNames(gvars, gvars), \(v) if (!is.null(inits[[v]])) inits[[v]] else gibbs[[v]][1])
   row_now <- which(Reduce(`&`, lapply(gvars, \(v) grid[[v]] == start_val[[v]])))
-  if (length(row_now) != 1) stop("jaba_gibbs: the starting value of the discrete parameters is not among `gibbs`")
+  if (length(row_now) != 1) stop("jaba_mcmc: the starting value of the discrete parameters is not among `gibbs`")
   fit0 <- jaba_ml(models[[row_now]])
   tr <- posts[[row_now]]$tr
   u <- tr$to_u(fit0$par)

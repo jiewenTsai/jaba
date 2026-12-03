@@ -24,7 +24,7 @@
 #' @param data A data frame.
 #' @param fun blavaan fitting function: `"bsem"`, `"bcfa"` or `"bgrowth"`.
 #' @param ... Further arguments for the blavaan function (for example `group`).
-#' @return An object of class `jaba_bugs`, accepted by `jaba_model()`.
+#' @return An object of class `jaba_bugs`, accepted by `jaba()`.
 #' @export
 blavaan2bugs <- function(model, data, fun = c("bsem", "bcfa", "bgrowth"), ...) {
   if (!requireNamespace("blavaan", quietly = TRUE)) stop("blavaan2bugs: install the blavaan package")
@@ -129,7 +129,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   free_pos[match(rho_tab[, "k"], pos)] <- NA
   keep <- rep(TRUE, length(model$obj$par))
   keep[names(model$obj$par) == "parvec"] <- !is.na(free_pos)
-  m1 <- jaba_model(model$code, args$data, args$constants, inits1, fixed = lay$fixed, random = lay$random,
+  m1 <- jaba(model$code, args$data, args$constants, inits1, fixed = lay$fixed, random = lay$random,
     pd_par = lay$pd_par, bayes = isTRUE(model$bayes), map = list(parvec = factor(free_pos)), lower = model$lower[keep],
     upper = model$upper[keep], silent = args$silent)
   fit1 <- jaba_ml(m1, control = control)
@@ -153,7 +153,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   for (v in names(vals)) inits2[[v]] <- vals[[v]]
   inits2$parvec[rho_tab[, "k"]] <- (shrink * rho0 + 1) / 2
   if (length(lay$random) > 0) inits2[[lay$random[1]]] <- nm[[lay$random[1]]]
-  m2 <- jaba_model(model$code, args$data, args$constants, inits2, fixed = lay$fixed, random = lay$random,
+  m2 <- jaba(model$code, args$data, args$constants, inits2, fixed = lay$fixed, random = lay$random,
     pd_par = lay$pd_par, bayes = isTRUE(model$bayes), lower = model$lower, upper = model$upper, silent = args$silent)
   m2$source <- model$source
   fit2 <- jaba_ml(m2, start = m2$obj$par, control = control)

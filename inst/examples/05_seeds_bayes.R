@@ -19,15 +19,15 @@ seeds <- list(
   x1 = c(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
   x2 = c(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1)
 )
-mod <- jaba_model(code, data = seeds[c("r")], constants = c(list(N = 21), seeds[c("n", "x1", "x2")]),
+mod <- jaba(code, data = seeds[c("r")], constants = c(list(N = 21), seeds[c("n", "x1", "x2")]),
   inits = list(alpha0 = 0, alpha1 = 0, alpha2 = 0, alpha12 = 0, tau = 1, b = rep(0, 21)),
   fixed = c("alpha0", "alpha1", "alpha2", "alpha12", "tau"), random = "b", log_par = "tau", bayes = TRUE)
 mod
-fit_eb <- jaba_eb(mod)
+fit_eb <- jaba_elgm(mod, k = 1)
 fit_eb
-fit_aghq <- jaba_aghq(mod, k = 3)
+fit_aghq <- jaba_elgm(mod, k = 3)
 fit_aghq
-fit_stan <- jaba_stan(mod, chains = 4, iter = 4000, laplace = FALSE, refresh = 0)
+fit_stan <- jaba_mcmc(mod, method = "stan", chains = 4, iter = 4000, laplace = FALSE, refresh = 0)
 fit_stan
 cmp <- data.frame(par = fit_stan$summary$par, stan_mean = fit_stan$summary$mean, stan_sd = fit_stan$summary$sd,
   aghq_mean = fit_aghq$summary$mean, aghq_sd = fit_aghq$summary$sd,

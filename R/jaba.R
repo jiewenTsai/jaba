@@ -1,4 +1,4 @@
-# 使用者介面：jaba_model() 建模、jaba_ml() 估計、jaba_register() 擴充分配與函數
+# 使用者介面：jaba() 建模、jaba_ml() 估計、jaba_register() 擴充分配與函數
 
 .jaba_reg <- new.env(parent = emptyenv())
 .jaba_reg$dist <- list()
@@ -21,6 +21,11 @@ jaba_register <- function(dist = list(), fun = list()) {
 }
 
 #' Build a jaba model from BUGS code
+#'
+#' The first step of every analysis: `jaba()` builds the layered objective, and
+#' one of three estimators uses it: `jaba_ml()` (maximize the outer layer),
+#' `jaba_elgm()` (integrate the outer layer by quadrature) or `jaba_mcmc()`
+#' (sample the outer layer).
 #'
 #' The BUGS code is parsed by nimble (no compilation). jaba reads nimble's
 #' declarations, writes a vectorized RTMB objective, and tapes it with
@@ -53,8 +58,9 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   Jacobians of the `log_par` and `pd_par` transformations are added to the
 #'   objective, so `-obj$fn` is the log posterior (up to a constant) of the
 #'   outer parameters, with `random`, `sr` and `marginalize` integrated out.
-#'   Needed by `jaba_eb()`, `jaba_aghq()` and `jaba_stan()`. With `FALSE`
-#'   (default) the objective is the negative log likelihood.
+#'   `jaba_elgm()` and `jaba_mcmc()` need it and rebuild the model with
+#'   `bayes = TRUE` when it is `FALSE`. With `FALSE` (default) the objective is
+#'   the negative log likelihood.
 #' @param dcat_sum_one If `TRUE`, `dcat(prob)` nodes for data skip the
 #'   normalization `- log(sum(prob))`. Use it only when the BUGS code already
 #'   makes the probabilities sum to one (for example ordinal models written as
@@ -62,11 +68,15 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   Index nodes in `marginalize` are always normalized.
 #' @return An object of class `jaba_model`.
 #' @export
-jaba_model <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
-                       random = character(), sr = character(), marginalize = character(),
-                       pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
-                       sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
-                       bayes = FALSE, dcat_sum_one = FALSE) {
+jaba <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
+                 random = character(), sr = character(), marginalize = character(),
+                 pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
+                 sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
+                 bayes = FALSE, dcat_sum_one = FALSE) {
+  # 原始輸入留著：jaba_elgm()、jaba_mcmc() 需要 bayes = TRUE 時，照同樣的設定重建
+  input <- list(code = code, data = data, constants = constants, inits = inits, fixed = fixed, random = random,
+    sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
+    sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one)
   source_info <- list(type = "bugs")
   if (inherits(code, "jaba_bugs")) {
     spec <- code
@@ -79,7 +89,7 @@ jaba_model <- function(code, data = list(), constants = list(), inits = list(), 
     if (length(pd_par) == 0) pd_par <- spec$layers$pd_par
     code <- spec$code
   }
-  if (length(fixed) == 0) stop("jaba_model: name at least one variable in `fixed`")
+  if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
     sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
     marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one)
@@ -89,7 +99,7 @@ jaba_model <- function(code, data = list(), constants = list(), inits = list(), 
     val <- get(b)
     if (is.null(val)) next
     if (!length(val) %in% c(1, n_par)) {
-      stop(sprintf("jaba_model: `%s` has length %d; give one value or %d (one per element of model$obj$par)",
+      stop(sprintf("jaba: `%s` has length %d; give one value or %d (one per element of model$obj$par)",
         b, length(val), n_par), call. = FALSE)
     }
     bounds[[b]] <- rep_len(val, n_par)
@@ -99,7 +109,7 @@ jaba_model <- function(code, data = list(), constants = list(), inits = list(), 
       log_par = log_par),
     args = list(data = data, constants = constants, inits = inits, sr_grid = sr_grid, integrate = integrate,
       map = map, silent = silent, bayes = bayes, dcat_sum_one = dcat_sum_one),
-    bayes = bayes,
+    bayes = bayes, input = input,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
     size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
@@ -200,7 +210,7 @@ new_fit <- function(model, opt, sec, extra = list()) {
 #' @export
 jaba_values <- function(fit) {
   if (!inherits(fit, "jaba_fit")) {
-    stop("jaba_values: needs a jaba_fit from jaba_ml(); for jaba_eb()/jaba_aghq() results use $summary or coef()",
+    stop("jaba_values: needs a jaba_fit from jaba_ml(); for jaba_elgm()/jaba_mcmc() results use $summary or coef()",
       call. = FALSE)
   }
   model <- fit$model

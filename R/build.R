@@ -1,5 +1,5 @@
 # 引擎主體：BUGS 程式碼 → nimble 剖析（不編譯）→ 向量化 RTMB 目標函數 → MakeADFun
-# 使用者介面在 jaba.R（jaba_model()）；這裡是內部函數
+# 使用者介面在 jaba.R（jaba()）；這裡是內部函數
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
                      map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
@@ -334,7 +334,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   obj <- withCallingHandlers(
     RTMB::MakeADFun(f, par0, random = if (length(c(random, sr)) > 0) c(random, sr) else NULL,
       integrate = integ, map = map, silent = silent),
-    error = function(e) message("jaba_model: taping failed; generated code:\n", paste(code_text, collapse = "\n")))
+    error = function(e) message("jaba: taping failed; generated code:\n", paste(code_text, collapse = "\n")))
   sec_tape <- proc.time()[["elapsed"]] - t1
   list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx)
@@ -391,7 +391,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   for (lay in names(layers)) {
     bad <- setdiff(layers[[lay]], var_names)
     if (length(bad) > 0) {
-      stop(sprintf("jaba_model: `%s` names %s, which is not a variable of the BUGS code. Variables: %s",
+      stop(sprintf("jaba: `%s` names %s, which is not a variable of the BUGS code. Variables: %s",
         lay, paste(bad, collapse = ", "), paste(sort(setdiff(var_names, names(data))), collapse = ", ")),
         call. = FALSE)
     }
@@ -401,7 +401,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
     for (b in (a + 1):4) {
       both <- intersect(main[[a]], main[[b]])
       if (length(both) > 0) {
-        stop(sprintf("jaba_model: %s is in both `%s` and `%s`; put each variable in one layer",
+        stop(sprintf("jaba: %s is in both `%s` and `%s`; put each variable in one layer",
           paste(both, collapse = ", "), names(main)[a], names(main)[b]), call. = FALSE)
       }
     }
@@ -409,12 +409,12 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   for (lay in c("log_par", "pd_par")) {
     outside <- setdiff(layers[[lay]], fixed)
     if (length(outside) > 0) {
-      stop(sprintf("jaba_model: `%s` must be a subset of `fixed`; %s is not in `fixed`", lay,
+      stop(sprintf("jaba: `%s` must be a subset of `fixed`; %s is not in `fixed`", lay,
         paste(outside, collapse = ", ")), call. = FALSE)
     }
   }
   both_tr <- intersect(log_par, pd_par)
-  if (length(both_tr) > 0) stop("jaba_model: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
+  if (length(both_tr) > 0) stop("jaba: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
     call. = FALSE)
   placed <- unlist(main)
   stoch_nodes <- m$getNodeNames(stochOnly = TRUE, includeData = FALSE)
@@ -424,7 +424,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   affects_data <- vapply(loose, \(v) length(m$getDependencies(v, dataOnly = TRUE)) > 0, logical(1))
   loose <- loose[affects_data]
   if (length(loose) > 0) {
-    stop(sprintf(paste0("jaba_model: %s has a prior in the BUGS code but is in no layer, so it would be held ",
+    stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",
       "at its inits value. Put it in `fixed`, `random`, `sr` or `marginalize`, or pass it in `constants` ",
       "if it is meant to be known"), paste(loose, collapse = ", ")), call. = FALSE)
   }
@@ -453,7 +453,7 @@ check_sr_support <- function(m, sr, sr_grid) {
         hi <- tryCatch(as.numeric(m$getParam(nd, "max")), error = function(e) Inf)
       }
       if (min(grid) < lo || max(grid) > hi) {
-        stop(sprintf(paste0("jaba_model: the sr grid [%g, %g] for `%s` goes outside the support [%g, %g] of its ",
+        stop(sprintf(paste0("jaba: the sr grid [%g, %g] for `%s` goes outside the support [%g, %g] of its ",
           "%s prior; give `sr_grid` inside the support"), min(grid), max(grid), v, lo, hi, dist), call. = FALSE)
       }
     }
@@ -466,11 +466,11 @@ check_start <- function(par0, log_par) {
   for (v in names(par0)) {
     x <- par0[[v]]
     if (any(is.na(x))) {
-      stop(sprintf("jaba_model: `%s` has missing starting values; give them in `inits`%s", v,
+      stop(sprintf("jaba: `%s` has missing starting values; give them in `inits`%s", v,
         if (v %in% log_par) " (positive, because it is in `log_par`)" else ""), call. = FALSE)
     }
     if (any(!is.finite(x))) {
-      stop(sprintf("jaba_model: `%s` has a non-finite starting value%s", v,
+      stop(sprintf("jaba: `%s` has a non-finite starting value%s", v,
         if (v %in% log_par) "; `log_par` variables need positive inits" else ""), call. = FALSE)
     }
   }
