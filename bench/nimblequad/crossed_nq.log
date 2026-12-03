@@ -1,0 +1,21 @@
+Defining model
+Building model
+Setting data and initial values
+Running calculate on model
+  [Note] Any error reports that follow may simply reflect missing values in model variables.
+Checking model sizes and dimensions
+Building Laplace approximation.
+Compiling
+  [Note] This may take a minute.
+  [Note] Use 'showCompilerOutput = TRUE' to see C++ compilation details.
+Compiling
+  [Note] This may take a minute.
+  [Note] Use 'showCompilerOutput = TRUE' to see C++ compilation details.
+nimbleQuad crossed Laplace: build 5.2  compile 77.0  fit+se 73.2  total 155.5  logLik -5793.623630  conv 0
+            estimate  stdError
+a[20]    1.567349573 0.1958923
+mu_b    -0.006065982 0.2032110
+sigma_b  0.877213143 0.1458417
+updateSettings: choice of `nQuad` would yield >50000 nodes for 520 integration dimensions in conditionally independent set 1.
+nQuad = 5: ERROR: too many integration nodes 
+maxrss 2856588 KB elapsed 156.26

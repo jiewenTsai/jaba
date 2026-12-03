@@ -1,0 +1,108 @@
+test_that("2PL objective is finite at the start and has one parameter per item", {
+  mod <- make_2pl(lsat7_y())
+  nll_start <- mod$obj$fn(mod$obj$par)
+  expect_true(is.finite(nll_start))
+  par_names <- names(mod$obj$par)
+  expect_equal(sum(par_names == "a"), 5)
+  expect_equal(sum(par_names == "b"), 5)
+})
+
+test_that("SR layer sums theta out inside the objective (not an outer or random parameter)", {
+  # sr 交給 RTMB 的 integrate = SR()；TMB 處理後 theta 不在外層，也不在 env$random
+  mod <- make_2pl(lsat7_y())
+  expect_false("theta" %in% names(mod$obj$par))
+  expect_length(mod$obj$env$random, 0)
+})
+
+test_that("layers are validated", {
+  expect_error(jaba_model(code_2pl, data = list(y = lsat7_y())), "fixed")
+})
+
+test_that("marginalized model reports class probabilities that sum to one", {
+  dat <- lca_data()
+  mod <- make_lca(dat)
+  rep <- mod$obj$report(mod$obj$par)
+  expect_equal(dim(rep$post_class), c(nrow(dat$y), 3))
+  expect_equal(rowSums(rep$post_class), rep(1, nrow(dat$y)), tolerance = 1e-12)
+})
+
+test_that("jaba_code prints the generated objective", {
+  mod <- make_2pl(lsat7_y())
+  code_txt <- capture.output(jaba_code(mod))
+  expect_true(any(grepl("-.ll", code_txt, fixed = TRUE)))
+})
+
+test_that("dcat_sum_one gives the same objective when probabilities sum to one", {
+  ord_code <- nimbleCode({
+    c1 ~ dnorm(0, sd = 10)
+    gap ~ dexp(1)
+    b ~ dnorm(0, sd = 10)
+    for (i in 1:N) {
+      eta[i] <- b * x[i]
+      p[i, 1] <- phi(c1 - eta[i])
+      p[i, 2] <- phi(c1 + gap - eta[i]) - phi(c1 - eta[i])
+      p[i, 3] <- 1 - phi(c1 + gap - eta[i])
+      y[i] ~ dcat(p[i, 1:3])
+    }
+  })
+  set.seed(11)
+  n_obs <- 60
+  x <- rnorm(n_obs)
+  y <- findInterval(0.8 * x + rnorm(n_obs), c(-0.5, 0.5)) + 1
+  ini <- list(c1 = -0.5, gap = 1, b = 0)
+  build <- function(sum_one) {
+    jaba_model(ord_code, data = list(y = y), constants = list(N = n_obs, x = x), inits = ini,
+      fixed = c("c1", "gap", "b"), log_par = "gap", dcat_sum_one = sum_one)
+  }
+  md_norm <- build(FALSE)
+  md_one <- build(TRUE)
+  test_par <- md_norm$obj$par + 0.1
+  expect_equal(md_one$obj$fn(test_par), md_norm$obj$fn(test_par), tolerance = 1e-10)
+  expect_equal(md_one$obj$gr(test_par), md_norm$obj$gr(test_par), tolerance = 1e-8)
+  norm_term <- "- log(p[cbind("
+  expect_true(any(grepl(norm_term, md_norm$code_text, fixed = TRUE)))
+  expect_false(any(grepl(norm_term, md_one$code_text, fixed = TRUE)))
+})
+
+test_that("unplaced, duplicated, misspelled and unstarted variables are refused with a clear message", {
+  y <- lsat7_y()[1:50, ]
+  build <- function(...) {
+    jaba_model(code_2pl, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)), ...)
+  }
+  inits <- list(a = rep(1, 5), b = rep(0, 5))
+  expect_error(build(inits = inits, fixed = c("a", "b"), log_par = "a"), "theta .*in no layer")
+  expect_error(build(inits = inits, fixed = c("a", "b", "theta"), sr = "theta"), "both `fixed` and `sr`")
+  expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "A"), "`log_par` names A")
+  expect_error(build(inits = inits, fixed = c("a", "bb"), sr = "theta"), "`fixed` names bb")
+  expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = c("a", "theta")), "subset of `fixed`")
+  expect_error(build(fixed = c("a", "b"), sr = "theta", log_par = "a"), "`a` has missing starting values")
+  expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", lower = c(0, 0)), "`lower` has length 2")
+  mod <- build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "a")
+  expect_true(all(is.finite(mod$obj$fn(mod$obj$par))))
+})
+
+test_that("coef() and summary() label the scale of the estimate", {
+  y <- lsat7_y()[1:200, ]
+  fit <- jaba_ml(make_2pl(y))
+  est <- coef(fit)
+  expect_equal(names(est)[1:2], c("log(a[1])", "log(a[2])"))
+  smry <- summary(fit)
+  expect_equal(smry$est_orig[1:5], as.vector(jaba_values(fit)$a), tolerance = 1e-10)
+  expect_equal(smry$par[1], "log(a[1])")
+  expect_equal(smry$par_orig[1], "a[1]")
+  expect_equal(smry$par_orig[6], smry$par[6])
+  expect_true(all(smry$se > 0))
+  expect_error(jaba_values(list()), "needs a jaba_fit")
+})
+
+test_that("model objects are garbage-collected (nimble must not keep the build frame alive)", {
+  freed <- FALSE
+  local({
+    md <- make_2pl(lsat7_y()[1:100, ], layer = "random")
+    md$obj$fn(md$obj$par)
+    reg.finalizer(md$obj$env, function(e) freed <<- TRUE)
+  })
+  invisible(gc())
+  invisible(gc())
+  expect_true(freed)
+})

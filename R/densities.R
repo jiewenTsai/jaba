@@ -1,0 +1,125 @@
+# 對數密度與決定性函數：nimble 標準化後的名稱 → AD 可用的 R 函數（逐元素向量）
+
+# log|M|（對稱正定）：用 RTMB::dmvnorm 在 0 的值反推，行列式走 RTMB 的 atomic，不在帶子上逐元素做 Cholesky
+ad_logdet <- function(m_sym) {
+  p <- nrow(m_sym)
+  zero <- rep(0, p)
+  -2 * RTMB::dmvnorm(zero, zero, m_sym, log = TRUE) - p * log(2 * pi)
+}
+
+# ---- 對數密度：參數名稱用 nimble 標準化後的名稱，回傳逐元素向量 ----
+vec_dist <- list(
+  dnorm = function(x, mean, sd) RTMB::dnorm(x, mean, sd, log = TRUE),
+  dlnorm = function(x, meanlog, sdlog) RTMB::dnorm(log(x), meanlog, sdlog, log = TRUE) - log(x),
+  dbern = function(x, size = 1, prob) RTMB::dbinom(x, 1, prob, log = TRUE),
+  dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
+  dpois = function(x, lambda) RTMB::dpois(x, lambda, log = TRUE),
+  dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
+  dexp_nimble = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
+  dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),
+  # nimble 把 dinvgamma 標準化成 (shape, rate)，scale = 1 / rate
+  dinvgamma = function(x, shape, rate) {
+    scale <- 1 / rate
+    shape * log(scale) - lgamma(shape) - (shape + 1) * log(x) - scale / x
+  },
+  dbeta = function(x, shape1, shape2) RTMB::dbeta(x, shape1, shape2, log = TRUE),
+  # 支撐由界限處理：外層參數的 lower／upper 取自 min、max（default_bounds），sr 格點必須落在支撐內
+  dunif = function(x, min, max) 0 * x - log(max - min),
+  dlogis = function(x, location, scale) RTMB::dlogis(x, location, scale, log = TRUE),
+  dt_nonstandard = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
+  dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
+  dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
+  dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
+  dflat = function(x) 0 * x,
+  dhalfflat = function(x) 0 * x,
+  dcat = function(x, prob) log(prob[x]) - log(sum(prob)),
+  # jaba_model(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
+  dcat_sum_one = function(x, prob) log(prob[x]),
+  # nimble 的 dmnorm 標準化成 cholesky（上三角）＋ prec_param；
+  # mat：引擎把提升的 chol(X) 節點換回 X 時直接給矩陣（prec_param = 1 時是精確矩陣），不做 Cholesky
+  dmnorm_chol = function(x, mean, cholesky, prec_param, mat = NULL) {
+    m_full <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
+    sig <- if (prec_param == 1) solve(m_full) else m_full
+    RTMB::dmvnorm(x, mean, sig, log = TRUE)
+  },
+  ddirch = function(x, alpha) lgamma(sum(alpha)) - sum(lgamma(alpha)) + sum((alpha - 1) * log(x)),
+  # nimble 把 dwish(R = , df) 標準化成 cholesky = chol(R)、scale_param = 0；dwish(S = , df) 則是 chol(S)、1
+  dwish = function(x, cholesky, df, scale_param, mat = NULL) {
+    p <- nrow(x)
+    log_det_x <- ad_logdet(x)
+    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
+    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
+    if (scale_param == 1) {
+      log_det_scale <- log_det_chol
+      trace_term <- sum(diag(solve(chol_mat, x)))
+    } else {
+      log_det_scale <- -log_det_chol
+      trace_term <- sum(diag(chol_mat %*% x))
+    }
+    lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
+    (df - p - 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - df / 2 * log_det_scale - lmgamma
+  },
+  # 逆 Wishart：scale_param = 1 時 cholesky = chol(S)（S 是 Ψ），0 時是 chol(R)，R = S 的反矩陣
+  dinvwish = function(x, cholesky, df, scale_param, mat = NULL) {
+    p <- nrow(x)
+    log_det_x <- ad_logdet(x)
+    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
+    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
+    if (scale_param == 1) {
+      log_det_psi <- log_det_chol
+      trace_term <- sum(diag(chol_mat %*% solve(x)))
+    } else {
+      log_det_psi <- -log_det_chol
+      trace_term <- sum(diag(solve(chol_mat, solve(x))))
+    }
+    lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
+    df / 2 * log_det_psi - (df + p + 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - lmgamma
+  }
+)
+
+# ---- 決定性函數（nimble 的名稱 → AD 可用的 R 函數）----
+vec_fun <- list(
+  expit = function(x) 1 / (1 + exp(-x)),
+  ilogit = function(x) 1 / (1 + exp(-x)),
+  logit = function(x) log(x / (1 - x)),
+  icloglog = function(x) 1 - exp(-exp(x)),
+  cloglog = function(x) log(-log(1 - x)),
+  phi = function(x) RTMB::pnorm(x),
+  iprobit = function(x) RTMB::pnorm(x),
+  probit = function(x) RTMB::qnorm(x),
+  pow = function(a, b) a^b,
+  inprod = function(v1, v2) sum(v1 * v2),
+  equals = function(a, b) as.numeric(a == b),
+  nimC = function(...) c(...),
+  nimEquals = function(a, b) as.numeric(a == b),
+  # tanh 寫成 1 − 2 / (e^{2x} + 1)，兩端都不會溢位成 NaN
+  tanh = function(x) 1 - 2 / (exp(2 * x) + 1),
+  atanh = function(x) 0.5 * log((1 + x) / (1 - x)),
+  inverse = function(x) solve(x),
+  # step(x) = 1(x ≥ 0)：AD 不能比較大小，改用 (1 + sign(x)) / 2（只有 x 恰好 0 時給 0.5，JAGS 給 1）
+  step = function(x) if (inherits(x, "advector")) (1 + sign(x)) / 2 else as.numeric(x >= 0),
+  nimStep = function(x) if (inherits(x, "advector")) (1 + sign(x)) / 2 else as.numeric(x >= 0),
+  # diag(向量) → 對角矩陣（AD 也可）；diag(矩陣) → 對角元素
+  diag = function(x) {
+    if (length(dim(x)) == 2) return(base::diag(x))
+    if (length(x) == 1 && !inherits(x, "advector")) return(base::diag(x))
+    # 向量 x 沿欄循環：(i, j) 元素是 x_i × 1(i = j)
+    RTMB::AD(base::diag(length(x))) * x
+  },
+  logdet = function(x) ad_logdet(x)
+)
+
+# 可以逐元素向量化的函數
+elementwise_fns <- c("+", "-", "*", "/", "^", "(", "exp", "log", "sqrt", "expit", "ilogit", "logit",
+  "icloglog", "cloglog", "phi", "iprobit", "probit", "pow", "lgamma", "gamma", "abs", "pnorm", "tanh", "atanh", "step", "nimStep", "sign")
+
+
+# 多列版：x 是 n × p 矩陣，回傳每列的對數密度
+vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
+  chol_prod <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
+  sig <- if (prec_param == 1) solve(chol_prod) else chol_prod
+  ones <- matrix(1, nrow(x), 1)
+  xc <- x - ones %*% matrix(mean, 1)
+  RTMB::dmvnorm(xc, 0 * mean, sig, log = TRUE)
+}
+

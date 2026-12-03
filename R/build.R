@@ -1,0 +1,450 @@
+# 引擎主體：BUGS 程式碼 → nimble 剖析（不編譯）→ 向量化 RTMB 目標函數 → MakeADFun
+# 使用者介面在 jaba.R（jaba_model()）；這裡是內部函數
+jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
+                     log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
+                     map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
+                     dcat_sum_one = FALSE) {
+  # pd_par：fixed 裡的正定矩陣參數（例如 ibpsi[1:3, 1:3, 1] ~ dwish(...)），用 log-Cholesky 估計：
+  #   每個 p × p 節點 p(p + 1)/2 個參數，M = L L'，L 下三角、對角在 log 尺度
+  # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
+  # integrate：直接給 MakeADFun 的 integrate 清單（例如 TMB::SR(1:K, discrete = TRUE)），會覆蓋 sr_grid
+  t0 <- proc.time()[["elapsed"]]
+  # userEnv 預設是呼叫者的框架（這裡就是 jaba_build 的框架）；nimble 會把模式留在全域登記，
+  # 框架因此回收不了，連帶 obj 與內層帶子一直佔著記憶體（實測每個模式約 1 GB）。改指到 globalenv。
+  m <- suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
+    check = FALSE, calculate = FALSE, userEnv = globalenv()))
+  sec_parse <- proc.time()[["elapsed"]] - t0
+  check_layers(m, data, fixed, random, sr, marginalize, log_par, pd_par)
+  t_gen <- proc.time()[["elapsed"]]
+  mp <- m$modelDef$maps
+  decls <- m$modelDef$declInfo
+  n_decl <- length(decls)
+  vars_est <- c(fixed, random, sr)
+  stoch <- lapply(setNames(vars_est, vars_est), \(v) {
+    nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
+    nd[m$isStoch(nd)]
+  })
+  idx <- lapply(setNames(vars_est, vars_est), \(v) node_index(m, v, stoch[[v]]))
+  calc_nodes <- m$getDependencies(vars_est)
+  if (!bayes) calc_nodes <- setdiff(calc_nodes, m$expandNodeNames(fixed))
+  calc_gid <- m$modelDef$nodeName2GraphIDs(calc_nodes)
+
+  # 宣告之間的邊
+  # declID 0 的頂點是多變量節點的元素（如 Q[p, j, 1:3] 的 Q[1, 1, 2]）或只在右邊出現的量；
+  # 把經過它們的邊接起來：上游宣告 → 元素 → 下游宣告，變成上游宣告 → 下游宣告
+  decl_of <- mp$graphID_2_declID
+  decl_of[!is.na(decl_of) & decl_of == 0] <- NA
+  vf <- mp$edgesFrom
+  vt <- mp$edgesTo
+  for (pass in 1:5) {
+    open_v <- unique(vf[is.na(decl_of[vf])])
+    if (length(open_v) == 0) break
+    into <- vt %in% open_v
+    parents <- split(vf[into], vt[into])
+    out <- vf %in% open_v
+    if (!any(out)) break
+    new_from <- unlist(lapply(seq_along(vf)[out], \(e) parents[[as.character(vf[e])]]))
+    new_to <- unlist(lapply(seq_along(vf)[out], \(e) rep(vt[e], length(parents[[as.character(vf[e])]]))))
+    vf <- c(vf[!out], new_from)
+    vt <- c(vt[!out], new_to)
+  }
+  e_from <- decl_of[vf]
+  e_to <- decl_of[vt]
+  keep <- !is.na(e_from) & !is.na(e_to)
+  e_from <- e_from[keep]
+  e_to <- e_to[keep]
+  self_ref <- unique(e_from[e_from == e_to])
+  cross <- e_from != e_to
+  comps <- scc_topo(n_decl, e_from[cross], e_to[cross])
+
+  # 使用者用 jaba_register() 加的分配與函數覆蓋內建的
+  vec_dist <- utils::modifyList(vec_dist, .jaba_reg$dist)
+  vec_fun <- utils::modifyList(vec_fun, .jaba_reg$fun)
+  cenv <- new.env(parent = environment(jaba_build))
+  # 套件內要明確設定 AD 版的 [<-，否則把 AD 值寫進一般陣列時會掉回數值（RTMB 套件內使用的規定）
+  assign("[<-", RTMB::ADoverload("[<-"), envir = cenv)
+  assign("diag<-", RTMB::ADoverload("diag<-"), envir = cenv)
+  for (nm in names(vec_fun)) assign(nm, vec_fun[[nm]], envir = cenv)
+  for (nm in names(vec_dist)) assign(paste0(".d_", nm), vec_dist[[nm]], envir = cenv)
+  assign("[<-", RTMB::ADoverload("[<-"), envir = cenv)
+  for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
+  for (nm in names(data)) assign(nm, m[[nm]], envir = cenv)
+
+  # 邊際化的離散索引節點
+  mz <- NULL
+  if (length(marginalize) > 1) stop("marginalize: one variable at a time for now")
+  if (length(marginalize) == 1) {
+    if (marginalize %in% vars_est) stop("marginalize: ", marginalize, " must not be in fixed/random/sr")
+    mz <- marg_setup(m, mp, decls, marginalize)
+  }
+  in_block <- function(kk) !is.null(mz) && kk %in% mz$block_decl
+  # 一個宣告要用的節點：一般只取 calc_nodes 裡的；邊際化區塊內全取（給定 z 時它們不再是常數）
+  # 不是資料、也不估計的隨機節點（例如資料裡的 NA）積分為 1，不算
+  keep_gid <- m$modelDef$nodeName2GraphIDs(c(m$getNodeNames(dataOnly = TRUE), unlist(stoch)))
+  decl_gids <- function(kk) {
+    g <- decls[[kk]]$graphIDs
+    if (decls[[kk]]$type != "stoch") return(g)
+    if (!in_block(kk)) g <- g[g %in% calc_gid]
+    g[g %in% keep_gid]
+  }
+
+  chol_map <- lifted_chol_map(decls)
+
+  # 每個宣告的一行程式（向量版與逐列版）
+  # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
+  stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
+    value <- subst_lifted_chol(d$valueExpr, chol_map)
+    if (acc != "ll") value <- subst_marg(value, mz$z)
+    if (d$type == "determ") return(call("<-", d$targetExpr, value))
+    dist <- d$distributionName
+    # nimble 標準化後的多變量分配：有 _chol 版本就用它
+    if (!dist %in% names(vec_dist) && paste0(dist, "_chol") %in% names(vec_dist)) dist <- paste0(dist, "_chol")
+    if (dist == "dcat" && dcat_sum_one) dist <- "dcat_sum_one"
+    if (!dist %in% names(vec_dist)) stop("distribution not supported: ", dist, " (add it with jaba_register(dist = list(", dist, " = function(x, ...) ...)))")
+    if (isTRUE(d$truncated)) stop("truncation T() not supported yet: ", deparse(d$code)[1])
+    args <- as.list(value)[-1]
+    drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
+    args <- args[!drop]
+    dcall <- as.call(c(list(as.name(paste0(".d_", dist)), x = d$targetExpr), args))
+    if (!is.null(dcat_dens)) dcall <- dcat_dens
+    if (acc == "grp_vec") {
+      grp_sum <- call("as.vector", call("%*%", as.name(g_name), dcall))
+      return(call("<-", as.name(".lzk"), call("+", as.name(".lzk"), grp_sum)))
+    }
+    if (acc == "grp_row") {
+      return(call("<-", quote(.lzk[.g]), call("+", quote(.lzk[.g]), call("sum", dcall))))
+    }
+    call("<-", as.name(".ll"), call("+", as.name(".ll"), call("sum", dcall)))
+  }
+  lines <- character(0)
+  block_lines <- character(0)
+  n_vec <- 0
+  n_row <- 0
+  for (ci in seq_along(comps)) {
+    comp <- comps[[ci]]
+    if (!is.null(mz) && mz$z_decl %in% comp) {
+      if (length(comp) > 1) stop("marginalize: ", mz$z, " is inside a cycle of declarations")
+      next
+    }
+    blk <- any(vapply(comp, in_block, logical(1)))
+    single <- length(comp) == 1 && !(comp %in% self_ref)
+    k <- comp[1]
+    d <- decls[[k]]
+    gids <- decl_gids(k)
+    if (single && length(gids) == 0) next
+    acc <- if (!blk) "ll" else "grp_vec"
+    g_name <- sprintf(".G%d", k)
+    idx_names <- decl_index_names(d)
+    value <- subst_lifted_chol(d$valueExpr, chol_map)
+    if (blk) value <- subst_marg(value, mz$z)
+    is_dcat <- identical(d$distributionName, "dcat")
+    dcat_dens <- NULL
+    if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
+    st <- stmt_row(d, acc, g_name, dcat_dens)
+    value_parts <- if (!is.null(dcat_dens)) list(dcat_dens) else if (d$type == "stoch") as.list(value)[-1] else list(value)
+    vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) &&
+      all(vapply(value_parts, expr_vectorizable, logical(1))) && expr_vectorizable(d$targetExpr)
+    if (vec_ok) {
+      n_vec <- n_vec + 1
+      sub <- list()
+      rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+      if (length(idx_names) > 0) {
+        um <- d$unrolledIndicesMatrix[rows, , drop = FALSE]
+        for (ix in idx_names) {
+          cname <- sprintf(".i%d_%s", k, ix)
+          assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+          sub[[ix]] <- as.name(cname)
+        }
+      }
+      if (blk && d$type == "stoch") {
+        # 第 r 個節點屬於第 label 組：n_grp × n_rows 的 0/1 稀疏矩陣
+        grp_mat <- Matrix::sparseMatrix(i = mz$label[gids], j = seq_along(gids), x = 1,
+          dims = c(mz$n_grp, length(gids)))
+        assign(g_name, grp_mat, envir = cenv)
+      }
+      line <- paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " ")
+    } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids, mp, cenv))) {
+      # 多變量常態分組：參數式子相同的列一次算
+      n_vec <- n_vec + 1
+      ukeys <- unique(mvn$keys)
+      line <- character(0)
+      for (gi in seq_along(ukeys)) {
+        members <- which(mvn$keys == ukeys[gi])
+        pl <- mvn$plan[members]
+        xi <- do.call(rbind, lapply(pl, \(pp) as.matrix(expand.grid(pp$x_idx))))
+        xi_name <- sprintf(".xi%d_%d", k, gi)
+        assign(xi_name, if (ncol(xi) == 1) xi[, 1] else xi, envir = cenv)
+        x_mat <- sprintf("matrix(%s[%s], ncol = %dL, byrow = TRUE)", deparse(mvn$var), xi_name, mvn$dim_x)
+        arg_txt <- vapply(pl[[1]]$args, \(a) paste(deparse(a, width.cutoff = 500), collapse = " "), character(1))
+        dens <- sprintf(".d_dmnorm_rows(x = %s, %s)", x_mat,
+          paste(names(arg_txt), arg_txt, sep = " = ", collapse = ", "))
+        if (blk) {
+          gname_g <- sprintf(".G%d_%d", k, gi)
+          assign(gname_g, Matrix::sparseMatrix(i = mz$label[gids[members]], j = seq_along(members), x = 1,
+            dims = c(mz$n_grp, length(members))), envir = cenv)
+          line <- c(line, sprintf(".lzk <- .lzk + as.vector(%s %%*%% %s)", gname_g, dens))
+        } else {
+          line <- c(line, sprintf(".ll <- .ll + sum(%s)", dens))
+        }
+      }
+    } else {
+      # 逐列：把分量內所有宣告的節點依圖順序排好
+      n_row <- n_row + 1
+      tab <- do.call(rbind, lapply(comp, \(kk) {
+        g <- decl_gids(kk)
+        if (length(g) == 0) return(NULL)
+        data.frame(gid = g, decl = kk, row = mp$graphID_2_unrolledIndicesMatrixRow[g])
+      }))
+      if (is.null(tab)) next
+      tab <- tab[order(tab$gid), ]
+      if (blk) tab$grp <- mz$label[tab$gid]
+      tname <- sprintf(".rows%d", ci)
+      assign(tname, tab, envir = cenv)
+      branch <- vapply(comp, \(kk) {
+        dd <- decls[[kk]]
+        inames <- decl_index_names(dd)
+        set_idx <- vapply(inames, \(ix) sprintf("%s <- .um%d[.r, %dL]", ix, kk, index_col(dd, ix)), character(1))
+        if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$unrolledIndicesMatrix, envir = cenv)
+        body <- paste(c(set_idx, paste(deparse(stmt_row(dd, if (blk) "grp_row" else "ll"), width.cutoff = 500),
+          collapse = " ")), collapse = "; ")
+        sprintf("if (.k == %dL) { %s }", kk, body)
+      }, character(1))
+      set_grp <- if (blk) sprintf(" .g <- %s$grp[.q];", tname) else ""
+      line <- sprintf("for (.q in seq_len(nrow(%s))) { .k <- %s$decl[.q]; .r <- %s$row[.q];%s %s }",
+        tname, tname, tname, set_grp, paste(branch, collapse = " else "))
+    }
+    if (blk) block_lines <- c(block_lines, line) else lines <- c(lines, line)
+  }
+
+  # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
+  if (!is.null(mz)) {
+    dz <- decls[[mz$z_decl]]
+    prob_k <- subst_range(as.list(dz$valueExpr)[["prob"]])
+    sub <- list()
+    z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
+    for (ix in decl_index_names(dz)) {
+      cname <- sprintf(".iz_%s", ix)
+      assign(cname, as.integer(dz$unrolledIndicesMatrix[z_rows, index_col(dz, ix)]), envir = cenv)
+      sub[[ix]] <- as.name(cname)
+    }
+    prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
+    marg_lines <- c(
+      sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
+      ".pz_tot <- Reduce(`+`, .pz)",
+      sprintf(".lzs <- vector(\"list\", %dL)", mz$n_class),
+      sprintf("for (.kz in seq_len(%dL)) {", mz$n_class),
+      "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)",
+      paste0("  ", block_lines),
+      "  .lzs[[.kz]] <- .lzk",
+      "}",
+      ".lz <- Reduce(RTMB::logspace_add, .lzs)",
+      ".ll <- .ll + sum(.lz)",
+      # 每人的類別後驗機率，obj$report()$post_class 取得（N × K）
+      "post_class <- do.call(cbind, lapply(.lzs, function(v) exp(v - .lz)))",
+      "RTMB::REPORT(post_class)")
+    lines <- c(lines, marg_lines)
+  }
+
+  # 參數寫入與 AD 初始化
+  model_vars <- setdiff(m$getVarNames(includeLogProb = FALSE), names(data))
+  # 只出現在右邊、沒有宣告的名稱（例如 pi）不是模式變數：不要初始化成 0，讓它從環境取值
+  target_vars <- unique(vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1)))
+  model_vars <- intersect(model_vars, union(target_vars, vars_est))
+  init_vals <- lapply(setNames(model_vars, model_vars), \(v) {
+    x <- m[[v]]
+    x[is.na(x)] <- 0
+    x
+  })
+  assign(".init", init_vals, envir = cenv)
+  assign(".idx", idx, envir = cenv)
+  head_lines <- vapply(model_vars, \(v) sprintf("%s <- RTMB::AD(.init[[\"%s\"]])", v, v), character(1))
+  # 正定矩陣參數：每個多變量節點一段
+  pd_info <- lapply(setNames(pd_par, pd_par), \(v) {
+    nodes <- m$expandNodeNames(v)
+    lapply(nodes, \(nd) {
+      pos <- node_index(m, v, m$expandNodeNames(nd, returnScalarComponents = TRUE))
+      p <- round(sqrt(length(pos)))
+      lt <- which(lower.tri(diag(p), diag = TRUE))
+      list(pos = pos, p = p, lt = lt, dg = which(lt %in% ((seq_len(p) - 1) * (p + 1) + 1)))
+    })
+  })
+  assign(".pd", pd_info, envir = cenv)
+  par_lines <- vapply(vars_est, \(v) {
+    if (v %in% pd_par) {
+      blocks <- vapply(seq_along(pd_info[[v]]), \(b) {
+        bi <- pd_info[[v]][[b]]
+        n_th <- length(bi$lt)
+        off <- (b - 1) * n_th
+        # Jacobian（Σ = L Lᵀ，L 的對角在 log 尺度）：p log 2 + Σ_i (p − i + 2) log L_ii，和 Stan 的共變異矩陣轉換相同
+        jac_coef <- paste(bi$p - seq_len(bi$p) + 2, collapse = ", ")
+        sprintf(paste0(".th <- pars[[\"%s\"]][%d:%d]; ",
+          ".jac <- .jac + %d * log(2) + sum(c(%s) * .th[.pd[[\"%s\"]][[%d]]$dg]); ",
+          ".th[.pd[[\"%s\"]][[%d]]$dg] <- exp(.th[.pd[[\"%s\"]][[%d]]$dg]); ",
+          ".L <- RTMB::AD(matrix(0, %dL, %dL)); .L[.pd[[\"%s\"]][[%d]]$lt] <- .th; ",
+          "%s[.pd[[\"%s\"]][[%d]]$pos] <- as.vector(.L %%*%% t(.L))"),
+          v, off + 1, off + n_th, bi$p, jac_coef, v, b, v, b, v, b, bi$p, bi$p, v, b, v, v, b)
+      }, character(1))
+      return(paste(blocks, collapse = "; "))
+    }
+    if (v %in% log_par) {
+      sprintf(".jac <- .jac + sum(pars[[\"%s\"]]); %s[.idx[[\"%s\"]]] <- exp(pars[[\"%s\"]])", v, v, v, v)
+    } else {
+      sprintf("%s[.idx[[\"%s\"]]] <- pars[[\"%s\"]]", v, v, v)
+    }
+  }, character(1))
+  tail_line <- if (bayes) "-.ll - .jac" else "-.ll"
+  code_text <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", paste0("  ", head_lines),
+    paste0("  ", par_lines), paste0("  ", lines), paste0("  ", tail_line), "}")
+  f <- eval(parse(text = code_text), envir = cenv)
+  sec_gen <- proc.time()[["elapsed"]] - t_gen
+
+  par0 <- lapply(setNames(vars_est, vars_est), \(v) {
+    if (v %in% pd_par) {
+      th <- unlist(lapply(pd_info[[v]], \(bi) {
+        mat <- matrix(as.numeric(m[[v]])[bi$pos], bi$p, bi$p)
+        low <- t(chol(mat))
+        out <- low[bi$lt]
+        out[bi$dg] <- log(out[bi$dg])
+        out
+      }))
+      return(th)
+    }
+    x <- as.numeric(m[[v]])[idx[[v]]]
+    # random 與 sr 沒給 inits 時從 0 開始（內層每次評估都會重新找眾數或加總）
+    if (v %in% c(random, sr)) x[is.na(x)] <- 0
+    if (v %in% log_par) log(x) else x
+  })
+  check_start(par0, log_par)
+  check_sr_support(m, sr, sr_grid)
+  integ <- NULL
+  if (length(sr) > 0) {
+    grids <- if (is.list(sr_grid)) sr_grid[sr] else rep(list(sr_grid), length(sr))
+    integ <- setNames(lapply(grids, \(g) TMB::SR(g)), sr)
+  }
+  if (!is.null(integrate)) integ <- integrate
+  t1 <- proc.time()[["elapsed"]]
+  # 錄帶出錯時印出產生的程式，方便找是哪一行
+  obj <- withCallingHandlers(
+    RTMB::MakeADFun(f, par0, random = if (length(c(random, sr)) > 0) c(random, sr) else NULL,
+      integrate = integ, map = map, silent = silent),
+    error = function(e) message("jaba_model: taping failed; generated code:\n", paste(code_text, collapse = "\n")))
+  sec_tape <- proc.time()[["elapsed"]] - t1
+  list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
+    sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx)
+}
+
+# 這個 R 行程到目前為止的峰值記憶體（Linux）（MB，/proc 的 VmHWM）
+peak_mb <- function() {
+  if (!file.exists("/proc/self/status")) return(NA_real_)
+  st <- readLines("/proc/self/status")
+  kb <- as.numeric(gsub("[^0-9]", "", grep("^VmHWM", st, value = TRUE)))
+  round(kb / 1024)
+}
+
+
+# nimble 節點名稱 → 變數內的線性位置
+node_index <- function(m, var, nodes) {
+  dims <- dim(m[[var]])
+  if (is.null(dims)) dims <- length(m[[var]])
+  if (all(nodes == var)) return(seq_len(prod(dims)))
+  idx_txt <- sub("^[^[]+\\[(.*)\\]$", "\\1", nodes)
+  sub_mat <- do.call(rbind, lapply(strsplit(idx_txt, ","), \(s) as.integer(trimws(s))))
+  if (length(dims) == 1) return(as.vector(sub_mat))
+  as.vector(1 + (sub_mat - 1) %*% cumprod(c(1, dims[-length(dims)])))
+}
+
+# 分層的輸入檢查：名稱存在、各層互斥、log_par／pd_par 屬於 fixed、
+# 影響資料的隨機節點都有放進某一層（否則會被當成常數，固定在 inits 的值）
+check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_par) {
+  var_names <- m$getVarNames(includeLogProb = FALSE)
+  var_names <- var_names[!startsWith(var_names, "lifted_")]
+  layers <- list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
+    pd_par = pd_par)
+  for (lay in names(layers)) {
+    bad <- setdiff(layers[[lay]], var_names)
+    if (length(bad) > 0) {
+      stop(sprintf("jaba_model: `%s` names %s, which is not a variable of the BUGS code. Variables: %s",
+        lay, paste(bad, collapse = ", "), paste(sort(setdiff(var_names, names(data))), collapse = ", ")),
+        call. = FALSE)
+    }
+  }
+  main <- layers[c("fixed", "random", "sr", "marginalize")]
+  for (a in 1:3) {
+    for (b in (a + 1):4) {
+      both <- intersect(main[[a]], main[[b]])
+      if (length(both) > 0) {
+        stop(sprintf("jaba_model: %s is in both `%s` and `%s`; put each variable in one layer",
+          paste(both, collapse = ", "), names(main)[a], names(main)[b]), call. = FALSE)
+      }
+    }
+  }
+  for (lay in c("log_par", "pd_par")) {
+    outside <- setdiff(layers[[lay]], fixed)
+    if (length(outside) > 0) {
+      stop(sprintf("jaba_model: `%s` must be a subset of `fixed`; %s is not in `fixed`", lay,
+        paste(outside, collapse = ", ")), call. = FALSE)
+    }
+  }
+  both_tr <- intersect(log_par, pd_par)
+  if (length(both_tr) > 0) stop("jaba_model: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
+    call. = FALSE)
+  placed <- unlist(main)
+  stoch_nodes <- m$getNodeNames(stochOnly = TRUE, includeData = FALSE)
+  stoch_vars <- unique(sub("\\[.*$", "", stoch_nodes))
+  loose <- setdiff(stoch_vars, c(placed, names(data)))
+  # 不影響資料的節點（例如預測用的 y_new）不必分層：它們的密度積分為 1
+  affects_data <- vapply(loose, \(v) length(m$getDependencies(v, dataOnly = TRUE)) > 0, logical(1))
+  loose <- loose[affects_data]
+  if (length(loose) > 0) {
+    stop(sprintf(paste0("jaba_model: %s has a prior in the BUGS code but is in no layer, so it would be held ",
+      "at its inits value. Put it in `fixed`, `random`, `sr` or `marginalize`, or pass it in `constants` ",
+      "if it is meant to be known"), paste(loose, collapse = ", ")), call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+# sr 變數的先驗有界時（dunif、dbeta、正值分配），格點要落在支撐內，否則目標函數是 NaN
+check_sr_support <- function(m, sr, sr_grid) {
+  positive <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+  for (v in sr) {
+    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    if (is.null(grid)) next
+    nodes <- m$expandNodeNames(v)
+    nodes <- nodes[m$isStoch(nodes)]
+    for (nd in nodes) {
+      dist <- m$getDistribution(nd)
+      lo <- -Inf
+      hi <- Inf
+      if (dist %in% positive) lo <- 0
+      if (dist == "dbeta") {
+        lo <- 0
+        hi <- 1
+      }
+      if (dist == "dunif") {
+        lo <- tryCatch(as.numeric(m$getParam(nd, "min")), error = function(e) -Inf)
+        hi <- tryCatch(as.numeric(m$getParam(nd, "max")), error = function(e) Inf)
+      }
+      if (min(grid) < lo || max(grid) > hi) {
+        stop(sprintf(paste0("jaba_model: the sr grid [%g, %g] for `%s` goes outside the support [%g, %g] of its ",
+          "%s prior; give `sr_grid` inside the support"), min(grid), max(grid), v, lo, hi, dist), call. = FALSE)
+      }
+    }
+  }
+  invisible(TRUE)
+}
+
+# 起始值檢查：缺 inits 的會是 NA；log_par 需要正的起始值
+check_start <- function(par0, log_par) {
+  for (v in names(par0)) {
+    x <- par0[[v]]
+    if (any(is.na(x))) {
+      stop(sprintf("jaba_model: `%s` has missing starting values; give them in `inits`%s", v,
+        if (v %in% log_par) " (positive, because it is in `log_par`)" else ""), call. = FALSE)
+    }
+    if (any(!is.finite(x))) {
+      stop(sprintf("jaba_model: `%s` has a non-finite starting value%s", v,
+        if (v %in% log_par) "; `log_par` variables need positive inits" else ""), call. = FALSE)
+    }
+  }
+  invisible(TRUE)
+}

@@ -1,0 +1,436 @@
+# 貝氏外層：EB（AGHQ k = 1）、AGHQ（ELGM）、tmbstan
+# 內層（random 用 Laplace、sr 與 marginalize 精確）已經在 obj$fn 裡積掉；這裡只處理外層參數的後驗。
+# 有界的外層參數先轉到無限制尺度 u，加上轉換的 log Jacobian，再交給 aghq；摘要轉回原尺度。
+
+# 逐元素的界限轉換：x = to_x(u)
+outer_transform <- function(lower, upper) {
+  lo_fin <- is.finite(lower)
+  up_fin <- is.finite(upper)
+  both <- lo_fin & up_fin
+  lo_only <- lo_fin & !up_fin
+  up_only <- up_fin & !lo_fin
+  width <- upper - lower
+  to_x <- function(u) {
+    x <- u
+    x[lo_only] <- lower[lo_only] + exp(u[lo_only])
+    x[up_only] <- upper[up_only] - exp(u[up_only])
+    x[both] <- lower[both] + width[both] * stats::plogis(u[both])
+    x
+  }
+  to_u <- function(x) {
+    u <- x
+    u[lo_only] <- log(x[lo_only] - lower[lo_only])
+    u[up_only] <- log(upper[up_only] - x[up_only])
+    u[both] <- stats::qlogis((x[both] - lower[both]) / width[both])
+    u
+  }
+  dx_du <- function(u) {
+    d <- rep(1, length(u))
+    d[lo_only] <- exp(u[lo_only])
+    d[up_only] <- -exp(u[up_only])
+    pr <- stats::plogis(u[both])
+    d[both] <- width[both] * pr * (1 - pr)
+    d
+  }
+  log_jac <- function(u) {
+    pr <- stats::plogis(u[both])
+    sum(u[lo_only | up_only]) + sum(log(width[both]) + log(pr) + log1p(-pr))
+  }
+  dlog_jac <- function(u) {
+    d <- rep(0, length(u))
+    d[lo_only | up_only] <- 1
+    d[both] <- 1 - 2 * stats::plogis(u[both])
+    d
+  }
+  list(to_x = to_x, to_u = to_u, dx_du = dx_du, log_jac = log_jac, dlog_jac = dlog_jac)
+}
+
+# aghq 需要的 ff：log 後驗（在 u 尺度，含轉換的 Jacobian）、梯度、Hessian
+outer_ff <- function(model) {
+  obj <- model$obj
+  tr <- outer_transform(model$lower, model$upper)
+  fn <- function(u) -obj$fn(tr$to_x(u)) + tr$log_jac(u)
+  gr <- function(u) -as.vector(obj$gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
+  he <- function(u) {
+    h <- numDeriv::jacobian(gr, u)
+    (h + t(h)) / 2
+  }
+  list(ff = list(fn = fn, gr = gr, he = he), transform = tr)
+}
+
+check_bayes <- function(model, caller) {
+  if (!inherits(model, "jaba_model")) stop(caller, ": `model` must be a jaba_model")
+  if (!isTRUE(model$bayes)) {
+    stop(caller, ": build the model with jaba_model(..., bayes = TRUE) so the objective includes the priors")
+  }
+  if (caller != "jaba_stan" && !requireNamespace("numDeriv", quietly = TRUE)) stop(caller, ": install the numDeriv package")
+}
+
+# 起點：使用者給的，否則先做一次後驗眾數（blavaan 有殘差共變時走兩階段）
+outer_start <- function(model, start, control) {
+  if (!is.null(start)) return(list(par = start, fit = NULL))
+  fit <- jaba_ml(model, control = control)
+  list(par = fit$par, fit = fit)
+}
+
+#' Gaussian approximation to the outer posterior (AGHQ with one point)
+#'
+#' The ELGM recipe with `k = 1`: the posterior of the outer parameters is
+#' approximated by a Gaussian at its mode on the unconstrained scale (bounded
+#' parameters are mapped by log or logit, with the Jacobian included). Equivalent
+#' to `jaba_aghq(model, k = 1)`. The name follows the INLA/ELGM usage ("empirical
+#' Bayes" = one point at the mode); it is not classical empirical Bayes, which
+#' plugs in the hyperparameters as known. The posterior SDs are often too small
+#' (10-30% in the package examples); check them with `jaba_aghq()` or
+#' `jaba_draws(method = "sir")` before reporting intervals.
+#'
+#' @inheritParams jaba_aghq
+#' @return An object of class `jaba_bayes`.
+#' @export
+jaba_eb <- function(model, start = NULL, control = list()) {
+  out <- jaba_aghq(model, k = 1, start = start, control = control)
+  out$method <- "EB (AGHQ k = 1)"
+  out
+}
+
+#' Adaptive Gauss-Hermite quadrature for the outer parameters (ELGM)
+#'
+#' Following Stringer, Brown and Stafford (2023), the random effects are
+#' integrated inside the objective (Laplace for `random`, exact for `sr` and
+#' `marginalize`), and the remaining outer parameters are integrated with
+#' adaptive Gauss-Hermite quadrature from the aghq package. The product grid has
+#' `k^d` points for `d` outer parameters, so it only works for small `d`. For
+#' larger `d`, `grid = "sparse"` uses a Smolyak sparse grid of level `k` built
+#' by mvQuad (passed to aghq as `basegrid`); for `d = 30` level 3 has 1,891
+#' points instead of `3^30`. Sparse grids have negative weights, so moments are
+#' less stable than with a product grid; check them against `jaba_draws()`.
+#' With the product grid, quantiles come from aghq's one-dimensional marginals;
+#' with the sparse grid they are `NA` (use `jaba_draws()`).
+#'
+#' The summary is on the scale of `model$obj$par`, mapped back elementwise from
+#' the unconstrained scale: `log_par` variables appear as `log(v)`. The log
+#' evidence `$log_ml` = log p(y) includes the priors.
+#'
+#' @param model A `jaba_model` built with `bayes = TRUE`.
+#' @param k Number of quadrature points per dimension (`"product"`, `k^d`
+#'   points), or the level of the sparse grid (`"sparse"`).
+#' @param grid `"product"` (default) or `"sparse"`.
+#' @param start Optional start for `model$obj$par`; by default the posterior
+#'   mode from `jaba_ml()`.
+#' @param control Extra `nlminb()` settings for finding the mode.
+#' @param max_points Refuse grids with more points than this.
+#' @return An object of class `jaba_bayes` with the aghq object (`$quad`, on the
+#'   unconstrained scale), the log marginal likelihood (`$log_ml`) and a summary
+#'   table on the original scale (`$summary`).
+#' @export
+jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
+                      max_points = 1e5) {
+  check_bayes(model, "jaba_aghq")
+  grid <- match.arg(grid)
+  if (!requireNamespace("aghq", quietly = TRUE)) stop("jaba_aghq: install the aghq package")
+  d <- length(model$obj$par)
+  basegrid <- NULL
+  if (grid == "sparse" && k > 1) {
+    if (!requireNamespace("mvQuad", quietly = TRUE)) stop("jaba_aghq: grid = \"sparse\" needs the mvQuad package")
+    n_sparse <- sparse_size(d, k)
+    if (n_sparse > max_points) {
+      stop(sprintf("jaba_aghq: the sparse grid of level %d in %d dimensions has up to %.0f points, more than max_points",
+        k, d, n_sparse))
+    }
+    basegrid <- mvQuad::createNIGrid(d, "GHe", k, "sparse")
+  } else if (k^d > max_points) {
+    stop(sprintf("jaba_aghq: k^d = %d^%d grid points is more than max_points; use grid = \"sparse\", jaba_eb() or a smaller k",
+      k, d))
+  }
+  t0 <- proc.time()[["elapsed"]]
+  st <- outer_start(model, start, control)
+  prep <- outer_ff(model)
+  tr <- prep$transform
+  u0 <- tr$to_u(st$par)
+  opt <- stats::nlminb(u0, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u),
+    control = utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-12), control))
+  hess <- prep$ff$he(opt$par)
+  optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
+  if (is.null(basegrid)) {
+    quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
+    log_ml <- aghq::get_log_normconst(quad)
+  } else {
+    # 稀疏格點只做正規化：aghq() 的一維邊際會在其餘 d − 1 維建乘積格點（d = 30 時配置不了記憶體）
+    quad <- aghq::normalize_logpost(optres, k = k, basegrid = basegrid)
+    log_ml <- quad$lognormconst
+  }
+  sec <- proc.time()[["elapsed"]] - t0
+  par_names <- outer_labels(model)
+  method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
+    sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(mvQuad::getNodes(basegrid)))
+  structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
+    optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
+    convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid), sec = sec),
+    class = "jaba_bayes")
+}
+
+# mvQuad 稀疏格點（Smolyak，GHe）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
+#   上界 = Σ_{extra = 0}^{level − 1} [x^extra] (1 + 2x + 3x² + …)^d（不合併重複的節點）
+#   d ≥ 4 時和 mvQuad 實測相同（d = 5：11、66、286、1001；d = 30：61、1891、39711）；d ≤ 3 時略多
+sparse_size <- function(d, level) {
+  sum(vapply(0:(level - 1), \(extra) sparse_count(d, extra), numeric(1)))
+}
+
+# [x^extra] (1 + 2x + 3x² + …)^d，用多項式乘法
+sparse_count <- function(d, extra) {
+  poly <- 1
+  base <- seq_len(extra + 1)
+  for (j in seq_len(d)) {
+    nxt <- numeric(extra + 1)
+    for (a in seq_along(poly)) {
+      for (b in seq_len(extra + 2 - a)) nxt[a + b - 1] <- nxt[a + b - 1] + poly[a] * base[b]
+    }
+    poly <- nxt
+  }
+  poly[extra + 1]
+}
+
+#' Posterior expectation by quadrature
+#'
+#' Computes `E[f(par) | y]` with the quadrature of a `jaba_aghq()` fit (product
+#' or sparse grid), where `par` is the outer parameter vector on the scale of
+#' `model$obj$par`, named as in `model$obj$par`. `f` may return a vector.
+#'
+#' The scale is that of `model$obj$par`: a `log_par` parameter `v` arrives as
+#' log(v) under the name `v` (the summary labels it `log(v)`).
+#'
+#' @param x A `jaba_bayes` object from `jaba_aghq()` with `k > 1`.
+#' @param f A function of the named parameter vector.
+#' @return The expectation (a vector of the length of `f()`'s value).
+#' @export
+jaba_moment <- function(x, f) {
+  if (is.null(x$quad) || x$k == 1) stop("jaba_moment: needs a jaba_aghq() fit with k > 1; for EB use jaba_draws()")
+  tr <- outer_transform(x$model$lower, x$model$upper)
+  par_names <- names(x$model$obj$par)
+  # 自己逐節點加權：aghq::compute_moment() 在 f 回傳純量時會把整張節點表一次傳給 f
+  nodes <- aghq::get_nodesandweights(x$quad)
+  d <- length(par_names)
+  node_mat <- as.matrix(nodes[, seq_len(d), drop = FALSE])
+  node_w <- exp(nodes$logpost_normalized) * nodes$weights
+  f_node <- function(u) f(stats::setNames(tr$to_x(as.numeric(u)), par_names))
+  values <- apply(node_mat, 1, f_node)
+  if (is.null(dim(values))) return(sum(values * node_w))
+  as.vector(values %*% node_w)
+}
+
+# 外層參數的顯示名稱：log_par 標成 log(v)，pd_par 標成 chol(v)，和 obj$par 的尺度一致
+#   多元素變數加上位置：log(a[1])、b[2]；矩陣用 nimble 的節點名稱（例如 b[2, 1]）
+outer_labels <- function(model) {
+  nm <- names(model$obj$par)
+  lab <- nm
+  m <- model$nimble
+  for (v in unique(nm)) {
+    sel <- which(nm == v)
+    elem <- v
+    if (length(sel) > 1) {
+      nodes <- tryCatch({
+        nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
+        nd[m$isStoch(nd)]
+      }, error = function(e) character())
+      elem <- if (length(nodes) == length(sel) && !v %in% model$layers$pd_par) nodes else
+        sprintf("%s[%d]", v, seq_along(sel))
+    }
+    lab[sel] <- if (v %in% model$layers$log_par) sprintf("log(%s)", elem) else
+      if (v %in% model$layers$pd_par) sprintf("chol(%s)", elem) else elem
+  }
+  make.unique(lab)
+}
+
+# 後驗摘要（原尺度）
+#   k > 1：平均與 SD 用求積的動差；分位數由 u 尺度的邊際分位數逐元素轉回（轉換單調）
+#   k = 1：求積只有一點，動差會退化；改用 u 尺度的高斯近似，每個邊際用 1 維 Gauss–Hermite 算原尺度的動差
+#   稀疏格點：平均與 SD 用求積的動差；沒有一維邊際，分位數留 NA（用 jaba_draws()）
+aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
+  u_mode <- optres$mode
+  if (grid == "sparse" && k > 1) {
+    mean_x <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u))))
+    mean_x2 <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u)))^2)
+    var_x <- mean_x2 - mean_x^2
+    # Smolyak 權重有負值：變異數可能算成負的，給 NA 並警告，不要靜默變成 0
+    if (any(var_x < 0)) {
+      warning(sprintf("jaba_aghq: the sparse grid gives a negative variance for %s; SD set to NA, use jaba_draws()",
+        paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
+    }
+    sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
+    return(data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = NA_real_, q500 = NA_real_,
+      q975 = NA_real_, row.names = NULL))
+  }
+  if (k == 1) {
+    sd_u <- sqrt(diag(solve(optres$hessian)))
+    gh <- gauss_hermite(31)
+    one <- function(j, g) {
+      vapply(u_mode[j] + sd_u[j] * gh$x, \(uj) {
+        u <- u_mode
+        u[j] <- uj
+        g(tr$to_x(u)[j])
+      }, numeric(1))
+    }
+    mean_x <- vapply(seq_along(u_mode), \(j) sum(gh$w * one(j, identity)), numeric(1))
+    mean_x2 <- vapply(seq_along(u_mode), \(j) sum(gh$w * one(j, \(v) v^2)), numeric(1))
+    qu <- lapply(seq_along(u_mode), \(j) u_mode[j] + sd_u[j] * stats::qnorm(c(0.025, 0.5, 0.975)))
+  } else {
+    # compute_moment 傳進來的是資料框的一列，先轉成數值向量
+    mean_x <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u))))
+    mean_x2 <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u)))^2)
+    qu <- aghq::compute_quantiles(quad, q = c(0.025, 0.5, 0.975))
+  }
+  sd_x <- sqrt(pmax(mean_x2 - mean_x^2, 0))
+  q_mat <- t(vapply(seq_along(qu), \(j) {
+    vapply(qu[[j]], \(qq) {
+      u <- u_mode
+      u[j] <- qq
+      tr$to_x(u)[j]
+    }, numeric(1))
+  }, numeric(3)))
+  data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = q_mat[, 1], q500 = q_mat[, 2], q975 = q_mat[, 3],
+    row.names = NULL)
+}
+
+# 標準常態的 Gauss–Hermite 節點與權重（Golub–Welsch），權重和為 1
+gauss_hermite <- function(n) {
+  off <- sqrt(seq_len(n - 1))
+  jac <- matrix(0, n, n)
+  jac[cbind(1:(n - 1), 2:n)] <- off
+  jac[cbind(2:n, 1:(n - 1))] <- off
+  eg <- eigen(jac, symmetric = TRUE)
+  list(x = eg$values, w = eg$vectors[1, ]^2)
+}
+
+#' Full Bayes with tmbstan
+#'
+#' Runs NUTS on the outer parameters through `tmbstan::tmbstan()`. With
+#' `laplace = TRUE` the `random` layer stays Laplace-integrated (ELGM-style
+#' hybrid); with `laplace = FALSE` (default) the `random` effects are sampled
+#' as well. `sr` and `marginalize` are always integrated exactly inside the
+#' objective. Bounds come from the model.
+#'
+#' Long runs (many chains or iterations) can take minutes to hours.
+#'
+#' @param model A `jaba_model` built with `bayes = TRUE`.
+#' @param chains,iter,warmup,seed Passed to `tmbstan()`.
+#' @param laplace Keep the `random` layer Laplace-integrated.
+#' @param init Passed to `tmbstan()`; `"par"` starts from the model's
+#'   starting values.
+#' @param ... Further arguments for `tmbstan()` (for example `cores`,
+#'   `control`).
+#' @return An object of class `jaba_bayes` with the stanfit (`$stanfit`) and a
+#'   summary table of the outer parameters (`$summary`).
+#' @export
+jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), seed = 1, laplace = FALSE,
+                      init = "par", ...) {
+  check_bayes(model, "jaba_stan")
+  if (!requireNamespace("tmbstan", quietly = TRUE)) stop("jaba_stan: install the tmbstan package")
+  obj <- model$obj
+  lower <- model$lower
+  upper <- model$upper
+  n_random <- length(obj$env$random)
+  if (!laplace && n_random > 0) {
+    lower <- c(lower, rep(-Inf, n_random))
+    upper <- c(upper, rep(Inf, n_random))
+  }
+  # init = "par"：laplace = TRUE 時只有外層參數，否則外層加 random；每條鏈同一個起點
+  if (identical(init, "par")) {
+    init_vec <- if (laplace) obj$par else obj$env$par
+    init <- rep(list(unname(init_vec)), chains)
+  }
+  t0 <- proc.time()[["elapsed"]]
+  fit <- tmbstan::tmbstan(obj, chains = chains, iter = iter, warmup = warmup, seed = seed, laplace = laplace,
+    lower = lower, upper = upper, init = init, ...)
+  sec <- proc.time()[["elapsed"]] - t0
+  draws <- as.matrix(fit)
+  n_outer <- length(obj$par)
+  outer <- draws[, seq_len(n_outer), drop = FALSE]
+  colnames(outer) <- outer_labels(model)
+  smry <- rstan::summary(fit)$summary[seq_len(n_outer), , drop = FALSE]
+  summary_tab <- data.frame(par = outer_labels(model), mean = colMeans(outer), sd = apply(outer, 2, stats::sd),
+    q025 = apply(outer, 2, stats::quantile, 0.025), q500 = apply(outer, 2, stats::median),
+    q975 = apply(outer, 2, stats::quantile, 0.975), rhat = smry[, "Rhat"], n_eff = smry[, "n_eff"],
+    row.names = NULL)
+  structure(list(model = model, stanfit = fit, method = sprintf("tmbstan (NUTS, laplace = %s)", laplace),
+    summary = summary_tab, draws = outer, sec = sec, k = NA), class = "jaba_bayes")
+}
+
+#' Draws of the outer parameters
+#'
+#' * `jaba_stan()`, `jaba_mh()` and `jaba_gibbs()` results: the MCMC draws.
+#' * `method = "gaussian"` (default for `jaba_eb()`): draws from the Gaussian
+#'   approximation on the unconstrained scale, mapped back (this is what EB
+#'   assumes).
+#' * `method = "sir"` (default for `jaba_aghq()` with `k > 1`): sampling
+#'   importance resampling. The
+#'   proposal is the Gaussian at the mode with covariance inflated by
+#'   `inflate`; the weights use the model's log posterior (inner layers already
+#'   integrated). `5 * n` proposals are drawn and `n` resampled; attribute
+#'   `ess` is the effective sample size of the `5 * n` weights, so it can
+#'   exceed `n`.
+#'
+#' Variables in `log_par` stay on the log scale and `pd_par` on the
+#' log-Cholesky scale, as in `model$obj$par`.
+#'
+#' @param x A `jaba_bayes`.
+#' @param n Number of draws for EB and AGHQ results.
+#' @param method `"auto"`, `"gaussian"` or `"sir"` (EB and AGHQ results only).
+#' @param inflate Variance inflation of the importance proposal.
+#' @return A matrix, one row per draw.
+#' @export
+jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5) {
+  if (!is.null(x$draws)) {
+    if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for MCMC results (jaba_stan, jaba_mh, jaba_gibbs)")
+    return(x$draws)
+  }
+  method <- match.arg(method)
+  if (method == "auto") method <- if (x$k == 1) "gaussian" else "sir"
+  use_sir <- method == "sir"
+
+  tr <- outer_transform(x$model$lower, x$model$upper)
+  d <- length(x$mode_u)
+  cov_u <- solve(x$optresults$hessian)
+  scale <- if (use_sir) sqrt(inflate) else 1
+  chol_cov <- chol(cov_u) * scale
+  n_prop <- if (use_sir) 5 * n else n
+  z <- matrix(stats::rnorm(n_prop * d), n_prop, d)
+  u_prop <- sweep(z %*% chol_cov, 2, x$mode_u, "+")
+  ess <- NA_real_
+  if (use_sir) {
+    ff <- outer_ff(x$model)$ff
+    log_target <- apply(u_prop, 1, ff$fn)
+    log_prop <- -0.5 * rowSums(z^2)
+    log_w <- log_target - log_prop
+    w <- exp(log_w - max(log_w[is.finite(log_w)]))
+    w[!is.finite(w)] <- 0
+    ess <- sum(w)^2 / sum(w^2)
+    if (ess < n / 10) {
+      warning(sprintf("jaba_draws: SIR effective sample size %.0f of %d proposals is low; the draws may be poor (try a larger `inflate`)",
+        ess, n_prop), call. = FALSE)
+    }
+    pick <- sample.int(n_prop, n, replace = TRUE, prob = w)
+    u_prop <- u_prop[pick, , drop = FALSE]
+  }
+  out <- t(apply(u_prop, 1, tr$to_x))
+  if (d == 1) out <- matrix(out, ncol = 1)
+  colnames(out) <- outer_labels(x$model)
+  attr(out, "ess") <- ess
+  out
+}
+
+#' @export
+print.jaba_bayes <- function(x, digits = 4, ...) {
+  cat("jaba", x$method, "\n")
+  if (!is.null(x$log_ml)) cat(sprintf("  log evidence log p(y) %.4f (includes the priors)\n", x$log_ml))
+  cat(sprintf("  %.2f s\n", x$sec))
+  print(x$summary, digits = digits, row.names = FALSE)
+  for (v in names(x$discrete)) {
+    tab <- x$discrete[[v]]
+    tab <- tab[tab$prob > 0, , drop = FALSE]
+    cat(sprintf("  %s (posterior frequencies):\n", v))
+    print(tab, digits = digits, row.names = FALSE)
+  }
+  if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_aghq() or jaba_draws(method = \"sir\").\n")
+  if (any(x$model$layers$log_par %in% names(x$model$obj$par))) cat("  log_par variables are shown as log(v).\n")
+  invisible(x)
+}

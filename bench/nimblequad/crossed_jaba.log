@@ -1,0 +1,93 @@
+       layout   loglik conv    sec        mu_b  sigma_b       a_bias   a_rmse
+1 three_layer -5788.55    0 21.261 -0.00541584 0.871638 -0.000188776 0.142117
+2 all_laplace -5793.62    0  2.338 -0.00602862 0.877343 -0.009648925 0.139155
+  rep
+1   1
+2   1
+rep 1 maxrss 3855700 KB elapsed 25.41
+       layout   loglik conv    sec       mu_b sigma_b    a_bias   a_rmse rep
+1 three_layer -5519.79    0 21.174 -0.0656439 1.08225 0.0741012 0.145104   2
+2 all_laplace -5525.76    0  2.354 -0.0661038 1.08571 0.0635086 0.133477   2
+rep 2 maxrss 3728064 KB elapsed 25.39
+       layout   loglik conv    sec        mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5895.78    0 21.591 -0.00387838 0.802542 0.0795200 0.142608   3
+2 all_laplace -5901.06    0  2.270 -0.00403395 0.807318 0.0699186 0.132238   3
+rep 3 maxrss 3835924 KB elapsed 25.72
+       layout   loglik conv    sec     mu_b  sigma_b     a_bias   a_rmse rep
+1 three_layer -5638.31    0 22.804 0.362923 0.937802 -0.0333917 0.170286   4
+2 all_laplace -5643.56    0  2.315 0.364847 0.942730 -0.0430900 0.170165   4
+rep 4 maxrss 3843868 KB elapsed 26.93
+       layout   loglik conv    sec     mu_b sigma_b    a_bias   a_rmse rep
+1 three_layer -5688.98    0 21.844 0.379606 1.10482 0.0211794 0.169529   5
+2 all_laplace -5694.11    0  2.349 0.382741 1.10892 0.0118614 0.162456   5
+rep 5 maxrss 3853428 KB elapsed 26.09
+       layout   loglik conv    sec     mu_b sigma_b      a_bias   a_rmse rep
+1 three_layer -5389.07    0 23.727 0.163898 1.23704 -0.00408954 0.163377   6
+2 all_laplace -5394.63    0  2.321 0.163233 1.24237 -0.01480423 0.159638   6
+rep 6 maxrss 3729216 KB elapsed 27.97
+       layout   loglik conv    sec      mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5780.84    0 22.341 0.0628830 0.732247 0.0526123 0.165426   7
+2 all_laplace -5786.98    0  2.490 0.0632291 0.735588 0.0419510 0.162280   7
+rep 7 maxrss 3861308 KB elapsed 26.80
+       layout   loglik conv    sec     mu_b sigma_b     a_bias   a_rmse rep
+1 three_layer -5736.62    0 25.259 0.233391 1.03878 0.01573077 0.112463   8
+2 all_laplace -5741.84    0  2.442 0.234788 1.04396 0.00606797 0.105855   8
+rep 8 maxrss 3863228 KB elapsed 29.68
+       layout   loglik conv    sec     mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -6020.06    0 22.692 0.152092 0.808108 0.0219409 0.166100   9
+2 all_laplace -6025.53    0  2.430 0.153099 0.811210 0.0125449 0.160433   9
+rep 9 maxrss 3864836 KB elapsed 27.03
+       layout   loglik conv    sec      mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5657.00    0 21.730 -0.753478 0.816876 0.0215788 0.183478  10
+2 all_laplace -5662.53    0  2.297 -0.758308 0.819957 0.0112677 0.176243  10
+rep 10 maxrss 3852252 KB elapsed 26.01
+       layout   loglik conv    sec      mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -6127.75    0 23.750 -0.345357 0.642045 0.0309296 0.178638  11
+2 all_laplace -6132.68    0  2.295 -0.346786 0.645864 0.0220036 0.174205  11
+rep 11 maxrss 3905900 KB elapsed 28.01
+       layout   loglik conv    sec     mu_b  sigma_b     a_bias   a_rmse rep
+1 three_layer -6161.46    0 23.381 0.115925 0.875252 -0.0844018 0.146912  12
+2 all_laplace -6165.91    0  2.196 0.116978 0.880077 -0.0927555 0.150040  12
+rep 12 maxrss 3887172 KB elapsed 27.61
+       layout   loglik conv    sec      mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5807.26    0 22.080 -0.275272 0.744751 0.0680861 0.164729  13
+2 all_laplace -5812.91    0  2.164 -0.276898 0.748587 0.0580530 0.157665  13
+rep 13 maxrss 3845908 KB elapsed 26.14
+       layout   loglik conv    sec      mu_b  sigma_b     a_bias   a_rmse rep
+1 three_layer -5741.38    0 20.955 0.0779776 0.796582 0.01876327 0.115516  14
+2 all_laplace -5747.39    0  2.350 0.0788470 0.799655 0.00837443 0.111214  14
+rep 14 maxrss 3859604 KB elapsed 25.16
+       layout  loglik conv    sec     mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5861.8    0 20.959 0.327898 0.742700 0.0380579 0.149185  15
+2 all_laplace -5867.4    0  2.145 0.330136 0.746814 0.0279251 0.139164  15
+rep 15 maxrss 3858280 KB elapsed 24.95
+       layout   loglik conv    sec       mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5841.13    0 20.424 -0.0124979 0.781681 0.0397483 0.110416  16
+2 all_laplace -5846.61    0  2.147 -0.0134268 0.785618 0.0299236 0.105637  16
+rep 16 maxrss 3860700 KB elapsed 24.33
+       layout   loglik conv    sec      mu_b  sigma_b    a_bias   a_rmse rep
+1 three_layer -5508.87    0 21.597 -0.380363 0.859763 0.1026451 0.231034  17
+2 all_laplace -5514.80    0  2.287 -0.383147 0.863528 0.0915266 0.221504  17
+rep 17 maxrss 3856508 KB elapsed 25.66
+       layout   loglik conv    sec      mu_b sigma_b     a_bias   a_rmse rep
+1 three_layer -5619.27    0 22.526 -0.252833 1.07809 -0.0210729 0.127047  18
+2 all_laplace -5624.95    0  2.299 -0.253206 1.08284 -0.0312893 0.124948  18
+rep 18 maxrss 3852096 KB elapsed 26.63
+       layout   loglik conv    sec      mu_b sigma_b    a_bias   a_rmse rep
+1 three_layer -5363.42    0 20.226 0.0836411 1.24802 0.0630234 0.181043  19
+2 all_laplace -5368.72    0  2.320 0.0833105 1.25359 0.0528009 0.172793  19
+rep 19 maxrss 3854012 KB elapsed 24.35
+       layout   loglik conv    sec      mu_b sigma_b    a_bias   a_rmse rep
+1 three_layer -5718.19    0 23.177 -0.165481 1.05353 0.0477328 0.145489  20
+2 all_laplace -5723.69    0  2.480 -0.165725 1.05729 0.0380257 0.136314  20
+rep 20 maxrss 3863724 KB elapsed 27.44
+failed fits:
+[1] rep    layout
+<0 rows> (or 0-length row.names)
+       layout    sec     mu_b sigma_b  a_bias a_rmse conv
+1 all_laplace  2.314 -0.01512  0.9169 0.01771 0.1498    0
+2 three_layer 22.175 -0.01500  0.9127 0.02763 0.1555    0
+       layout sigma_b
+1 all_laplace  0.1750
+2 three_layer  0.1745
+logLik three_layer - all_laplace: mean 5.459, range 4.453 to 6.140 (n = 20)

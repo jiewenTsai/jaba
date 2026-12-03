@@ -1,0 +1,226 @@
+# 外層 MCMC：內層（random 用 Laplace、sr 與 marginalize 精確）已經在 obj$fn 裡積掉，
+# 這裡只抽外層參數（MCMC-INLA 的結構：Gómez-Rubio & Rue, 2018）。
+# jaba_mh：連續外層，隨機漫步 MH，在無限制尺度 u 上提案。
+# jaba_gibbs：離散外層（例如變點），每個值錄一個帶子；離散的條件分配直接列舉後抽，連續的用 MH。
+
+# 失敗的內層最佳化當成機率 0（拒絕），不要讓整條鏈中斷
+safe_log_post <- function(fn) {
+  function(u) {
+    val <- tryCatch(suppressWarnings(fn(u)), error = function(e) -Inf)
+    if (!is.finite(val)) val <- -Inf
+    val
+  }
+}
+
+# 一步隨機漫步 MH；回傳新狀態與是否接受
+mh_step <- function(u, lp, log_post, chol_prop, step) {
+  z <- stats::rnorm(length(u))
+  u_new <- u + step * as.vector(z %*% chol_prop)
+  lp_new <- log_post(u_new)
+  log_r <- lp_new - lp
+  accept <- is.finite(log_r) && log(stats::runif(1)) < log_r
+  if (accept) return(list(u = u_new, lp = lp_new, accept = TRUE))
+  list(u = u, lp = lp, accept = FALSE)
+}
+
+# 提案的共變異：眾數處 Hessian 的反矩陣（u 尺度）
+proposal_chol <- function(ff, u) {
+  hess <- -ff$he(u)
+  cov_u <- tryCatch(solve(hess), error = function(e) NULL)
+  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
+    warning("jaba_mh: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
+    cov_u <- diag(length(u))
+  }
+  chol(cov_u)
+}
+
+mcmc_summary <- function(draws) {
+  ess <- if (requireNamespace("coda", quietly = TRUE)) coda::effectiveSize(draws) else rep(NA_real_, ncol(draws))
+  data.frame(par = colnames(draws), mean = colMeans(draws), sd = apply(draws, 2, stats::sd),
+    q025 = apply(draws, 2, stats::quantile, 0.025), q500 = apply(draws, 2, stats::median),
+    q975 = apply(draws, 2, stats::quantile, 0.975), ess = unname(ess), row.names = NULL)
+}
+
+#' Random-walk Metropolis-Hastings for the outer parameters
+#'
+#' Samples the outer parameters with the inner layers integrated inside the
+#' objective (Laplace for `random`, a grid sum for `sr`, an exact sum for
+#' `marginalize`), as in MCMC-INLA (Gómez-Rubio and Rue, 2018). Proposals are
+#' Gaussian on the unconstrained scale with covariance equal to the inverse
+#' Hessian at the posterior mode; the step size is adapted during burn-in
+#' towards an acceptance rate of 0.234 and then held fixed. Each step costs one
+#' evaluation of the objective (one inner optimization when there is a
+#' `random` layer).
+#'
+#' The draws target the same approximate posterior as `jaba_aghq()`; MH only
+#' removes the Gaussian or quadrature approximation of the outer layer. For a
+#' handful of outer parameters `jaba_aghq()` is usually faster; MH is meant for
+#' checking it, and as the continuous step of `jaba_gibbs()`.
+#'
+#' @param model A `jaba_model` built with `bayes = TRUE`.
+#' @param n_iter Number of kept iterations.
+#' @param burn Number of burn-in iterations (step-size adaptation happens here).
+#' @param thin Keep every `thin`-th draw.
+#' @param start Optional start for `model$obj$par`; by default the posterior
+#'   mode from `jaba_ml()`.
+#' @param seed Random seed (`NULL` leaves the RNG alone).
+#' @param control Extra `nlminb()` settings for finding the mode.
+#' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
+#'   scale of `model$obj$par`), the acceptance rate (`$accept`) and a summary
+#'   table with effective sample sizes from coda.
+#' @export
+jaba_mh <- function(model, n_iter = 5000, burn = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
+  check_bayes(model, "jaba_mh")
+  if (!is.null(seed)) set.seed(seed)
+  t0 <- proc.time()[["elapsed"]]
+  outer <- outer_ff(model)
+  tr <- outer$transform
+  log_post <- safe_log_post(outer$ff$fn)
+  st <- outer_start(model, start, control)
+  u <- tr$to_u(st$par)
+  chol_prop <- proposal_chol(outer$ff, u)
+  d <- length(u)
+  step <- 2.38 / sqrt(d)
+  lp <- log_post(u)
+  n_keep <- floor(n_iter / thin)
+  draws <- matrix(NA_real_, n_keep, d)
+  n_acc <- 0
+  for (it in seq_len(burn + n_iter)) {
+    res <- mh_step(u, lp, log_post, chol_prop, step)
+    u <- res$u
+    lp <- res$lp
+    if (it <= burn) {
+      step <- step * exp((as.numeric(res$accept) - 0.234) / sqrt(it))
+      next
+    }
+    n_acc <- n_acc + res$accept
+    keep <- it - burn
+    if (keep %% thin == 0) draws[keep / thin, ] <- tr$to_x(u)
+  }
+  sec <- proc.time()[["elapsed"]] - t0
+  colnames(draws) <- outer_labels(model)
+  accept <- n_acc / n_iter
+  structure(list(model = model, method = sprintf("random-walk MH (acceptance %.2f)", accept),
+    summary = mcmc_summary(draws), draws = draws, accept = accept, step = step, sec = sec, k = NA),
+    class = "jaba_bayes")
+}
+
+#' Gibbs sampling over discrete outer parameters
+#'
+#' For discrete parameters such as a change point or a model indicator, which
+#' have no gradient and cannot go into `fixed`. Write them in the BUGS code
+#' with their prior as usual (for example `cp ~ dcat(pi[1:K])`) and list their
+#' possible values in `gibbs`. One `jaba_model` is built for each combination
+#' of values, with the discrete parameters passed as data, so the objective of
+#' each includes the prior of the discrete parameters.
+#'
+#' Each iteration (1) draws every discrete parameter from its exact
+#' conditional given the others and the continuous outer parameters (one
+#' objective evaluation per candidate value), then (2) takes `mh_steps`
+#' random-walk MH steps for the continuous outer parameters given the
+#' discrete ones. The inner layers stay integrated as in `jaba_mh()`.
+#'
+#' The number of models is the product of the numbers of values, so this is
+#' meant for a few discrete parameters with tens of values each. Building the
+#' models dominates the cost for small data. When one discrete parameter
+#' affects independent groups of the data (a latent class per person), use
+#' `marginalize` instead: it sums exactly in one evaluation.
+#'
+#' @param code BUGS code (`nimbleCode()`).
+#' @param gibbs Named list: for each discrete parameter, its possible values.
+#' @param data,constants,inits,... Passed to `jaba_model()` (with `bayes = TRUE`).
+#'   `inits` may hold starting values of the discrete parameters; otherwise the
+#'   first value is used.
+#' @param n_iter,burn,thin,seed As in `jaba_mh()`.
+#' @param mh_steps MH steps for the continuous parameters per iteration.
+#' @param max_models Refuse more combinations than this.
+#' @return An object of class `jaba_bayes` with the draws of the continuous
+#'   outer parameters and the discrete ones (`$draws`), the posterior
+#'   frequencies of the discrete values (`$discrete`), the built models
+#'   (`$models`) and the time spent building them (`$sec_build`).
+#' @export
+jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = list(), ..., n_iter = 5000,
+                       burn = 1000, thin = 1, mh_steps = 1, seed = 1, max_models = 500) {
+  if (!is.list(gibbs) || is.null(names(gibbs)) || any(names(gibbs) == "")) {
+    stop("jaba_gibbs: `gibbs` must be a named list of possible values, for example list(cp = 1:20)")
+  }
+  grid <- expand.grid(gibbs, KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
+  if (nrow(grid) > max_models) {
+    stop(sprintf("jaba_gibbs: %d combinations of the discrete values exceed max_models = %d", nrow(grid), max_models))
+  }
+  if (!is.null(seed)) set.seed(seed)
+  gvars <- names(gibbs)
+  inits_cont <- inits[setdiff(names(inits), gvars)]
+  t0 <- proc.time()[["elapsed"]]
+  models <- lapply(seq_len(nrow(grid)), \(r) {
+    data_r <- utils::modifyList(data, as.list(grid[r, , drop = FALSE]))
+    jaba_model(code, data = data_r, constants = constants, inits = inits_cont, bayes = TRUE, ...)
+  })
+  sec_build <- proc.time()[["elapsed"]] - t0
+  par_names <- names(models[[1]]$obj$par)
+  same_par <- vapply(models, \(md) identical(names(md$obj$par), par_names), logical(1))
+  if (!all(same_par)) stop("jaba_gibbs: the outer parameters differ between values of the discrete parameters")
+  posts <- lapply(models, \(md) {
+    outer <- outer_ff(md)
+    list(fn = safe_log_post(outer$ff$fn), ff = outer$ff, tr = outer$transform)
+  })
+
+  # 起點：離散參數用 inits（沒有就取第一個值），連續參數用該組合的後驗眾數
+  start_val <- lapply(setNames(gvars, gvars), \(v) if (!is.null(inits[[v]])) inits[[v]] else gibbs[[v]][1])
+  row_now <- which(Reduce(`&`, lapply(gvars, \(v) grid[[v]] == start_val[[v]])))
+  if (length(row_now) != 1) stop("jaba_gibbs: the starting value of the discrete parameters is not among `gibbs`")
+  fit0 <- jaba_ml(models[[row_now]])
+  tr <- posts[[row_now]]$tr
+  u <- tr$to_u(fit0$par)
+  chol_prop <- proposal_chol(posts[[row_now]]$ff, u)
+  d <- length(u)
+  step <- 2.38 / sqrt(d)
+  lp <- posts[[row_now]]$fn(u)
+
+  n_keep <- floor(n_iter / thin)
+  draws <- matrix(NA_real_, n_keep, d + length(gvars))
+  n_acc <- 0
+  n_mh <- 0
+  t1 <- proc.time()[["elapsed"]]
+  for (it in seq_len(burn + n_iter)) {
+    # (1) 每個離散參數：列舉候選值，從精確的條件分配抽
+    for (v in gvars) {
+      others <- setdiff(gvars, v)
+      match_others <- rep(TRUE, nrow(grid))
+      for (o in others) match_others <- match_others & grid[[o]] == grid[[o]][row_now]
+      cand <- which(match_others)
+      lp_cand <- vapply(cand, \(r) posts[[r]]$fn(u), numeric(1))
+      w <- exp(lp_cand - max(lp_cand))
+      row_now <- cand[sample.int(length(cand), 1, prob = w)]
+    }
+    # (2) 連續參數：給定離散值的 MH
+    lp <- posts[[row_now]]$fn(u)
+    for (s in seq_len(mh_steps)) {
+      res <- mh_step(u, lp, posts[[row_now]]$fn, chol_prop, step)
+      u <- res$u
+      lp <- res$lp
+      if (it <= burn) {
+        n_adapt <- (it - 1) * mh_steps + s
+        step <- step * exp((as.numeric(res$accept) - 0.234) / sqrt(n_adapt))
+      } else {
+        n_acc <- n_acc + res$accept
+        n_mh <- n_mh + 1
+      }
+    }
+    if (it <= burn) next
+    keep <- it - burn
+    if (keep %% thin == 0) draws[keep / thin, ] <- c(tr$to_x(u), unlist(grid[row_now, ]))
+  }
+  sec <- proc.time()[["elapsed"]] - t1
+  colnames(draws) <- c(outer_labels(models[[1]]), gvars)
+  cont <- draws[, seq_len(d), drop = FALSE]
+  discrete <- lapply(setNames(gvars, gvars), \(v) {
+    tab <- table(factor(draws[, v], levels = gibbs[[v]]))
+    data.frame(value = gibbs[[v]], prob = as.vector(tab) / nrow(draws))
+  })
+  accept <- n_acc / n_mh
+  structure(list(model = models[[1]], models = models, grid = grid,
+    method = sprintf("Gibbs (discrete: %s) + random-walk MH (acceptance %.2f)", paste(gvars, collapse = ", "), accept),
+    summary = mcmc_summary(cont), discrete = discrete, draws = draws, accept = accept, step = step, sec = sec,
+    sec_build = sec_build, k = NA), class = "jaba_bayes")
+}

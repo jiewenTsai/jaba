@@ -1,0 +1,39 @@
+Package: jaba
+Title: Just Another Bayesian Approximation: BUGS Models on the RTMB Engine
+Version: 0.2.0
+Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre"))
+Description: Writes BUGS models (as used by JAGS, WinBUGS and nimble) as
+    vectorized RTMB objective functions. nimble parses the model without
+    compiling it; jaba reads the parsed declarations and generates the
+    objective. Each unknown is placed in a layer: outer parameters (maximum
+    likelihood), Laplace-integrated random effects, grid-integrated effects
+    (sequential reduction), exactly summed discrete index nodes, and
+    positive-definite matrix parameters. Outer layers: maximum likelihood,
+    empirical Bayes and adaptive Gauss-Hermite quadrature (ELGM, via aghq),
+    and full Bayes via tmbstan. blavaan2bugs() translates blavaan
+    models through blavaan's JAGS export.
+License: GPL (>= 3)
+Encoding: UTF-8
+Depends:
+    R (>= 4.1.0),
+    nimble
+Imports:
+    RTMB,
+    TMB,
+    Matrix,
+    stats,
+    utils
+Suggests:
+    aghq,
+    coda,
+    mvQuad,
+    tmbstan,
+    rstan,
+    blavaan,
+    lavaan,
+    mirt,
+    numDeriv,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Roxygen: list(markdown = TRUE)
+Config/roxygen2/version: 8.1.0

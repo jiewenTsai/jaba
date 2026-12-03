@@ -1,0 +1,344 @@
+# 使用者介面：jaba_model() 建模、jaba_ml() 估計、jaba_register() 擴充分配與函數
+
+.jaba_reg <- new.env(parent = emptyenv())
+.jaba_reg$dist <- list()
+.jaba_reg$fun <- list()
+
+#' Register extra distributions or deterministic functions
+#'
+#' Distributions are log-density functions whose argument names follow nimble's
+#' standardized parameter names (for example `dnorm(x, mean, sd)`), returning an
+#' elementwise vector. Deterministic functions must be AD-safe.
+#'
+#' @param dist Named list of log-density functions.
+#' @param fun Named list of deterministic functions.
+#' @return Invisibly, the names registered.
+#' @export
+jaba_register <- function(dist = list(), fun = list()) {
+  .jaba_reg$dist <- utils::modifyList(.jaba_reg$dist, dist)
+  .jaba_reg$fun <- utils::modifyList(.jaba_reg$fun, fun)
+  invisible(c(names(dist), names(fun)))
+}
+
+#' Build a jaba model from BUGS code
+#'
+#' The BUGS code is parsed by nimble (no compilation). jaba reads nimble's
+#' declarations, writes a vectorized RTMB objective, and tapes it with
+#' `RTMB::MakeADFun()`. Each unknown is placed in a layer:
+#'
+#' * `fixed`: outer parameters, estimated by `jaba_ml()` (their priors are not
+#'   used under ML);
+#' * `random`: integrated out by the Laplace approximation;
+#' * `sr`: integrated out by summing over a fixed midpoint grid (sequential
+#'   reduction); the default grid `seq(-7, 7, 0.2)` assumes a standard normal
+#'   prior, so write `theta ~ dnorm(0, 1)` and scale it in the code
+#'   (non-centred form) when its spread is estimated;
+#' * `marginalize`: one discrete `dcat()` index node, summed out exactly;
+#' * `pd_par`: positive-definite matrix parameters in `fixed`, estimated on the
+#'   log-Cholesky scale;
+#' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
+#'
+#' @param code A `nimbleCode()` object, or the output of `blavaan2bugs()`.
+#' @param data,constants,inits Lists as in `nimble::nimbleModel()`.
+#' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
+#' @param lower,upper Bounds for the outer parameters, on the scale of
+#'   `model$obj$par` (so on the log scale for `log_par`). `NULL` derives them from
+#'   the prior support (positive priors get a lower bound of 1e-8, `dbeta` gets
+#'   (1e-8, 1 - 1e-8)).
+#' @param sr_grid Grid for `sr` variables (one vector, or a named list).
+#' @param integrate Optional `integrate` list passed to `MakeADFun()`.
+#' @param map Optional `map` list passed to `MakeADFun()`.
+#' @param silent Passed to `MakeADFun()`.
+#' @param bayes If `TRUE`, the priors of the `fixed` variables and the
+#'   Jacobians of the `log_par` and `pd_par` transformations are added to the
+#'   objective, so `-obj$fn` is the log posterior (up to a constant) of the
+#'   outer parameters, with `random`, `sr` and `marginalize` integrated out.
+#'   Needed by `jaba_eb()`, `jaba_aghq()` and `jaba_stan()`. With `FALSE`
+#'   (default) the objective is the negative log likelihood.
+#' @param dcat_sum_one If `TRUE`, `dcat(prob)` nodes for data skip the
+#'   normalization `- log(sum(prob))`. Use it only when the BUGS code already
+#'   makes the probabilities sum to one (for example ordinal models written as
+#'   differences of cumulative probabilities); otherwise the objective is wrong.
+#'   Index nodes in `marginalize` are always normalized.
+#' @return An object of class `jaba_model`.
+#' @export
+jaba_model <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
+                       random = character(), sr = character(), marginalize = character(),
+                       pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
+                       sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
+                       bayes = FALSE, dcat_sum_one = FALSE) {
+  source_info <- list(type = "bugs")
+  if (inherits(code, "jaba_bugs")) {
+    spec <- code
+    source_info <- spec$source
+    data <- utils::modifyList(spec$data, data)
+    constants <- utils::modifyList(spec$constants, constants)
+    inits <- utils::modifyList(spec$inits, inits)
+    if (length(fixed) == 0) fixed <- spec$layers$fixed
+    if (length(random) == 0) random <- spec$layers$random
+    if (length(pd_par) == 0) pd_par <- spec$layers$pd_par
+    code <- spec$code
+  }
+  if (length(fixed) == 0) stop("jaba_model: name at least one variable in `fixed`")
+  br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
+    sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
+    marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one)
+  bounds <- default_bounds(br, fixed, log_par, pd_par)
+  n_par <- length(br$obj$par)
+  for (b in c("lower", "upper")) {
+    val <- get(b)
+    if (is.null(val)) next
+    if (!length(val) %in% c(1, n_par)) {
+      stop(sprintf("jaba_model: `%s` has length %d; give one value or %d (one per element of model$obj$par)",
+        b, length(val), n_par), call. = FALSE)
+    }
+    bounds[[b]] <- rep_len(val, n_par)
+  }
+  structure(list(obj = br$obj, nimble = br$model, f = br$f, code = code, code_text = br$code_text,
+    layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
+      log_par = log_par),
+    args = list(data = data, constants = constants, inits = inits, sr_grid = sr_grid, integrate = integrate,
+      map = map, silent = silent, bayes = bayes, dcat_sum_one = dcat_sum_one),
+    bayes = bayes,
+    lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
+    timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
+    size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
+    class = "jaba_model")
+}
+
+# 外層參數的界限：由先驗的支撐推（log_par 與 pd_par 已經是無限制尺度）
+default_bounds <- function(br, fixed, log_par, pd_par) {
+  nm <- names(br$obj$par)
+  lower <- rep(-Inf, length(nm))
+  upper <- rep(Inf, length(nm))
+  m <- br$model
+  positive <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+  for (v in setdiff(fixed, c(log_par, pd_par))) {
+    if (!v %in% nm) next
+    nodes <- m$expandNodeNames(v)
+    nodes <- nodes[m$isStoch(nodes)]
+    dists <- vapply(nodes, m$getDistribution, character(1))
+    sel <- which(nm == v)
+    if (length(sel) != length(dists)) next
+    lower[sel] <- ifelse(dists %in% positive, 1e-8, ifelse(dists == "dbeta", 1e-8, -Inf))
+    upper[sel] <- ifelse(dists == "dbeta", 1 - 1e-8, Inf)
+    # dunif(min, max)：支撐的兩端（min、max 是常數時）；貝氏外層因此走 logit 轉換
+    for (i in which(dists == "dunif")) {
+      lo <- tryCatch(as.numeric(m$getParam(nodes[i], "min")), error = function(e) NA_real_)
+      hi <- tryCatch(as.numeric(m$getParam(nodes[i], "max")), error = function(e) NA_real_)
+      if (is.finite(lo) && is.finite(hi)) {
+        width <- hi - lo
+        lower[sel[i]] <- lo + 1e-8 * width
+        upper[sel[i]] <- hi - 1e-8 * width
+      }
+    }
+  }
+  list(lower = lower, upper = upper)
+}
+
+#' Maximum likelihood for the outer layer
+#'
+#' Two rounds of `nlminb()` (relative tolerance 1e-10, then 1e-14), within the
+#' model's bounds. No Hessian is computed.
+#'
+#' @param model A `jaba_model`.
+#' @param start Optional start vector for `model$obj$par`.
+#' @param control Extra `nlminb()` control settings.
+#' @return An object of class `jaba_fit`.
+#' @export
+jaba_ml <- function(model, start = NULL, control = list()) {
+  if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
+    return(blavaan_two_stage(model, control = control))
+  }
+  obj <- model$obj
+  par0 <- if (is.null(start)) obj$par else start
+  t0 <- proc.time()[["elapsed"]]
+  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
+  opt <- tryCatch(
+    stats::nlminb(par0, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl),
+    error = function(e) stop(nan_message("jaba_ml", e), call. = FALSE))
+  ctrl$rel.tol <- 1e-14
+  # 第二輪只是精修：失敗時保留第一輪的結果
+  opt2 <- tryCatch(
+    stats::nlminb(opt$par, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl),
+    error = function(e) list(objective = NA_real_, convergence = NA_integer_))
+  # 收斂碼報第一輪的（第二輪在 1e−14 常回 1，代表已到數值極限），第二輪的另存
+  refine_code <- opt2$convergence
+  if (is.finite(opt2$objective) && opt2$objective <= opt$objective) {
+    opt2$convergence <- opt$convergence
+    opt <- opt2
+  }
+  sec <- proc.time()[["elapsed"]] - t0
+  new_fit(model, opt, sec, extra = list(refine_convergence = refine_code))
+}
+
+# nlminb 遇到 NaN 時的說明：TMB 在記憶體配置失敗時回傳 NaN，不會報記憶體不足
+nan_message <- function(caller, e) {
+  msg <- conditionMessage(e)
+  if (!grepl("NA/NaN", msg)) return(paste0(caller, ": ", msg))
+  peak <- peak_mb()
+  peak_txt <- if (is.na(peak)) "" else sprintf(" Peak memory of this R process so far: %.1f GB (a failed allocation is not counted).", peak / 1024)
+  paste0(caller, ": ", msg, ". The objective or its gradient became NaN.", peak_txt,
+    " Two common causes: (1) memory ran out (ulimit or the system limit); TMB then returns NaN instead of an",
+    " error. Use a coarser `sr_grid`, a narrower grid range, or more memory. (2) The parameters left the",
+    " support of a prior or a density; try other `inits` or tighter `lower`/`upper`.")
+}
+
+new_fit <- function(model, opt, sec, extra = list()) {
+  grad <- model$obj$gr(opt$par)
+  structure(c(list(model = model, opt = opt, par = opt$par, nll = opt$objective, convergence = opt$convergence,
+    max_grad = max(abs(grad)), sec_fit = sec), extra), class = "jaba_fit")
+}
+
+#' Values of the fixed-layer variables at the estimate, in nimble's shapes
+#'
+#' `pd_par` variables are rebuilt from their log-Cholesky parameters and
+#' `log_par` variables are exponentiated.
+#'
+#' @param fit A `jaba_fit`.
+#' @return A named list of arrays.
+#' @export
+jaba_values <- function(fit) {
+  if (!inherits(fit, "jaba_fit")) {
+    stop("jaba_values: needs a jaba_fit from jaba_ml(); for jaba_eb()/jaba_aghq() results use $summary or coef()",
+      call. = FALSE)
+  }
+  model <- fit$model
+  m <- model$nimble
+  par_list <- model$obj$env$parList(fit$par)
+  out <- list()
+  for (v in model$layers$fixed) {
+    val <- m[[v]]
+    if (v %in% model$layers$pd_par) {
+      env <- environment(model$f)
+      th_all <- fit$par[names(fit$par) == v]
+      off <- 0
+      for (bi in env$.pd[[v]]) {
+        n_th <- length(bi$lt)
+        th <- th_all[off + seq_len(n_th)]
+        th[bi$dg] <- exp(th[bi$dg])
+        low <- matrix(0, bi$p, bi$p)
+        low[bi$lt] <- th
+        val[bi$pos] <- as.vector(low %*% t(low))
+        off <- off + n_th
+      }
+    } else {
+      x <- par_list[[v]]
+      if (v %in% model$layers$log_par) x <- exp(x)
+      val[model$idx[[v]]] <- x
+    }
+    out[[v]] <- val
+  }
+  out
+}
+
+#' @export
+logLik.jaba_fit <- function(object, ...) {
+  if (isTRUE(object$model$bayes)) stop("logLik: the model was built with bayes = TRUE; its objective is not a likelihood")
+  structure(-object$nll, df = length(object$par), class = "logLik")
+}
+
+#' Estimates of the outer parameters
+#'
+#' For a `jaba_fit`, the estimates on the scale of `model$obj$par`, labelled
+#' with that scale (`log(a)` for `log_par`, `chol(S)` for `pd_par`); use
+#' `jaba_values()` for the original scale. blavaan models return
+#' `blavaan_estimates()`. For a `jaba_bayes`, the posterior means of the
+#' summary table.
+#'
+#' @param object A `jaba_fit` or `jaba_bayes`.
+#' @param ... Unused.
+#' @name coef.jaba
+#' @export
+coef.jaba_fit <- function(object, ...) {
+  if (identical(object$model$source$type, "blavaan")) return(blavaan_estimates(object))
+  stats::setNames(as.numeric(object$par), outer_labels(object$model))
+}
+
+#' @rdname coef.jaba
+#' @export
+coef.jaba_bayes <- function(object, ...) {
+  stats::setNames(object$summary$mean, object$summary$par)
+}
+
+#' Standard errors for an ML fit
+#'
+#' Calls `RTMB::sdreport()` at the estimate and returns the estimates with
+#' their standard errors on the scale of `model$obj$par`. For `log_par`
+#' variables the original-scale estimate `exp(est)` and its delta-method
+#' standard error `exp(est) * se` are added. With `bayes = TRUE` the curvature
+#' is that of the log posterior, not of the likelihood.
+#'
+#' @param object A `jaba_fit`.
+#' @param ... Unused.
+#' @return A data frame with columns `par`, `est`, `se` (on the scale of
+#'   `model$obj$par`, so `log_par` variables are labelled `log(v)`) and
+#'   `par_orig`, `est_orig`, `se_orig` (on the original scale, labelled `v`;
+#'   `NA` for `pd_par` elements).
+#' @export
+summary.jaba_fit <- function(object, ...) {
+  model <- object$model
+  sdr <- RTMB::sdreport(model$obj, par.fixed = object$par)
+  est <- as.numeric(object$par)
+  se <- sqrt(diag(sdr$cov.fixed))
+  nm <- names(model$obj$par)
+  is_log <- nm %in% model$layers$log_par
+  est_orig <- ifelse(is_log, exp(est), ifelse(nm %in% model$layers$pd_par, NA_real_, est))
+  se_orig <- ifelse(is_log, exp(est) * se, ifelse(nm %in% model$layers$pd_par, NA_real_, se))
+  labels <- outer_labels(model)
+  labels_orig <- ifelse(is_log, sub("^log\\((.*)\\)$", "\\1", labels), labels)
+  out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,
+    se_orig = unname(se_orig), row.names = NULL)
+  if (!isTRUE(sdr$pdHess)) warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable")
+  out
+}
+
+#' Posterior class probabilities of a marginalized index node
+#'
+#' Evaluated at the estimate of a `jaba_fit`, or at the posterior mode of a
+#' `jaba_bayes` (a plug-in value, not averaged over the outer posterior).
+#'
+#' @param fit A `jaba_fit` or `jaba_bayes` whose model used `marginalize`.
+#' @return An N x K matrix.
+#' @export
+post_class <- function(fit) {
+  if (length(fit$model$layers$marginalize) == 0) stop("post_class: the model has no marginalized node")
+  par <- if (inherits(fit, "jaba_bayes")) fit$mode else fit$par
+  if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")
+  obj <- fit$model$obj
+  obj$fn(par)
+  obj$report(obj$env$last.par)$post_class
+}
+
+#' Generated RTMB objective
+#'
+#' @param model A `jaba_model` or `jaba_fit`.
+#' @return The code lines, invisibly; they are printed.
+#' @export
+jaba_code <- function(model) {
+  if (inherits(model, "jaba_fit")) model <- model$model
+  cat(model$code_text, sep = "\n")
+  invisible(model$code_text)
+}
+
+#' @export
+print.jaba_model <- function(x, ...) {
+  cat("jaba model (", x$source$type, " source; objective: ",
+    if (isTRUE(x$bayes)) "-log posterior" else "-log likelihood", ")\n", sep = "")
+  lay <- x$layers
+  for (nm in names(lay)) if (length(lay[[nm]]) > 0) cat(sprintf("  %-11s %s\n", nm, paste(lay[[nm]], collapse = ", ")))
+  cat(sprintf("  nodes %d; vectorized lines %d; row loops %d\n", x$size[["nodes"]], x$size[["vectorized"]],
+    x$size[["row_loops"]]))
+  cat(sprintf("  seconds: parse %.2f, generate %.2f, tape %.2f\n", x$timing[["parse"]], x$timing[["generate"]],
+    x$timing[["tape"]]))
+  cat(sprintf("  outer parameters %d\n", length(x$obj$par)))
+  invisible(x)
+}
+
+#' @export
+print.jaba_fit <- function(x, ...) {
+  label <- if (isTRUE(x$model$bayes)) "jaba posterior mode (MAP): -log post" else "jaba ML fit: -logLik"
+  cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
+    x$max_grad, x$sec_fit))
+  invisible(x)
+}
