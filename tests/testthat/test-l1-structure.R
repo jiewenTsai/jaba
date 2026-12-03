@@ -82,9 +82,12 @@ test_that("unplaced, duplicated, misspelled and unstarted variables are refused 
 })
 
 test_that("coef() and summary() label the scale of the estimate", {
-  # 前 200 人時第 1 題退化（a → 0、b → 5e4），summary 應該警告；用全部 1000 人測標籤
+  # 前 200 人時第 1 題退化（a → 0、b → 5e4，a·b 固定在 1.88 附近），summary 應該警告；
+  # 只動 b[1] 時概似仍是二次式，平的是 log(a[1]) 與 b[1] 一起走的山脊，所以報成不可識別
   fit_200 <- jaba_ml(make_2pl(lsat7_y()[1:200, ]))
-  expect_warning(summary(fit_200), "singular in the direction of b\\[1\\]")
+  expect_warning(sm_200 <- summary(fit_200), "log\\(a\\[1\\]\\), b\\[1\\] are not identified")
+  expect_true(all(is.na(sm_200$se[c(1, 6)])))
+  # 用全部 1000 人測標籤
   y <- lsat7_y()
   fit <- jaba_ml(make_2pl(y))
   est <- coef(fit)
@@ -226,6 +229,61 @@ test_that("a likelihood ridge (one item: b and sigma) is reported as not identif
   fit <- jaba_ml(md)
   expect_warning(sm <- summary(fit), "not identified by the data")
   expect_true(all(is.na(sm$se)))
+})
+
+test_that("a large-scale covariate is not mistaken for a runaway estimate", {
+  # x 的 SD 是 1e5：Hessian 特徵值比遠小於 1e-7，但概似沿每個方向都是二次式
+  set.seed(7)
+  x <- rnorm(500, 0, 1e5)
+  y <- rnorm(500, 1 + 2 * x / 1e5, 1)
+  code <- nimbleCode({
+    b0 ~ dnorm(0, sd = 10)
+    b1 ~ dnorm(0, sd = 10)
+    s ~ dunif(0, 10)
+    for (i in 1:N) y[i] ~ dnorm(b0 + b1 * x[i], sd = s)
+  })
+  md <- jaba(code, data = list(y = y, x = x), constants = list(N = 500), inits = list(b0 = 0, b1 = 0, s = 1),
+    fixed = c("b0", "b1", "s"))
+  fit <- jaba_ml(md)
+  expect_no_warning(sm <- summary(fit))
+  # 和 lm 的 SE 比（lm 的 σ 用 n - 2，ML 用 n）
+  fit_lm <- summary(lm(y ~ x))
+  se_lm <- fit_lm$coefficients[, 2] * sqrt(498 / 500)
+  expect_equal(sm$se[1:2], unname(se_lm), tolerance = 1e-4)
+})
+
+test_that("separation in reference coding is reported for both coefficients", {
+  grp <- rep(1:2, each = 40)
+  y <- c(rep(1, 40), rep(c(1, 0, 0, 1), 10))
+  d <- as.numeric(grp == 2)
+  code <- nimbleCode({
+    b0 ~ dnorm(0, sd = 10)
+    b1 ~ dnorm(0, sd = 10)
+    for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * d[i]))
+  })
+  md <- jaba(code, data = list(y = y, d = d), constants = list(N = 80), inits = list(b0 = 0, b1 = 0),
+    fixed = c("b0", "b1"))
+  fit <- jaba_ml(md)
+  expect_warning(sm <- summary(fit), "singular in the direction of b0, b1")
+  expect_true(all(is.na(sm$se)))
+})
+
+test_that("an sr grid range that is narrow for the estimated prior SD is reported", {
+  set.seed(11)
+  theta <- rnorm(300, 0, 4)
+  b <- seq(-2, 2, length.out = 10)
+  y <- matrix(rbinom(3000, 1, plogis(outer(theta, b, "-"))), 300)
+  code <- nimbleCode({
+    for (j in 1:J) b[j] ~ dnorm(0, sd = 5)
+    sigma ~ dunif(0, 20)
+    for (p in 1:P) {
+      theta[p] ~ dnorm(0, sd = sigma)
+      for (j in 1:J) y[p, j] ~ dbern(ilogit(theta[p] - b[j]))
+    }
+  })
+  md <- jaba(code, data = list(y = y), constants = list(P = 300, J = 10),
+    inits = list(b = rep(0, 10), sigma = 1, theta = rep(0, 300)), fixed = c("b", "sigma"), sr = "theta")
+  expect_warning(jaba_ml(md), "sr grid range is too narrow for `theta`")
 })
 
 test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta", {

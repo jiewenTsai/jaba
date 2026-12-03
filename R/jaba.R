@@ -388,16 +388,23 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   }
   h <- numDeriv::jacobian(gr_free, par[free])
   h <- (h + t(h)) / 2
-  flag_dirs <- function(mat, cut) {
+  flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
     eg <- eigen(mat, symmetric = TRUE)
     small <- which(eg$values < cut)
+    small <- small[vapply(small, \(k) keep_dir(eg$vectors[, k], eg$values[k]), logical(1))]
     if (length(small) == 0) return(integer())
     load <- rowSums(eg$vectors[, small, drop = FALSE]^2)
     out <- which(load > 0.1)
     if (length(out) == 0) out <- order(load, decreasing = TRUE)[seq_along(small)]
     out
   }
-  boundary <- flag_dirs(h, tol * max(abs(eigen(h, symmetric = TRUE, only.values = TRUE)$values)))
+  # 未縮放的特徵值比不是尺度不變的：共變量的 SD 是 1e4 時，正常參數的曲率也只有最大值的 1e-8 倍。
+  # 所以每個近零方向再沿著它實際走一步，看概似是不是照二次式上升
+  runaway <- function(vec, val) {
+    runaway_direction(obj, par, free, vec, val, h)
+  }
+  boundary <- flag_dirs(h, tol * max(abs(eigen(h, symmetric = TRUE, only.values = TRUE)$values)), runaway)
+  invisible(obj$fn(par))
   ridge <- integer()
   rest <- setdiff(seq_along(free), boundary)
   if (length(rest) > 1) {
@@ -416,10 +423,41 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   list(se = se, boundary = free[boundary], ridge = free[ridge])
 }
 
+# 沿近零特徵方向 vec（曲率 val）往兩邊各走一步，判斷是不是「跑向無限遠」：
+# - 只沿構成這個方向的分量走（載荷平方 > 0.01），其他分量歸零後重算曲率。極小特徵值的特徵向量
+#   在一般參數上有 1e-6 量級的數值雜訊，乘上很大的步長，光是這些雜訊就會讓概似兩邊都上升
+#   （LCA 壓力測試第 1 組：lp = -30、SE 1.8e6 因此被漏掉）；
+# - 步長取二次近似預期上升 2 的距離（2 / sqrt(val)），但任何一個參數最多移動 10 個條件 SD；
+# - 二次式的方向兩邊都會上升到預期的一定比例：不算邊界（只是尺度差很大）；
+# - 跑向無限遠的方向有一邊是平的（概似趨近漸近線）：算邊界；
+# - 曲率 ≤ 0，或步長被限制得太短、預期上升 < 0.1 而判斷不了：照舊算邊界
+# 步長和比例都以概似單位與條件 SD 表示，所以和參數的尺度無關
+runaway_direction <- function(obj, par, free, vec, val, h, rise = 2, max_sd = 10, min_ratio = 0.25) {
+  vec <- vec * (vec^2 > 0.01)
+  vec <- vec / sqrt(sum(vec^2))
+  val <- as.numeric(crossprod(vec, h %*% vec))
+  if (!is.finite(val) || val <= 0) return(TRUE)
+  step <- rise / sqrt(val)
+  sd_move <- abs(vec) * sqrt(pmax(diag(h), 0))
+  if (max(sd_move) > 0) step <- min(step, max_sd / max(sd_move))
+  expected <- 0.5 * val * step^2
+  if (expected < 0.1) return(TRUE)
+  f0 <- as.numeric(obj$fn(par))
+  rise_at <- function(sign) {
+    x <- par
+    x[free] <- x[free] + sign * step * vec
+    f <- tryCatch(as.numeric(obj$fn(x)), error = function(e) Inf)
+    if (!is.finite(f)) return(Inf)
+    f - f0
+  }
+  rises <- c(rise_at(1), rise_at(-1))
+  min(rises) < min_ratio * expected
+}
+
 # sr 格點相對於估計出的先驗 SD 太粗：中點求和失準，可能造出假的極值
 # （GLMM 的 σ 真值為 0、u 直接放 sr、格點 0.2：jaba_ml 停在 σ = 0.113，收斂碼 0，梯度 1e-5）
 # 只檢查 dnorm 先驗；SD 用估計值代入 nimble 模式算，檢查完把模式的值還原
-check_sr_resolution <- function(model, par, n_probe = 50) {
+check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
   sr <- model$layers$sr
   if (length(sr) == 0 || !is.null(model$args$integrate)) return(invisible(NULL))
   m <- model$nimble
@@ -431,6 +469,7 @@ check_sr_resolution <- function(model, par, n_probe = 50) {
   if (length(det_nodes) > 0) m$calculate(det_nodes)
   sr_grid <- model$args$sr_grid
   msgs <- character()
+  msgs_range <- character()
   for (v in sr) {
     grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
     if (is.null(grid) || length(grid) < 2) next
@@ -440,14 +479,27 @@ check_sr_resolution <- function(model, par, n_probe = 50) {
     nodes <- unique(nodes[m$getDistribution(nodes) == "dnorm"])
     if (length(nodes) == 0) next
     sds <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "sd")), numeric(1))
+    means <- vapply(nodes, \(nd) as.numeric(m$getParam(nd, "mean")), numeric(1))
     if (min(sds) < step) {
       msgs <- c(msgs, sprintf("`%s` (prior SD at the estimate %.3g, grid step %.3g)", v, min(sds), step))
+    }
+    # 先驗在格點範圍外的機率：SR 只在 [min(grid), max(grid)] 上加總，範圍外的部分直接丟掉
+    outside <- stats::pnorm(min(grid), means, sds) + stats::pnorm(max(grid), means, sds, lower.tail = FALSE)
+    if (max(outside) > tol_outside) {
+      worst <- which.max(outside)
+      msgs_range <- c(msgs_range, sprintf("`%s` (prior mean %.3g and SD %.3g at the estimate put %.2g of the mass outside [%g, %g])",
+        v, means[worst], sds[worst], outside[worst], min(grid), max(grid)))
     }
   }
   if (length(msgs) > 0) {
     warning(paste0("jaba_ml: the sr grid is coarse relative to the prior SD of ", paste(msgs, collapse = ", "),
       ". The grid sum is then inaccurate and can create a spurious optimum. Write the effect non-centered ",
       "(z ~ dnorm(0, 1) in `sr` and u <- sigma * z), use a finer `sr_grid`, or move it to `random`."), call. = FALSE)
+  }
+  if (length(msgs_range) > 0) {
+    warning(paste0("jaba_ml: the sr grid range is too narrow for ", paste(msgs_range, collapse = ", "),
+      ". The grid sum drops that mass, which biases the likelihood and pulls the SD estimate down. Write the effect ",
+      "non-centered (z ~ dnorm(0, 1) in `sr` and u <- mu + sigma * z), or widen `sr_grid`."), call. = FALSE)
   }
   invisible(NULL)
 }
