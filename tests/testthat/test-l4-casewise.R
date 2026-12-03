@@ -138,3 +138,31 @@ test_that("IPCR finds a group difference in one item's intercept", {
   expect_lt(eff$p_value[eff$parameter == "d[1]"], 1e-6)
   expect_equal(eff$parameter[which.max(abs(eff$estimate))], "d[1]")
 })
+
+test_that("sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid", {
+  set.seed(6)
+  n <- 150
+  z <- matrix(rnorm(2 * n), n)
+  gi <- 0.2 + 0.6 * z[, 1]
+  gs <- 0.05 + 0.3 * z[, 2]
+  u <- matrix(rpois(4 * n, exp(gi + outer(gs, 0:3))), n, 4)
+  code <- nimbleCode({
+    for (i in 1:N) {
+      z1[i] ~ dnorm(0, sd = 1)
+      z2[i] ~ dnorm(0, sd = 1)
+      for (t in 1:4) {
+        u[i, t] ~ dpois(exp(mi + c11 * z1[i] + (ms + c21 * z1[i] + c22 * z2[i]) * (t - 1)))
+      }
+    }
+  })
+  args <- list(code, constants = list(N = n), data = list(u = u),
+    inits = list(mi = 0, ms = 0, c11 = 0.5, c21 = 0, c22 = 0.3),
+    fixed = c("mi", "ms", "c11", "c21", "c22"), log_par = c("c11", "c22"), sr = c("z1", "z2"))
+  fit_grid <- jaba_ml(do.call(jaba, c(args, list(sr_grid = seq(-6, 6, 0.15))), quote = TRUE))
+  fit_agh <- jaba_ml(do.call(jaba, c(args, list(sr_adaptive = 10)), quote = TRUE))
+  expect_equal(fit_agh$nll, fit_grid$nll, tolerance = 1e-6)
+  expect_equal(fit_agh$par, fit_grid$par, tolerance = 1e-3)
+  expect_equal(fit_agh$convergence, 0)
+  cw <- jaba_casewise(fit_agh, q = 10)
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-6)
+})

@@ -108,13 +108,13 @@ regression of y on x (`jaba_fit_indices(fit, y = Y, x = X)`).
   evaluations and 1.9 s. Taping takes 13.5 s, because the fixed grid has 70 × 70 = 4900 points
   for each of the 500 persons. The grid must be fine, because each person's posterior is narrow
   compared with the standard normal prior. Mplus uses adaptive quadrature: it centers 15
-  points per dimension on each person's posterior. A prototype of adaptive Gauss–Hermite
-  in RTMB fitted 6.6 in 2.2 s in total, with 10 points per dimension and 3 rounds of
-  re-centering. It gave −3446.3442, against −3446.3445 for the 70 × 70 grid. Non-adaptive
-  Gauss–Hermite with 31 points per dimension was still 0.26 off.
+  points per dimension on each person's posterior. jaba now has the same option,
+  `sr_adaptive = q`: with q = 10 it fits 6.6 in 3.7 s in total (−3446.3442, against
+  −3446.3445 for the 70 × 70 grid). Non-adaptive Gauss–Hermite with 31 points per dimension
+  was still 0.26 off.
 - **LMS (5.13) and the two-level mixture (10.1):** 90 s and 30 s against 3.9 s and 5.7 s,
-  for the same reason: a fixed 48 × 48 grid per person or cluster. These are the cases that
-  adaptive quadrature would speed up most.
+  for the same reason: a fixed 48 × 48 grid per person or cluster. With `sr_adaptive = 10`
+  they take 11 s and 3.3 s, with the same log-likelihoods.
 - **IRT mixture (7.27):** jaba is faster, 4.3 s against 6.2 s, because Mplus runs 50 random
   starts.
 

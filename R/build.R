@@ -3,7 +3,7 @@
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
                      map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
-                     dcat_sum_one = FALSE) {
+                     dcat_sum_one = FALSE, sr_adaptive = FALSE) {
   # pd_par：fixed 裡的正定矩陣參數（例如 ibpsi[1:3, 1:3, 1] ~ dwish(...)），用 log-Cholesky 估計：
   #   每個 p × p 節點 p(p + 1)/2 個參數，M = L L'，L 下三角、對角在 log 尺度
   # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
@@ -517,10 +517,11 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     if (v %in% log_par) log(x) else x
   })
   check_start(par0, log_par)
-  check_sr_support(m, sr, sr_grid)
-  if (is.null(integrate)) check_sr_memory(m, sr, random, sr_grid)
+  # sr_adaptive：先用 Laplace 錄帶，jaba_ml() 再換成適應性 Gauss–Hermite（見 adaptive_obj()）
+  if (!sr_adaptive) check_sr_support(m, sr, sr_grid)
+  if (is.null(integrate) && !sr_adaptive) check_sr_memory(m, sr, random, sr_grid)
   integ <- NULL
-  if (length(sr) > 0) {
+  if (length(sr) > 0 && !sr_adaptive) {
     grids <- lapply(setNames(sr, sr), \(v) sr_grid_of(sr_grid, v))
     integ <- setNames(lapply(grids, \(g) TMB::SR(g)), sr)
   }

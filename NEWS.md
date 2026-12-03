@@ -1,5 +1,10 @@
 # jaba (development version)
 
+- `jaba(sr_adaptive = q)`: adaptive Gauss–Hermite quadrature for `sr`
+  variables (Laplace start, per-unit centers and scales, re-centered until
+  the log-likelihood is stable). Mplus UG 6.6: 17.7 s to 3.7 s; 5.13: 90 s
+  to 11 s; 10.1: 30 s to 3.3 s, same log-likelihoods.
+
 - `jaba_casewise()`: per-unit marginal log-likelihoods (adaptive
   Gauss–Hermite over each unit's latent variables), case-wise scores, EAPs
   and individual parameter contributions; units are found from the graph.

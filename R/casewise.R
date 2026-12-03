@@ -276,3 +276,73 @@ casewise_par_builder <- function(fit, latent) {
     pl
   }
 }
+
+# 適應性 Gauss–Hermite 的目標函數：sr 變數寫成 u = 眾數 + L x，x 在 q 點 GH 格點上用 TMB 的 SR 加總。
+# 眾數與 L（每個單位後驗共變異的 Cholesky）在外層參數 par 下由 Laplace 目標函數 model$obj 取得，
+# 這一輪內固定（gllamm 的做法）。random 變數仍用 Laplace
+adaptive_obj <- function(model, par, q) {
+  lap <- model$obj
+  lay <- model$layers
+  sr <- lay$sr
+  lap$fn(par)
+  lp <- lap$env$last.par
+  rnd <- lap$env$random
+  hess <- lap$env$spHess(lp, random = TRUE)
+  start <- lap$env$parList(par)
+  k_r <- sum(lengths(start[lay$random]))
+  k_sr <- sum(lengths(start[sr]))
+  pos <- k_r + seq_len(k_sr)
+  mode <- lp[rnd][pos]
+  h_sr <- hess[pos, pos]
+  ul <- unit_labels(model$nimble, sr, character(), model$idx)
+  elems <- split(seq_len(k_sr), ul$elem_unit)
+  trip <- lapply(elems, \(e) {
+    h_b <- as.matrix(h_sr[e, e])
+    l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
+    nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
+    data.frame(i = e[nz[, 1]], j = e[nz[, 2]], x = l_b[nz], d = nz[, 1] == nz[, 2])
+  })
+  trip <- do.call(rbind, trip)
+  l_mat <- Matrix::sparseMatrix(i = trip$i, j = trip$j, x = trip$x, dims = c(k_sr, k_sr))
+  log_det <- sum(log(trip$x[trip$d]))
+  sr_len <- lengths(start[sr])
+  sr_off <- cumsum(c(0, sr_len))
+  f <- model$f
+  f_agq <- function(pars) {
+    x_all <- do.call(c, unname(pars[sr]))
+    u <- mode + as.vector(l_mat %*% x_all)
+    for (j in seq_along(sr)) pars[[sr[j]]] <- u[sr_off[j] + seq_len(sr_len[j])]
+    f(pars) - log_det
+  }
+  gh <- gh_rule(q)
+  srq <- structure(list(x = gh$nodes, w = gh$weights / stats::dnorm(gh$nodes), method = "marginal_sr"),
+    class = "SR")
+  for (v in sr) start[[v]][] <- 0
+  RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
+    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE)
+}
+
+# jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
+adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 5, tol = 1e-6) {
+  t0 <- proc.time()[["elapsed"]]
+  base <- model
+  base$sr_adaptive <- NULL
+  # 讓 jaba_ml() 跳過固定格點的檢查
+  base$input$integrate <- list()
+  fit <- jaba_ml(base, start = start, control = control)
+  ll_path <- c(laplace = -fit$nll)
+  prev <- -Inf
+  for (r in seq_len(max_rounds)) {
+    m_r <- base
+    m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
+    fit <- jaba_ml(m_r, start = fit$par, control = control)
+    ll_path[paste0("round", r)] <- -fit$nll
+    if (abs(-fit$nll - prev) < tol) break
+    prev <- -fit$nll
+  }
+  fit$model$sr_adaptive <- model$sr_adaptive
+  fit$model$input$integrate <- model$input$integrate
+  fit$adaptive_path <- ll_path
+  fit$sec_fit <- proc.time()[["elapsed"]] - t0
+  fit
+}

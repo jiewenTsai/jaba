@@ -67,6 +67,14 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   (1e-8, 1 - 1e-8)).
 #' @param sr_grid Grid for `sr` variables (one vector, or a named list).
 #' @param integrate Optional `integrate` list passed to `MakeADFun()`.
+#' @param sr_adaptive Optional number of points q per dimension. The `sr`
+#'   variables are then integrated by adaptive Gauss–Hermite quadrature
+#'   instead of the fixed `sr_grid`: [jaba_ml()] first fits with the Laplace
+#'   approximation, then centers a q-point grid per unit at the Laplace mode,
+#'   scaled by the posterior covariance, and refits; the centers are updated
+#'   until the log-likelihood changes by less than 1e-6 (at most 5 rounds).
+#'   Much faster than a fine fixed grid when each unit has two or more `sr`
+#'   dimensions.
 #' @param map Optional `map` list passed to `MakeADFun()`.
 #' @param silent Passed to `MakeADFun()`.
 #' @param bayes If `TRUE`, the priors of the `fixed` variables and the
@@ -87,11 +95,12 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
                  random = character(), sr = character(), marginalize = character(),
                  pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
                  sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
-                 bayes = FALSE, dcat_sum_one = FALSE) {
+                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL) {
   # 原始輸入留著：jaba_elgm()、jaba_mcmc() 需要 bayes = TRUE 時，照同樣的設定重建
   input <- list(code = code, data = data, constants = constants, inits = inits, fixed = fixed, random = random,
     sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
-    sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one)
+    sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one,
+    sr_adaptive = sr_adaptive)
   source_info <- list(type = "bugs")
   if (is.character(code)) code <- bugs_text_to_code(code)
   if (inherits(code, "jaba_bugs")) {
@@ -108,9 +117,16 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     code <- spec$code
   }
   if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
+  if (!is.null(sr_adaptive)) {
+    if (length(sr) == 0) stop("jaba: `sr_adaptive` needs variables in `sr`", call. = FALSE)
+    if (!is.null(integrate)) stop("jaba: give `sr_adaptive` or `integrate`, not both", call. = FALSE)
+    if (bayes) stop("jaba: `sr_adaptive` is for jaba_ml(); use `sr_grid` with bayes = TRUE", call. = FALSE)
+    if (length(sr_adaptive) != 1 || sr_adaptive < 1) stop("jaba: `sr_adaptive` is the number of points per dimension", call. = FALSE)
+  }
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
     sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
-    marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one)
+    marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one,
+    sr_adaptive = !is.null(sr_adaptive))
   bounds <- default_bounds(br, fixed, c(log_par, br$simplex_par), pd_par)
   n_par <- length(br$obj$par)
   for (b in c("lower", "upper")) {
@@ -126,7 +142,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),
-    bayes = bayes, input = input,
+    bayes = bayes, input = input, sr_adaptive = sr_adaptive,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
     size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
@@ -206,6 +222,7 @@ jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
   }
+  if (!is.null(model$sr_adaptive)) return(adaptive_ml(model, start = start, control = control))
   obj <- model$obj
   par0 <- if (is.null(start)) obj$par else start
   t0 <- proc.time()[["elapsed"]]

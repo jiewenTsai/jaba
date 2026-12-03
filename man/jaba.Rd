@@ -22,7 +22,8 @@ jaba(
   map = list(),
   silent = TRUE,
   bayes = FALSE,
-  dcat_sum_one = FALSE
+  dcat_sum_one = FALSE,
+  sr_adaptive = NULL
 )
 }
 \arguments{
@@ -61,6 +62,15 @@ normalization \code{- log(sum(prob))}. Use it only when the BUGS code already
 makes the probabilities sum to one (for example ordinal models written as
 differences of cumulative probabilities); otherwise the objective is wrong.
 Index nodes in \code{marginalize} are always normalized.}
+
+\item{sr_adaptive}{Optional number of points q per dimension. The \code{sr}
+variables are then integrated by adaptive Gauss–Hermite quadrature
+instead of the fixed \code{sr_grid}: \code{\link[=jaba_ml]{jaba_ml()}} first fits with the Laplace
+approximation, then centers a q-point grid per unit at the Laplace mode,
+scaled by the posterior covariance, and refits; the centers are updated
+until the log-likelihood changes by less than 1e-6 (at most 5 rounds).
+Much faster than a fine fixed grid when each unit has two or more \code{sr}
+dimensions.}
 }
 \value{
 An object of class \code{jaba_model}.
