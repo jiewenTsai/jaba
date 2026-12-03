@@ -385,7 +385,8 @@ subst_marg <- function(e, mz) {
   if (!is.call(e)) return(e)
   if (identical(e[[1]], as.name("[")) && identical(e[[2]], as.name(mz$z))) {
     if (!isTRUE(mz$multi)) return(as.name(".kz"))
-    return(call("[", as.name(".zA"), as.name(".kz"), subst_marg(e[[4]], mz)))
+    k_expr <- if (length(e) == 3) 1L else subst_marg(e[[4]], mz)
+    return(call("[", as.name(".zA"), as.name(".kz"), k_expr))
   }
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_marg, mz = mz)))
 }
@@ -417,13 +418,16 @@ marg_setup <- function(m, mp, decls, z) {
   attr_of <- NULL
   if (multi) {
     # 多屬性：z[i, k] ~ dbern(...)，同一個 i 的 K 個屬性一起邊際化，聯合狀態 2^K 個
+    # z[i] ~ dbern() 或 z[i, 1] ~ dbern() 是 K = 1（例如零膨脹的結構零），z[i, k] 是 K 個屬性
     tgt <- dz$targetExpr
-    if (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]])) {
+    one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
+      (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
+    if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
       stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
     }
     um <- dz$unrolledIndicesMatrix[z_row, , drop = FALSE]
     unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
-    attr_of <- as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
+    attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
     n_attr <- length(unique(attr_of))
     if (any(table(unit_val) != n_attr) || n_attr > 12) {
       stop("marginalize: every unit needs the same attributes ", z, "[i, 1:K] (K <= 12)")

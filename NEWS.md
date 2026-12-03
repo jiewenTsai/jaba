@@ -1,5 +1,17 @@
 # jaba (development version)
 
+- Missing covariates: a modeled data variable with `NA`s can be put in
+  `random` or `sr`; its missing elements are integrated out (equals lavaan
+  FIML in a test).
+- `jaba_fit_indices()`: AIC, BIC, aBIC; chi-square, CFI, TLI, RMSEA (90% CI)
+  for continuous outcomes, with an EM saturated model under missing data.
+  Equal to Mplus on User's Guide examples 5.1, 6.1 and 11.1.
+- `marginalize` accepts a single binary node per unit (`z[i] ~ dbern()`),
+  for zero-inflated models; `dpois` is finite at lambda = 0.
+- Variables with some elements fixed by a declaration (`m[1] <- 0`) and the
+  others in `fixed` without a prior.
+- `tutorials/compare-mplus.md`: 24 Mplus User's Guide examples refitted.
+
 - Fixes from an adversarial review (silent wrong results):
   `sum(W[1:2, 1:2])` kept only the diagonal; the Gibbs prior of a discrete
   parameter was dropped; observed values of a `marginalize` variable were

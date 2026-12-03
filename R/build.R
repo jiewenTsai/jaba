@@ -30,9 +30,17 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   vars_est <- c(fixed, random, sr)
   stoch <- lapply(setNames(vars_est, vars_est), \(v) {
     nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
-    nd[m$isStoch(nd)]
+    # 部分觀測的變數（缺失的共變數放 random／sr）：只有缺失的元素是參數，觀測到的照資料
+    nd[m$isStoch(nd) & !m$isData(nd)]
   })
-  idx <- lapply(setNames(vars_est, vars_est), \(v) node_index(m, v, stoch[[v]]))
+  idx <- lapply(setNames(vars_est, vars_est), \(v) {
+    if (length(stoch[[v]]) > 0) return(node_index(m, v, stoch[[v]]))
+    # 沒有先驗宣告的外層參數：全部元素都估計，但扣掉有確定性宣告的元素（例如 mi[1] <- 0，mi[2] 估計）
+    all_idx <- node_index(m, v, v)
+    nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
+    det <- nd[m$isDeterm(nd)]
+    if (length(det) == 0) all_idx else setdiff(all_idx, node_index(m, v, det))
+  })
   calc_nodes <- m$getDependencies(vars_est)
   if (!bayes) calc_nodes <- setdiff(calc_nodes, m$expandNodeNames(fixed))
   calc_gid <- m$modelDef$nodeName2GraphIDs(calc_nodes)
@@ -356,7 +364,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
 
   # 參數寫入與 AD 初始化
-  model_vars <- setdiff(m$getVarNames(includeLogProb = FALSE), names(data))
+  model_vars <- setdiff(m$getVarNames(includeLogProb = FALSE), setdiff(names(data), vars_est))
   # 只出現在右邊、沒有宣告的名稱（例如 pi）不是模式變數：不要初始化成 0，讓它從環境取值
   target_vars <- unique(vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1)))
   model_vars <- intersect(model_vars, union(target_vars, vars_est))

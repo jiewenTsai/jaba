@@ -31,7 +31,9 @@ vec_dist <- list(
   dbin_cloglog = function(x, size, eta) {
     lchoose(size, x) + x * RTMB::logspace_sub(0 * eta, -exp(eta)) - (size - x) * exp(eta)
   },
-  dpois = function(x, lambda) RTMB::dpois(x, lambda, log = TRUE),
+  # lambda 可能剛好是 0（零膨脹寫成 dpois(lambda * (1 - zero[i]))，邊際化時的結構零那一類）：
+  # 加 1e-300 讓 log(0) 與導數都有限（y > 0 時 log p 約 -690 y，等於機率 0）
+  dpois = function(x, lambda) x * log(lambda + 1e-300) - lambda - lgamma(x + 1),
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
   dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
