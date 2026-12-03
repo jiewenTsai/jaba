@@ -21,6 +21,7 @@ Settings:
 | Example | Model | jaba layers | logLik Mplus | logLik jaba | npar | Mplus s | jaba s (build + fit) |
 |---|---|---|---|---|---|---|---|
 | 3.1 | linear regression | fixed | −694.334 | −694.334 | 4 | 0.02 | 0.62 |
+| 3.2 | censored regression (Tobit) | fixed; `dinterval` | −1142.885 | −1142.885 | 4 | 0.08 | 0.95 |
 | 3.4 | logistic regression | fixed | −109.438 | −109.438 | 3 | 0.01 | 0.27 |
 | 3.5 | logistic regression | fixed | −202.620 | −202.620 | 3 | 0.04 | 0.14 |
 | 3.6 | multinomial logistic | fixed (softmax `dcat`) | −433.426 | −433.426 | 6 | 0.03 | 0.32 |
@@ -52,18 +53,22 @@ Notes on the rows that differ in the third decimal:
   integration error.
 - **6.4:** jaba used a coarse 30 × 30 grid; the 0.008 gap is of the size of the grid error
   seen in 6.6.
-- **5.2:** the estimates agree to about 0.003, and the gap of 0.087 does not shrink when Mplus
-  uses 60 points or jaba uses a 160 × 160 grid. Evaluated at Mplus's estimates, jaba's
-  log-likelihood is −1606.345. Two factor variances near 10 on the logit scale make the
-  integrand sharp; the cause is not resolved. The one-dimensional IRT example (5.5) matches
-  to 0.001.
+- **5.2:** the estimates agree to about 0.003, but Mplus reports a log-likelihood 0.087
+  lower, with 15 or 60 points. A separate R computation without jaba (64 response patterns,
+  each integral on an 800 × 800 grid) gives −1606.351 at Mplus's own rounded estimates,
+  so jaba's −1606.345 is the correct maximum. The same computation with the factor range
+  cut at ±4 SD gives −1606.414, close to Mplus. The two factor variances are about 10 on the
+  logit scale, so the posterior of an all-0 or all-1 pattern lies far in the tail. Mplus's
+  quadrature range probably misses part of it; this is our inference, not documented by
+  Mplus. The one-dimensional IRT example (5.5) matches to 0.001.
 - **11.1:** Mplus's own input adds `AUXILIARY = (m) z`, which puts z into the likelihood
   (−1009.197). Without it Mplus gives −734.851, equal to jaba. In jaba an auxiliary
   variable is written as one more modeled variable.
 
-The fit indices of 5.1, 6.1 and 11.1 (`jaba_fit_indices()`) also equal Mplus: chi-square,
-df, p-value, baseline chi-square, CFI, TLI, RMSEA and its 90% interval, AIC, BIC and the
-sample-size adjusted BIC.
+The fit indices of 5.1, 6.1, 11.1 and 3.11 (`jaba_fit_indices()`) also equal Mplus:
+chi-square, df, p-value, baseline chi-square, CFI, TLI, RMSEA and its 90% interval, AIC, BIC
+and the sample-size adjusted BIC. 3.11 has covariates; there the saturated model is the
+regression of y on x (`jaba_fit_indices(fit, y = Y, x = X)`).
 
 ## Speed
 
@@ -71,8 +76,14 @@ sample-size adjusted BIC.
   building the model: nimble parses the BUGS code node by node, then the objective is taped.
   The fit itself is usually under 0.1 s.
 - **Two-dimensional numerical integration (5.2, 6.4, 6.6):** jaba takes 13–18 s against
-  0.1–2 s for Mplus. jaba's grid has 900 to 4900 points per person; Mplus uses adaptive
-  quadrature with 15 points per dimension.
+  0.1–2 s for Mplus. The optimizer is not the cause: in 6.6, `nlminb()` needs 38
+  evaluations and 1.9 s. Taping takes 13.5 s, because the fixed grid has 70 × 70 = 4900 points
+  for each of the 500 persons. The grid must be fine, because each person's posterior is narrow
+  compared with the standard normal prior. Mplus uses adaptive quadrature: it centers 15
+  points per dimension on each person's posterior. A prototype of adaptive Gauss–Hermite
+  in RTMB fitted 6.6 in 2.2 s in total, with 10 points per dimension and 3 rounds of
+  re-centering. It gave −3446.3442, against −3446.3445 for the 70 × 70 grid. Non-adaptive
+  Gauss–Hermite with 31 points per dimension was still 0.26 off.
 - **IRT mixture (7.27):** jaba is faster, 4.3 s against 6.2 s, because Mplus runs 50 random
   starts.
 
@@ -81,7 +92,7 @@ sample-size adjusted BIC.
 | Mplus examples | Feature | Status in jaba |
 |---|---|---|
 | 4.1–4.7, 5.24–5.30 | EFA with rotation, ESEM | not possible: rotation is not a likelihood. A CFA with the same loadings can be fitted |
-| 3.2, 3.3, 6.2, 6.3, 8.3 | censored (Tobit) outcomes | not yet: needs `dinterval` or a censored density; the truncation code (`T()`) has the CDFs it needs |
+| 3.3, 6.3, 8.3 | censored-inflated outcomes | censoring works (`dinterval`, 3.2 above); its combination with an inflation class (`marginalize`) does not yet |
 | 6.20, 7.30, 8.17, 9.18 | Cox regression | not possible: the partial likelihood is not a BUGS density. Parametric survival (6.21, 6.22) is possible |
 | 8.12–8.15, 10.12, 10.13 | hidden Markov and latent transition models | only as one `dcat()` over the combined states (K^T states); a chain of class nodes `c[i, t]` cannot be marginalized yet |
 | 10.1–10.11 | two-level mixtures | a cluster random effect inside the classes must go in `sr`, not `random`; untested |

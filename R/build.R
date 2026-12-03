@@ -201,6 +201,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     single <- length(comp) == 1 && !(comp %in% self_ref)
     k <- comp[1]
     d <- decls[[k]]
+    # 設限的 dinterval 宣告另外處理（censor_lines()）
+    if (single && identical(d$distributionName, "dinterval")) next
     gids <- decl_gids(k)
     if (single && length(gids) == 0) next
     acc <- if (!blk) "ll" else "grp_vec"
@@ -312,6 +314,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
 
   # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
+  lines <- c(lines, censor_lines(m, decls, chol_map, lv, cenv, mz, vars_est))
   if (!is.null(mz)) {
     dz <- decls[[mz$z_decl]]
     sub <- list()
@@ -394,7 +397,39 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     })
   })
   assign(".pd", pd_info, envir = cenv)
+  # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
+  # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
+  # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
+  simplex_par <- Filter(\(v) {
+    nd <- m$expandNodeNames(v)
+    nd <- nd[m$isStoch(nd)]
+    length(nd) > 0 && all(vapply(nd, m$getDistribution, character(1)) == "ddirch")
+  }, setdiff(fixed, pd_par))
+  bad_log <- intersect(simplex_par, log_par)
+  if (length(bad_log) > 0) {
+    stop("jaba: `", bad_log[1], "` has a ddirch() prior and is estimated on the simplex automatically; ",
+      "remove it from `log_par`", call. = FALSE)
+  }
+  bad_map <- intersect(simplex_par, names(map))
+  if (length(bad_map) > 0) stop("jaba: `map` is not supported for the ddirch() parameter `", bad_map[1], "`", call. = FALSE)
+  sx_info <- lapply(setNames(simplex_par, simplex_par), \(v) {
+    nodes <- m$expandNodeNames(v)
+    nodes <- nodes[m$isStoch(nodes)]
+    lapply(nodes, \(nd) node_index(m, v, m$expandNodeNames(nd, returnScalarComponents = TRUE)))
+  })
+  assign(".sx", sx_info, envir = cenv)
   par_lines <- vapply(vars_est, \(v) {
+    if (v %in% simplex_par) {
+      off <- 0
+      blocks <- character(0)
+      for (b in seq_along(sx_info[[v]])) {
+        n_th <- length(sx_info[[v]][[b]]) - 1
+        blocks <- c(blocks, sprintf(paste0(".e <- c(exp(pars[[\"%s\"]][%d:%d]), 1); .s <- .e / sum(.e); ",
+          ".jac <- .jac + sum(log(.s)); %s[.sx[[\"%s\"]][[%d]]] <- .s"), v, off + 1, off + n_th, v, v, b))
+        off <- off + n_th
+      }
+      return(paste(blocks, collapse = "; "))
+    }
     if (v %in% pd_par) {
       blocks <- vapply(seq_along(pd_info[[v]]), \(b) {
         bi <- pd_info[[v]][[b]]
@@ -424,6 +459,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   sec_gen <- proc.time()[["elapsed"]] - t_gen
 
   par0 <- lapply(setNames(vars_est, vars_est), \(v) {
+    if (v %in% simplex_par) {
+      th <- unlist(lapply(sx_info[[v]], \(pos) {
+        p <- as.numeric(m[[v]])[pos]
+        if (anyNA(p) || any(p <= 0)) {
+          stop("jaba: `", v, "` (ddirch) needs positive starting values in `inits`", call. = FALSE)
+        }
+        log(p[-length(p)] / p[length(p)])
+      }))
+      return(th)
+    }
     if (v %in% pd_par) {
       th <- unlist(lapply(pd_info[[v]], \(bi) {
         mat <- matrix(as.numeric(m[[v]])[bi$pos], bi$p, bi$p)
@@ -466,7 +511,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
   }
   list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
-    sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx)
+    sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
 }
 
 # 同一個宣告內的相依深度：沒有同宣告父節點的列在第 1 層，其餘是父節點最深一層 + 1。
@@ -697,20 +742,98 @@ trunc_log_mass <- function(dist, args, d) {
     stop("jaba: T() on dt() is supported only as a half-t at its location (e.g. dt(0, 1, 3) T(0, )): ",
       deparse(d$code)[1], call. = FALSE)
   }
-  cdf <- function(q) {
-    switch(dist,
-      dnorm = call("pnorm", q, args$mean, args$sd),
-      dlnorm = call("pnorm", call("log", q), args$meanlog, args$sdlog),
-      dlogis = call("plogis", q, args$location, args$scale),
-      dgamma = as.call(list(as.name("pgamma"), q, args$shape, scale = args$scale)),
-      dexp = , dexp_nimble = call("pexp", q, args$rate),
-      dweib = call("pweibull", q, args$shape, args$scale),
-      dbeta = call("pbeta", q, args$shape1, args$shape2),
-      stop("jaba: T() is not supported for ", dist, ": ", deparse(d$code)[1], call. = FALSE))
-  }
+  cdf <- function(q) dist_cdf(dist, args, q, d, "T()")
   if (lo_none && hi_none) return(NULL)
   mass <- if (lo_none) cdf(hi) else if (hi_none) call("-", 1, cdf(lo)) else call("-", cdf(hi), cdf(lo))
   call("log", mass)
+}
+
+# 累積分配函數 F(q) 的式子（截斷與設限共用）
+dist_cdf <- function(dist, args, q, d, what) {
+  switch(dist,
+    dnorm = call("pnorm", q, args$mean, args$sd),
+    dlnorm = call("pnorm", call("log", q), args$meanlog, args$sdlog),
+    dlogis = call("plogis", q, args$location, args$scale),
+    dgamma = as.call(list(as.name("pgamma"), q, args$shape, scale = args$scale)),
+    dexp = , dexp_nimble = call("pexp", q, args$rate),
+    dweib = call("pweibull", q, args$shape, args$scale),
+    dbeta = call("pbeta", q, args$shape1, args$shape2),
+    stop("jaba: ", what, " is not supported for ", dist, ": ", deparse(d$code)[1], call. = FALSE))
+}
+
+# 設限資料（JAGS／nimble 的 dinterval）：
+#   y[i] ~ dnorm(mu[i], sd = s)
+#   c[i] ~ dinterval(y[i], cut[i, 1:2])
+# y 觀測到的列照常算密度（dinterval 的機率是 1）；y 是 NA 的列換成區間機率
+# log(F(上界) - F(下界))，界限由觀測的 c 與 cut 決定（nimble 的定義：c = 0 若 y <= cut[1]，
+# c = k 若 cut[k] < y <= cut[k + 1]，c = K 若 y > cut[K]）。左設限、右設限、區間設限分三行向量化
+censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est) {
+  out <- character(0)
+  dk <- which(vapply(decls, \(d) identical(d$distributionName, "dinterval"), logical(1)))
+  for (k in dk) {
+    d <- decls[[k]]
+    args <- as.list(d$valueExpr)[-1]
+    t_expr <- args[[1]]
+    c_expr <- args[[2]]
+    y_var <- all.vars(t_expr)[1]
+    if (!is.call(t_expr) || !identical(t_expr[[1]], as.name("["))) {
+      stop("jaba: dinterval() needs an indexed variable as its first argument: ", deparse(d$code)[1], call. = FALSE)
+    }
+    yk <- which(vapply(decls, \(dd) dd$type == "stoch" && identical(all.vars(dd$targetExpr)[1], y_var), logical(1)))
+    if (length(yk) != 1) stop("jaba: dinterval(): `", y_var, "` needs exactly one `~` declaration", call. = FALSE)
+    if (y_var %in% vars_est) stop("jaba: the censored variable `", y_var, "` must be data, not in a layer", call. = FALSE)
+    dy <- decls[[yk]]
+    y_tgt <- dy$targetExpr
+    y_idx <- as.list(y_tgt)[-(1:2)]
+    if (!all(vapply(y_idx, is.name, logical(1))) || length(y_idx) != length(t_expr) - 2) {
+      stop("jaba: dinterval(): write `", y_var, "` with loop indices only (", deparse(y_tgt), ")", call. = FALSE)
+    }
+    if (!is.null(mz) && k %in% mz$block_decl) stop("jaba: dinterval() inside a marginalized block is not supported")
+    # 每列：t 對應的節點是否缺失、觀測的區間與界限
+    um <- d$unrolledIndicesMatrix
+    idx_names <- decl_index_names(d)
+    env_vals <- new.env(parent = cenv)
+    for (v in setdiff(all.vars(c(t_expr, c_expr, d$targetExpr)), idx_names)) {
+      if (!exists(v, envir = cenv, inherits = FALSE)) assign(v, m[[v]], envir = env_vals)
+    }
+    rows <- lapply(seq_len(max(nrow(um), 1)), \(r) {
+      for (ix in idx_names) assign(ix, um[r, index_col(d, ix)], envir = env_vals)
+      y_node <- paste0(y_var, "[", paste(vapply(as.list(t_expr)[-(1:2)], \(e) eval(e, env_vals), numeric(1)),
+        collapse = ", "), "]")
+      list(na = !m$isData(y_node), cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals))
+    })
+    na_rows <- which(vapply(rows, `[[`, logical(1), "na"))
+    if (length(na_rows) == 0) next
+    lo <- vapply(rows[na_rows], \(r) if (r$cval == 0) -Inf else r$cuts[r$cval], numeric(1))
+    hi <- vapply(rows[na_rows], \(r) if (r$cval >= length(r$cuts)) Inf else r$cuts[r$cval + 1], numeric(1))
+    if (anyNA(c(lo, hi))) stop("jaba: dinterval(): the observed `", all.vars(d$targetExpr)[1], "` must be data without NA where `", y_var, "` is missing", call. = FALSE)
+    # y 的分配與參數，y 的索引換成 dinterval 裡 t 的下標
+    yv <- subst_link(normalize_logistic(subst_lifted_chol(dy$valueExpr, chol_map)), lv)
+    y_dist <- dy$distributionName
+    sub_y <- setNames(as.list(t_expr)[-(1:2)], vapply(y_idx, as.character, character(1)))
+    y_args <- lapply(as.list(yv)[-1], \(e) do.call(substitute, list(e, sub_y)))
+    group <- ifelse(is.infinite(lo), "left", ifelse(is.infinite(hi), "right", "interval"))
+    for (gname in unique(group)) {
+      sel <- na_rows[group == gname]
+      sub <- list()
+      for (ix in idx_names) {
+        cname <- sprintf(".ci%d_%s_%s", k, ix, gname)
+        assign(cname, as.integer(um[sel, index_col(d, ix)]), envir = cenv)
+        sub[[ix]] <- as.name(cname)
+      }
+      lo_name <- as.name(sprintf(".clo%d_%s", k, gname))
+      hi_name <- as.name(sprintf(".chi%d_%s", k, gname))
+      assign(as.character(lo_name), lo[group == gname], envir = cenv)
+      assign(as.character(hi_name), hi[group == gname], envir = cenv)
+      f_hi <- dist_cdf(y_dist, y_args, hi_name, dy, "dinterval()")
+      f_lo <- dist_cdf(y_dist, y_args, lo_name, dy, "dinterval()")
+      mass <- switch(gname, left = f_hi, right = call("-", 1, f_lo), interval = call("-", f_hi, f_lo))
+      st <- call("<-", as.name(".ll"), call("+", as.name(".ll"), call("sum", call("log", mass))))
+      if (length(idx_names) > 0) st <- vectorize_expr(st, sub)
+      out <- c(out, paste(deparse(st, width.cutoff = 500), collapse = " "))
+    }
+  }
+  out
 }
 
 # 資料裡的 NA。只有「沒有下游的純量反應」可以直接略過（等於 FIML 下刪掉那一格）。
@@ -740,6 +863,8 @@ check_missing <- function(m, data, layer_vars) {
     na_nodes <- nodes[stoch & !m$isData(nodes)]
     if (length(na_nodes) == 0) next
     deps <- m$getDependencies(na_nodes, self = FALSE, stochOnly = TRUE)
+    # 設限：缺失值只連到 dinterval 節點，由 censor_lines() 換成區間機率
+    if (length(deps) > 0) deps <- deps[m$getDistribution(deps) != "dinterval"]
     if (length(deps) > 0) {
       stop("jaba: missing values of `", nm, "` (for example ", na_nodes[1], ") affect other nodes (",
         deps[1], "). Put `", nm, "` in `random` or `sr` so its missing elements are integrated out, ",

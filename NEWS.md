@@ -1,5 +1,14 @@
 # jaba (development version)
 
+- Censored data: `c[i] ~ dinterval(y[i], cut)` with `NA` in `y` for the
+  censored rows (equals survreg and Mplus UG 3.2).
+- `jaba_fit_indices(x = )`: saturated model conditional on covariates
+  (equals Mplus UG 3.11 and lavaan `fixed.x = TRUE` with FIML).
+- A `ddirch` probability vector in `fixed` is estimated on the simplex
+  (additive log ratios, K - 1 parameters). Before, its elements were free and
+  the estimates did not sum to 1.
+- `jaba_register()` documents that nimble must know the new name.
+
 - Missing covariates: a modeled data variable with `NA`s can be put in
   `random` or `sr`; its missing elements are integrated out (equals lavaan
   FIML in a test).
@@ -10,7 +19,7 @@
   for zero-inflated models; `dpois` is finite at lambda = 0.
 - Variables with some elements fixed by a declaration (`m[1] <- 0`) and the
   others in `fixed` without a prior.
-- `tutorials/compare-mplus.md`: 24 Mplus User's Guide examples refitted.
+- `tutorials/compare-mplus.md`: 25 Mplus User's Guide examples refitted.
 
 - Fixes from an adversarial review (silent wrong results):
   `sum(W[1:2, 1:2])` kept only the diagonal; the Gibbs prior of a discrete

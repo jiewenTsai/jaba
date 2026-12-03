@@ -12,7 +12,7 @@ unknown goes in.
 | [compare-kits.md](compare-kits.md) | kits | partial credit model; two cohorts in one model | CML |
 | [compare-gdina.md](compare-gdina.md) | GDINA | DINA, higher-order DINA (attributes as `dbern` nodes), LCDM | MML, EM over the 2^K profiles |
 | [compare-mixtures.md](compare-mixtures.md) | mclust, lcmm | latent profile analysis; growth mixture model | EM; ML with analytic random effects |
-| [compare-mplus.md](compare-mplus.md) | Mplus 8.8 | 24 User's Guide examples (regression, CFA, IRT, growth, mixtures, multilevel, missing data) and what jaba cannot do | ML, EM, numerical integration |
+| [compare-mplus.md](compare-mplus.md) | Mplus 8.8 | 25 User's Guide examples (regression, CFA, IRT, growth, mixtures, multilevel, missing data) and what jaba cannot do | ML, EM, numerical integration |
 
 The `.qmd` files are the sources; render one with `quarto render compare-tppcm.qmd`. They need
 the other packages installed (`TAM`, `CDM`, `tppcm`, `birtRcpp`, `birt`, `kits`, `GDINA`, `mclust`, `lcmm`). Times are

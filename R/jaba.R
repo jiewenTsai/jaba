@@ -10,6 +10,13 @@
 #' standardized parameter names (for example `dnorm(x, mean, sd)`), returning an
 #' elementwise vector. Deterministic functions must be AD-safe.
 #'
+#' nimble parses the BUGS code before jaba sees it, so a new name must also
+#' be known to nimble: a `nimbleFunction()` of the same name in the global
+#' environment for a function, or `nimble::registerDistributions()` for a
+#' distribution. jaba never runs or compiles them; it uses the R functions
+#' registered here. Registering a name nimble already knows (for example
+#' `dlogis`) replaces jaba's version.
+#'
 #' @param dist Named list of log-density functions.
 #' @param fun Named list of deterministic functions.
 #' @return Invisibly, the names registered.
@@ -104,7 +111,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
     sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
     marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one)
-  bounds <- default_bounds(br, fixed, log_par, pd_par)
+  bounds <- default_bounds(br, fixed, c(log_par, br$simplex_par), pd_par)
   n_par <- length(br$obj$par)
   for (b in c("lower", "upper")) {
     val <- get(b)
@@ -117,6 +124,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   }
   structure(list(obj = br$obj, nimble = br$model, f = br$f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
+      simplex_par = br$simplex_par,
       log_par = log_par),
     bayes = bayes, input = input,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
@@ -304,8 +312,9 @@ new_fit <- function(model, opt, sec, extra = list()) {
 
 #' Values of the fixed-layer variables at the estimate, in nimble's shapes
 #'
-#' `pd_par` variables are rebuilt from their log-Cholesky parameters and
-#' `log_par` variables are exponentiated.
+#' `pd_par` variables are rebuilt from their log-Cholesky parameters,
+#' `ddirch` probability vectors from their log ratios, and `log_par`
+#' variables are exponentiated.
 #'
 #' @param fit A `jaba_fit`.
 #' @return A named list of arrays.
@@ -321,7 +330,15 @@ jaba_values <- function(fit) {
   out <- list()
   for (v in model$layers$fixed) {
     val <- m[[v]]
-    if (v %in% model$layers$pd_par) {
+    if (v %in% model$layers$simplex_par) {
+      th_all <- fit$par[names(fit$par) == v]
+      off <- 0
+      for (pos in environment(model$f)$.sx[[v]]) {
+        e <- c(exp(th_all[off + seq_len(length(pos) - 1)]), 1)
+        val[pos] <- e / sum(e)
+        off <- off + length(pos) - 1
+      }
+    } else if (v %in% model$layers$pd_par) {
       env <- environment(model$f)
       th_all <- fit$par[names(fit$par) == v]
       off <- 0
@@ -421,8 +438,9 @@ summary.jaba_fit <- function(object, ...) {
   }
   nm <- names(model$obj$par)
   is_log <- nm %in% model$layers$log_par
-  est_orig <- ifelse(is_log, exp(est), ifelse(nm %in% model$layers$pd_par, NA_real_, est))
-  se_orig <- ifelse(is_log, exp(est) * se, ifelse(nm %in% model$layers$pd_par, NA_real_, se))
+  no_orig <- nm %in% c(model$layers$pd_par, model$layers$simplex_par)
+  est_orig <- ifelse(is_log, exp(est), ifelse(no_orig, NA_real_, est))
+  se_orig <- ifelse(is_log, exp(est) * se, ifelse(no_orig, NA_real_, se))
   labels <- outer_labels(model)
   labels_orig <- ifelse(is_log, sub("^log\\((.*)\\)$", "\\1", labels), labels)
   out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,

@@ -221,7 +221,7 @@ jaba_moment <- function(x, f) {
   as.vector(values %*% node_w)
 }
 
-# 外層參數的顯示名稱：log_par 標成 log(v)，pd_par 標成 chol(v)，和 obj$par 的尺度一致
+# 外層參數的顯示名稱：log_par 標成 log(v)，pd_par 標成 chol(v)，ddirch 標成 alr(v)，和 obj$par 的尺度一致
 #   多元素變數加上位置：log(a[1])、b[2]；矩陣用 nimble 的節點名稱（例如 b[2, 1]）
 outer_labels <- function(model) {
   nm <- names(model$obj$par)
@@ -236,14 +236,16 @@ outer_labels <- function(model) {
         nd[m$isStoch(nd)]
       }, error = function(e) character())
       pos <- free_positions(model$obj, v)
-      elem <- if (length(pos) == length(sel) && length(nodes) >= max(pos) && !v %in% model$layers$pd_par) {
+      elem <- if (length(pos) == length(sel) && length(nodes) >= max(pos) &&
+        !v %in% c(model$layers$pd_par, model$layers$simplex_par)) {
         nodes[pos]
       } else {
         sprintf("%s[%d]", v, seq_along(sel))
       }
     }
     lab[sel] <- if (v %in% model$layers$log_par) sprintf("log(%s)", elem) else
-      if (v %in% model$layers$pd_par) sprintf("chol(%s)", elem) else elem
+      if (v %in% model$layers$pd_par) sprintf("chol(%s)", elem) else
+      if (v %in% model$layers$simplex_par) sprintf("alr(%s)", elem) else elem
   }
   make.unique(lab)
 }

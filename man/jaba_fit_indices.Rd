@@ -4,7 +4,7 @@
 \alias{jaba_fit_indices}
 \title{Fit indices of an ML fit}
 \usage{
-jaba_fit_indices(fit, n = NULL, y = NULL)
+jaba_fit_indices(fit, n = NULL, y = NULL, x = NULL)
 }
 \arguments{
 \item{fit}{A \code{jaba_fit} from a model built with \code{bayes = FALSE}.}
@@ -14,6 +14,9 @@ jaba_fit_indices(fit, n = NULL, y = NULL)
 
 \item{y}{Optional numeric matrix (or data frame) of the continuous
 outcomes the model describes, one row per unit.}
+
+\item{x}{Optional numeric matrix (or data frame) of covariates the model
+conditions on, one row per unit, without \code{NA}.}
 }
 \value{
 A named numeric vector: \code{logLik}, \code{npar}, \code{AIC}, \code{BIC}, \code{aBIC}
@@ -28,12 +31,13 @@ Mplus and lavaan for continuous outcomes.
 }
 \details{
 The saturated (H1) model is an unrestricted multivariate normal for the
-columns of \code{y}; the baseline model has free means and variances and zero
-covariances. With missing values (\code{NA} in \code{y}) the saturated model is
-fitted by EM, so the chi-square is the FIML one. The test is meaningful
-only when the jaba model describes the joint distribution of exactly these
-columns, with no covariates (CFA, SEM and growth models of continuous
-outcomes). Models that condition on covariates (\verb{y ON x} in Mplus) need the
-conditional saturated model, which is not implemented. SRMR is not
-computed (jaba does not form the model-implied moments).
+columns of \code{y}. With covariates \code{x} (Mplus \verb{y ON x}, lavaan
+\code{fixed.x = TRUE}) it is the multivariate regression of \code{y} on \code{x} with an
+unrestricted residual covariance, and the jaba model must condition on \code{x}
+(the covariates are constants, not modeled). The baseline model has free
+means (intercepts) and variances, zero covariances and zero slopes, as in
+Mplus. With missing values (\code{NA} in \code{y}) the saturated model is fitted by
+EM, so the chi-square is the FIML one; \code{x} must be complete. The test
+assumes that the jaba model describes exactly these columns of \code{y}.
+SRMR is not computed (jaba does not form the model-implied moments).
 }
