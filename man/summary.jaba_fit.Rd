@@ -18,7 +18,8 @@ A data frame with columns \code{par}, \code{est}, \code{se} (on the scale of
 \code{NA} for \code{pd_par} elements).
 }
 \description{
-Calls \code{RTMB::sdreport()} at the estimate and returns the estimates with
+Inverts the outer Hessian at the estimate (exact AD without a Laplace
+layer, numerical differences of the AD gradient with one) and returns the estimates with
 their standard errors on the scale of \code{model$obj$par}. For \code{log_par}
 variables the original-scale estimate \code{exp(est)} and its delta-method
 standard error \code{exp(est) * se} are added. With \code{bayes = TRUE} the curvature

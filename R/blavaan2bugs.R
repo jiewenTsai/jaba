@@ -119,20 +119,23 @@ rho_table <- function(model_txt) {
 #   第一階段 ρ 固定 1e−4，估其他參數；第二階段用 Laplace 眾數算觀察變數殘差，殘差相關 × shrink 當 ρ 起點
 blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   rho_tab <- model$source$rho_tab
-  args <- model$args
+  input <- model$input
+  data_all <- merged_input(input, "data")
   lay <- model$layers
   t0 <- proc.time()[["elapsed"]]
   pos <- model$idx$parvec
-  inits1 <- args$inits
+  inits1 <- merged_input(input, "inits")
   inits1$parvec[rho_tab[, "k"]] <- 0.5 + 0.5e-4
   free_pos <- seq_along(pos)
   free_pos[match(rho_tab[, "k"], pos)] <- NA
   keep <- rep(TRUE, length(model$obj$par))
   keep[names(model$obj$par) == "parvec"] <- !is.na(free_pos)
-  m1 <- jaba(model$code, args$data, args$constants, inits1, fixed = lay$fixed, random = lay$random,
-    pd_par = lay$pd_par, bayes = isTRUE(model$bayes), map = list(parvec = factor(free_pos)), lower = model$lower[keep],
-    upper = model$upper[keep], silent = args$silent)
-  fit1 <- jaba_ml(m1, control = control)
+  # 從使用者原本的輸入重建，只改起始值、map 與上下界（其他選項如 sr、log_par 都保留）
+  args1 <- utils::modifyList(input, list(inits = inits1, bayes = isTRUE(model$bayes), lower = model$lower[keep],
+    upper = model$upper[keep]))
+  args1$map <- c(input$map[setdiff(names(input$map), "parvec")], list(parvec = factor(free_pos)))
+  m1 <- do.call(jaba, args1, quote = TRUE)
+  fit1 <- jaba_ml(m1, start = m1$obj$par, control = control)
   nm <- m1$nimble
   vals <- jaba_values(fit1)
   for (v in names(vals)) nm[[v]] <- vals[[v]]
@@ -143,18 +146,18 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
     nm[[rv]] <- re_val
   }
   invisible(nm$calculate(nm$getNodeNames(determOnly = TRUE)))
-  obs <- names(args$data)
-  y_mat <- sapply(obs, \(v) args$data[[v]])
+  obs <- names(data_all)
+  y_mat <- sapply(obs, \(v) data_all[[v]])
   resid <- y_mat - nm$mu[, seq_along(obs)]
   rho0 <- apply(rho_tab, 1, \(rw) suppressWarnings(stats::cor(resid[, rw[["row"]]], resid[, rw[["col"]]],
     use = "pairwise.complete.obs")))
   rho0[is.na(rho0)] <- 0.05
-  inits2 <- args$inits
+  inits2 <- merged_input(input, "inits")
   for (v in names(vals)) inits2[[v]] <- vals[[v]]
   inits2$parvec[rho_tab[, "k"]] <- (shrink * rho0 + 1) / 2
   if (length(lay$random) > 0) inits2[[lay$random[1]]] <- nm[[lay$random[1]]]
-  m2 <- jaba(model$code, args$data, args$constants, inits2, fixed = lay$fixed, random = lay$random,
-    pd_par = lay$pd_par, bayes = isTRUE(model$bayes), lower = model$lower, upper = model$upper, silent = args$silent)
+  m2 <- do.call(jaba, utils::modifyList(input, list(inits = inits2, bayes = isTRUE(model$bayes),
+    lower = model$lower, upper = model$upper)), quote = TRUE)
   m2$source <- model$source
   fit2 <- jaba_ml(m2, start = m2$obj$par, control = control)
   fit2$sec_fit <- proc.time()[["elapsed"]] - t0
@@ -256,4 +259,11 @@ blavaan_posterior <- function(x, n = 1000, ...) {
   est <- vapply(seq_len(nrow(draws)), \(r) blavaan_estimates(x, par = draws[r, ])$est, numeric(nrow(info)))
   data.frame(info[, c("lhs", "op", "rhs", "group", "free")], mean = rowMeans(est), sd = apply(est, 1, stats::sd),
     q025 = apply(est, 1, stats::quantile, 0.025), q975 = apply(est, 1, stats::quantile, 0.975))
+}
+
+# 使用者輸入的 data 或 inits，併上 jaba_bugs 規格裡的（jaba() 內部做同樣的合併）
+merged_input <- function(input, what) {
+  x <- input[[what]]
+  if (inherits(input$code, "jaba_bugs")) x <- utils::modifyList(input$code[[what]], x)
+  x
 }

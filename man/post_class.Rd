@@ -15,6 +15,6 @@ it is N x 2^K, with columns in \code{expand.grid(rep(list(0:1), K))} order
 (the first attribute changes fastest).
 }
 \description{
-Evaluated at the estimate of a \code{jaba_fit}, or at the posterior mode of a
+Evaluated at the estimate of a \code{jaba_fit}, or at the mode used by a
 \code{jaba_bayes} (a plug-in value, not averaged over the outer posterior).
 }

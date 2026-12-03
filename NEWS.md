@@ -1,5 +1,20 @@
 # jaba (development version)
 
+- Fixes from an adversarial review (silent wrong results):
+  `sum(W[1:2, 1:2])` kept only the diagonal; the Gibbs prior of a discrete
+  parameter was dropped; observed values of a `marginalize` variable were
+  summed over; random effects reaching a mixture through deterministic
+  nodes escaped the Laplace guard; `dunif` data with estimated bounds;
+  `map` mislabelled parameters and dropped their bounds.
+- `T(L, U)` truncation is computed (log(F(U) - F(L)) is subtracted) instead
+  of being refused, so truncated priors work with `bayes = TRUE`.
+- Missing data patterns other than scalar responses stop with a message.
+- Internals: one outer-Hessian path (`outer_hessian()`), the numerical
+  Hessian reuses the gradients of the chosen step, the sr grid check runs
+  once per `jaba_ml()`, `model$args` (a second copy of the input) is gone,
+  `jaba_eb()` (same as `jaba_elgm(k = 1)`) is removed, and the blavaan
+  two-stage start keeps all user options.
+
 - `marginalize` accepts K binary attributes per unit,
   `alpha[i, k] ~ dbern(...)`, and sums them jointly over the 2^K profiles,
   so DINA, LCDM and higher-order CDMs can be written as in textbooks. The

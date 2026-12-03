@@ -1,5 +1,5 @@
 # 三個估計入口：jaba_ml()（在 jaba.R）、jaba_elgm()、jaba_mcmc()
-# 實作在 bayes.R（jaba_aghq、jaba_eb、jaba_stan）與 mcmc.R（jaba_mh、jaba_gibbs），都不匯出
+# 實作在 bayes.R（jaba_aghq、jaba_stan）與 mcmc.R（jaba_mh、jaba_gibbs），都不匯出
 
 # 需要先驗的估計器：模式不是 bayes = TRUE 時，用同樣的設定重建
 as_bayes <- function(model, caller) {

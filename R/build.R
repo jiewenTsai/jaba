@@ -78,7 +78,6 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   assign(".lse", function(v) Reduce(RTMB::logspace_add, lapply(seq_along(v), \(i) v[i])), envir = cenv)
   # 逐項的 log-sum-exp（向量化版，見 expand_ranges）：每個引數是一個向量，逐元素相加
   assign(".lse_n", function(...) Reduce(RTMB::logspace_add, list(...)), envir = cenv)
-  assign("[<-", RTMB::ADoverload("[<-"), envir = cenv)
   for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
   for (nm in names(data)) assign(nm, m[[nm]], envir = cenv)
 
@@ -437,7 +436,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   if (is.null(integrate)) check_sr_memory(m, sr, random, sr_grid)
   integ <- NULL
   if (length(sr) > 0) {
-    grids <- if (is.list(sr_grid)) sr_grid[sr] else rep(list(sr_grid), length(sr))
+    grids <- lapply(setNames(sr, sr), \(v) sr_grid_of(sr_grid, v))
     integ <- setNames(lapply(grids, \(g) TMB::SR(g)), sr)
   }
   if (!is.null(integrate)) integ <- integrate
@@ -580,9 +579,9 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
 
 # sr 變數的先驗有界時（dunif、dbeta、正值分配），格點要落在支撐內，否則目標函數是 NaN
 check_sr_support <- function(m, sr, sr_grid) {
-  positive <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+  positive <- positive_dists
   for (v in sr) {
-    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    grid <- sr_grid_of(sr_grid, v)
     if (is.null(grid)) next
     nodes <- m$expandNodeNames(v)
     nodes <- nodes[m$isStoch(nodes)]
@@ -619,7 +618,7 @@ sr_memory_gb <- function(m, sr, random, sr_grid, n_probe = 20) {
   random_nodes <- m$expandNodeNames(random, returnScalarComponents = TRUE)
   total <- 0
   for (v in sr) {
-    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    grid <- sr_grid_of(sr_grid, v)
     if (is.null(grid)) next
     n_grid <- length(grid) - 1
     nodes <- m$expandNodeNames(v)
@@ -740,4 +739,15 @@ check_missing <- function(m, data, layer_vars) {
     }
   }
   invisible(TRUE)
+}
+
+# 支撐為正的分配（預設下界、sr 格點的支撐檢查）
+positive_dists <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+
+# sr 變數 v 的格點：一個向量給所有 sr 變數共用，或以變數名稱命名的清單（缺了就說明）
+sr_grid_of <- function(sr_grid, v) {
+  if (!is.list(sr_grid)) return(sr_grid)
+  g <- sr_grid[[v]]
+  if (is.null(g)) stop("jaba: `sr_grid` is a named list without an entry for `", v, "`", call. = FALSE)
+  g
 }

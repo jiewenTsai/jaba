@@ -465,5 +465,3 @@ marg_setup <- function(m, mp, decls, z) {
     label = label, block_decl = block_decl, multi = multi, state_tab = state_tab, attr_of = attr_of)
 }
 
-# 主函數：介面和 bugs_rtmb() 相同；多回傳產生的程式文字 code_text
-# marginalize：dcat 離散索引節點的名稱（目前一次一個），對它精確加總，不列進 fixed／random／sr

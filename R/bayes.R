@@ -96,26 +96,6 @@ outer_start <- function(model, start, control) {
   list(par = fit$par, fit = fit)
 }
 
-#' Gaussian approximation to the outer posterior (AGHQ with one point)
-#'
-#' The ELGM recipe with `k = 1`: the posterior of the outer parameters is
-#' approximated by a Gaussian at its mode on the unconstrained scale (bounded
-#' parameters are mapped by log or logit, with the Jacobian included). Equivalent
-#' to `jaba_aghq(model, k = 1)`. The name follows the INLA/ELGM usage ("empirical
-#' Bayes" = one point at the mode); it is not classical empirical Bayes, which
-#' plugs in the hyperparameters as known. The posterior SDs are often too small
-#' (10-30% in the package examples); check them with `jaba_aghq()` or
-#' `jaba_draws(method = "sir")` before reporting intervals.
-#'
-#' @inheritParams jaba_aghq
-#' @return An object of class `jaba_bayes`.
-#' @noRd
-jaba_eb <- function(model, start = NULL, control = list()) {
-  out <- jaba_aghq(model, k = 1, start = start, control = control)
-  out$method <- "ELGM k = 1 (Gaussian at the mode)"
-  out
-}
-
 #' Adaptive Gauss-Hermite quadrature for the outer parameters (ELGM)
 #'
 #' Following Stringer, Brown and Stafford (2023), the random effects are
@@ -403,15 +383,15 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #' log-Cholesky scale, as in `model$obj$par`.
 #'
 #' @param x A `jaba_bayes`.
-#' @param n Number of draws for EB and AGHQ results.
-#' @param method `"auto"`, `"gaussian"` or `"sir"` (EB and AGHQ results only).
+#' @param n Number of draws for `jaba_elgm()` results.
+#' @param method `"auto"`, `"gaussian"` or `"sir"` (`jaba_elgm()` results only).
 #' @param inflate Variance inflation of the importance proposal.
 #' @param seed Random seed; the global RNG state is restored on exit.
 #' @return A matrix, one row per draw.
 #' @export
 jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1) {
   if (!is.null(x$draws)) {
-    if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for MCMC results (jaba_stan, jaba_mh, jaba_gibbs)")
+    if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for jaba_mcmc() results")
     return(x$draws)
   }
   method <- match.arg(method)

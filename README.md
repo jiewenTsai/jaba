@@ -163,7 +163,7 @@ In three situations the SE is NA with a warning; the SEs of the other parameters
 | Running off to infinity | In LCA, the probability of an item in a class is 0 or 1; complete separation | Smallest Hessian eigenvalue < 1e−7 × largest eigenvalue, and, moving along this direction in both directions by the distance at which the quadratic approximation predicts a rise of 2, the likelihood on one side rises by less than 1/4 of the predicted amount (one side is flat). The second step makes the criterion independent of the parameter scale: when the SD of x is 1e4 or 1e5, the eigenvalue ratio is also below 1e−7, but both sides rise quadratically, so it is not counted as a boundary |
 | Likelihood flat along a ridge | b and σ with only 1 item | After scaling the Hessian to a unit diagonal, the smallest eigenvalue < 1e−4 (the correlation of the estimates is almost ±1). Measured: unidentified 1.5e−5; collinear but identified regression (r = 0.9988) 1.3e−3 |
 
-`NA` values in the data are skipped (ML under missing at random). The result is identical to deleting the NAs first and writing the model in long format.
+`NA` values in scalar responses are skipped (ML under missing at random, the same as FIML for the responses). The result is identical to deleting the NAs first and writing the model in long format. Other missing-data patterns stop with a message instead of giving an `NA` objective: an `NA` in an unmodeled covariate, a partly missing `dmnorm` row, or a missing value that other nodes depend on (a missing predictor or mediator). Integrating such missing values out is not implemented yet.
 
 `dbern(ilogit(eta))` and `dbin(ilogit(eta), n)` are automatically computed on the logit scale (`RTMB::dbinom_robust`). Reason: when eta is larger than about 37, ilogit equals 1 in double precision, log(1 − p) for y = 0 becomes −Inf, and the `sr` grid sum then turns it into NaN. In a stress test of a crossed 2PL, this happened once when a was estimated at about 7. This rewrite also covers the `lifted_ilogit_...` nodes that nimble splits off automatically, and user-written `p[i] <- ilogit(eta[i])` (as long as every declaration of `p` has this form). Hand-written logistic functions are recognized too: `1 / (1 + exp(-E))`, `1 / (1 + exp(E))` and `exp(E) / (1 + exp(E))` become `ilogit()`.
 
@@ -267,7 +267,8 @@ coef(fit)   # lavaan parameter names: variances (not precisions), residual covar
 ```
 
 BUGS/JAGS model text works too, as a string or a file path. JAGS truncation (`T(0,)`) is
-rewritten to nimble's form:
+rewritten to nimble's form, and the density is divided by F(U) − F(L) (`dnorm`, `dlnorm`, `dlogis`, `dgamma`,
+`dexp`, `dweib`, `dbeta`; `dt` only as a half-t at its location). Constant bounds also become parameter bounds:
 
 ```r
 mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)

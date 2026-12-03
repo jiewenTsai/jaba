@@ -93,9 +93,11 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     data <- utils::modifyList(spec$data, data)
     constants <- utils::modifyList(spec$constants, constants)
     inits <- utils::modifyList(spec$inits, inits)
-    if (length(fixed) == 0) fixed <- spec$layers$fixed
-    if (length(random) == 0) random <- spec$layers$random
-    if (length(pd_par) == 0) pd_par <- spec$layers$pd_par
+    # 規格建議的分層只補使用者沒放到別層的變數（例如使用者把 eta 改放 sr）
+    placed <- c(fixed, random, sr, marginalize)
+    if (length(fixed) == 0) fixed <- setdiff(spec$layers$fixed, placed)
+    if (length(random) == 0) random <- setdiff(spec$layers$random, placed)
+    if (length(pd_par) == 0) pd_par <- intersect(spec$layers$pd_par, fixed)
     code <- spec$code
   }
   if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
@@ -116,8 +118,6 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   structure(list(obj = br$obj, nimble = br$model, f = br$f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       log_par = log_par),
-    args = list(data = data, constants = constants, inits = inits, sr_grid = sr_grid, integrate = integrate,
-      map = map, silent = silent, bayes = bayes, dcat_sum_one = dcat_sum_one),
     bayes = bayes, input = input,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
@@ -142,7 +142,7 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
   lower <- rep(-Inf, length(nm))
   upper <- rep(Inf, length(nm))
   m <- br$model
-  positive <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+  positive <- positive_dists
   for (v in setdiff(fixed, c(log_par, pd_par))) {
     if (!v %in% nm) next
     nodes <- m$expandNodeNames(v)
@@ -225,13 +225,15 @@ jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
   # 收斂碼報第一輪的（第二輪在 1e−14 常回 1，代表已到數值極限），第二輪的另存
   refine_code <- opt2$convergence
   if (is.finite(opt2$objective) && opt2$objective <= opt$objective) {
-    opt2$convergence <- opt$convergence
+    # 第一輪沒收斂（例如到 iter.max）而第二輪收斂時報 0，否則照第一輪
+    opt2$convergence <- if (opt$convergence != 0 && refine_code == 0) 0L else opt$convergence
     opt <- opt2
   }
   sec <- proc.time()[["elapsed"]] - t0
-  has_sr <- length(model$layers$sr) > 0 && is.null(model$args$integrate)
+  has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate)
   # 先只看先驗在格點外的機率（不警告），再決定要不要加寬重算
-  outside <- if (has_sr) suppressWarnings(check_sr_resolution(model, opt$par, check_range = FALSE)) else 0
+  res_sr <- if (has_sr) check_sr_resolution(model, opt$par) else NULL
+  outside <- if (has_sr) res_sr$max_outside else 0
   if (is.null(check_grid)) {
     # 後驗在格點外的機率 ≤ 先驗在格點外的機率 / p(y_i)：先驗的部分小於 1e-10 時不必重算
     # （預設 ±7 的格點配標準常態先驗是 2.6e-12）；非 dnorm 的先驗算不出來，照樣重算
@@ -239,7 +241,7 @@ jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
     check_grid <- has_sr && risky && sum(model$timing) < 10
   }
   check_grid <- isTRUE(check_grid) && has_sr
-  check_sr_resolution(model, opt$par, check_range = !check_grid)
+  if (has_sr) report_sr_resolution(res_sr, check_range = !check_grid)
   if (check_grid) check_sr_range(model, opt$par)
   new_fit(model, opt, sec, extra = list(refine_convergence = refine_code, n_nan_eval = n_nan_eval))
 }
@@ -248,7 +250,7 @@ jaba_ml <- function(model, start = NULL, control = list(), check_grid = NULL) {
 # 範圍外的先驗或後驗質量都會反映在差值上（例如全對、全錯的人很多時，後驗被推到格點邊緣）。
 # 代價是多建一次模式；預設只在建模少於 10 秒時做（jaba_ml 的 check_grid）
 check_sr_range <- function(model, par, widen = 0.5, tol = 0.01) {
-  sr_grid <- model$args$sr_grid
+  sr_grid <- model$input$sr_grid
   widen_one <- function(g) {
     g <- sort(g)
     step <- min(diff(g))
@@ -373,7 +375,8 @@ coef.jaba_bayes <- function(object, ...) {
 
 #' Standard errors for an ML fit
 #'
-#' Calls `RTMB::sdreport()` at the estimate and returns the estimates with
+#' Inverts the outer Hessian at the estimate (exact AD without a Laplace
+#' layer, numerical differences of the AD gradient with one) and returns the estimates with
 #' their standard errors on the scale of `model$obj$par`. For `log_par`
 #' variables the original-scale estimate `exp(est)` and its delta-method
 #' standard error `exp(est) * se` are added. With `bayes = TRUE` the curvature
@@ -448,8 +451,6 @@ summary.jaba_fit <- function(object, ...) {
   out
 }
 
-# sdreport 對 SR 與 Laplace 混用的模式會警告「Cannot mix inner and outer integration methods」；
-# 這只影響隨機效果的 SE（jaba 不報），固定參數的 SE 不受影響，所以只把這一則吞掉
 # 外層共變異 = Hessian 的反矩陣，和 sdreport(hessian.fixed = h)$cov.fixed 相同。
 # 不呼叫 sdreport：它另外重錄帶子並算隨機效果的部分，summary 用不到（TPPCM 2400 人實測占 5 秒）
 cov_from_hessian <- function(h) {
@@ -486,19 +487,8 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   free <- setdiff(seq_len(n_par), fixed_idx)
   se <- rep(NA_real_, n_par)
   if (length(free) == 0) return(list(se = se, boundary = integer(), ridge = integer()))
-  gr_free <- function(x) {
-    full <- par
-    full[free] <- x
-    as.numeric(obj$gr(full))[free]
-  }
   # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
-  h <- if (!is.null(h_full)) {
-    h_full[free, free, drop = FALSE]
-  } else {
-    h_ad <- ad_hessian(obj, par)
-    if (!is.null(h_ad)) h_ad[free, free, drop = FALSE] else scaled_hessian(gr_free, par[free])
-  }
-  h <- (h + t(h)) / 2
+  h <- if (!is.null(h_full)) h_full[free, free, drop = FALSE] else outer_hessian(obj, par, free)
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
     eg <- eigen(mat, symmetric = TRUE)
     small <- which(eg$values < cut)
@@ -543,34 +533,31 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
 # 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡
 scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) {
   n <- length(x)
-  g_at <- function(z) as.numeric(gr(z))
-  curvature <- function(k, step_k) {
+  # 一個步長的中心差分：整條梯度差（Hessian 的第 k 欄）與第 k 個元素的曲率。
+  # 選定步長後直接用存下的那一欄，不再多算兩次梯度（有 Laplace 時每次梯度都是一次內層最佳化）
+  diff_col <- function(k, step_k) {
     e <- replace(numeric(n), k, step_k)
-    abs(g_at(x + e)[k] - g_at(x - e)[k]) / (2 * step_k)
+    col <- (as.numeric(gr(x + e)) - as.numeric(gr(x - e))) / (2 * step_k)
+    list(col = col, curv = abs(col[k]))
   }
-  step0 <- start * pmax(abs(x), 1)
-  step <- step0
+  h <- matrix(0, n, n)
   for (k in seq_len(n)) {
-    s <- step0[k]
-    c_prev <- curvature(k, s)
-    settled <- FALSE
+    s <- start * max(abs(x[k]), 1)
+    first <- diff_col(k, s)
+    prev <- first
+    chosen <- first
     for (i in seq_len(max_shrink)) {
-      c_next <- curvature(k, s / 10)
-      if (!is.finite(c_prev) || !is.finite(c_next)) break
+      nxt <- diff_col(k, s / 10)
+      if (!is.finite(prev$curv) || !is.finite(nxt$curv)) break
       s <- s / 10
-      if (abs(c_next - c_prev) <= rel_tol * max(c_next, c_prev)) {
-        settled <- TRUE
+      if (abs(nxt$curv - prev$curv) <= rel_tol * max(nxt$curv, prev$curv)) {
+        chosen <- nxt
         break
       }
-      c_prev <- c_next
+      prev <- nxt
     }
-    step[k] <- if (settled) s else step0[k]
+    h[, k] <- chosen$col
   }
-  h <- vapply(seq_len(n), \(k) {
-    e <- replace(numeric(n), k, step[k])
-    (g_at(x + e) - g_at(x - e)) / (2 * step[k])
-  }, numeric(n))
-  h <- matrix(h, n, n)
   (h + t(h)) / 2
 }
 
@@ -583,11 +570,17 @@ ad_hessian <- function(obj, par) {
   (h + t(h)) / 2
 }
 
-# 外層參數的 Hessian：能用 AD 就用 AD，否則對 AD 梯度做 scaled_hessian
-outer_hessian <- function(obj, par) {
+# 外層參數的 Hessian（只取 free 這些參數）：能用 AD 就用 AD，否則對 AD 梯度做 scaled_hessian。
+# summary()、boundary_se() 與 AGHQ（outer_ff）都經過這裡或 ad_hessian()
+outer_hessian <- function(obj, par, free = seq_along(par)) {
   h <- ad_hessian(obj, par)
-  if (!is.null(h)) return(h)
-  h <- scaled_hessian(obj$gr, par)
+  if (!is.null(h)) return(h[free, free, drop = FALSE])
+  gr_free <- function(x) {
+    full <- par
+    full[free] <- x
+    as.numeric(obj$gr(full))[free]
+  }
+  h <- scaled_hessian(gr_free, par[free])
   invisible(obj$fn(par))
   h
 }
@@ -626,9 +619,10 @@ runaway_direction <- function(obj, par, free, vec, val, h, rise = 2, max_sd = 10
 # sr 格點相對於估計出的先驗 SD 太粗：中點求和失準，可能造出假的極值
 # （GLMM 的 σ 真值為 0、u 直接放 sr、格點 0.2：jaba_ml 停在 σ = 0.113，收斂碼 0，梯度 1e-5）
 # 只檢查 dnorm 先驗；SD 用估計值代入 nimble 模式算，檢查完把模式的值還原
-check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, check_range = TRUE) {
+# 回傳先驗在格點外的最大機率（非 dnorm 先驗時是 NA）與兩類警告訊息；警告由 report_sr_resolution() 發出
+check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
   sr <- model$layers$sr
-  if (length(sr) == 0 || !is.null(model$args$integrate)) return(invisible(NULL))
+  if (length(sr) == 0 || !is.null(model$input$integrate)) return(NULL)
   m <- model$nimble
   vals <- jaba_values(structure(list(model = model, par = par), class = "jaba_fit"))
   old <- lapply(setNames(names(vals), names(vals)), \(v) m[[v]])
@@ -642,12 +636,12 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, ch
   })
   det_nodes <- m$getParents(unique(unlist(probe)), determOnly = TRUE, upstream = TRUE)
   if (length(det_nodes) > 0) m$calculate(m$topologicallySortNodes(det_nodes))
-  sr_grid <- model$args$sr_grid
+  sr_grid <- model$input$sr_grid
   msgs <- character()
   msgs_range <- character()
   max_outside <- 0
   for (v in sr) {
-    grid <- if (is.list(sr_grid)) sr_grid[[v]] else sr_grid
+    grid <- sr_grid_of(model$input$sr_grid, v)
     if (is.null(grid) || length(grid) < 2) next
     step <- min(diff(sort(grid)))
     nodes <- probe[[v]]
@@ -664,29 +658,33 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, ch
     # 先驗在格點範圍外的機率：SR 只在 [min(grid), max(grid)] 上加總，範圍外的部分直接丟掉
     outside <- stats::pnorm(min(grid), means, sds) + stats::pnorm(max(grid), means, sds, lower.tail = FALSE)
     max_outside <- max(max_outside, outside)
-    if (check_range && max(outside) > tol_outside) {
+    if (max(outside) > tol_outside) {
       worst <- which.max(outside)
       msgs_range <- c(msgs_range, sprintf("`%s` (prior mean %.3g and SD %.3g at the estimate put %.2g of the mass outside [%g, %g])",
         v, means[worst], sds[worst], outside[worst], min(grid), max(grid)))
     }
   }
-  if (length(msgs) > 0) {
-    warning(paste0("jaba_ml: the sr grid is coarse relative to the prior SD of ", paste(msgs, collapse = ", "),
+  list(max_outside = max_outside, msgs = msgs, msgs_range = msgs_range)
+}
+
+report_sr_resolution <- function(res, check_range = TRUE) {
+  if (is.null(res)) return(invisible(NULL))
+  if (length(res$msgs) > 0) {
+    warning(paste0("jaba_ml: the sr grid is coarse relative to the prior SD of ", paste(res$msgs, collapse = ", "),
       ". The grid sum is then inaccurate and can create a spurious optimum. Write the effect non-centered ",
       "(z ~ dnorm(0, 1) in `sr` and u <- sigma * z), use a finer `sr_grid`, or move it to `random`."), call. = FALSE)
   }
-  if (length(msgs_range) > 0) {
-    warning(paste0("jaba_ml: the sr grid range is too narrow for ", paste(msgs_range, collapse = ", "),
+  if (check_range && length(res$msgs_range) > 0) {
+    warning(paste0("jaba_ml: the sr grid range is too narrow for ", paste(res$msgs_range, collapse = ", "),
       ". The grid sum drops that mass, which biases the likelihood and pulls the SD estimate down. Write the effect ",
       "non-centered (z ~ dnorm(0, 1) in `sr` and u <- mu + sigma * z), or widen `sr_grid`."), call. = FALSE)
   }
-  # 先驗在格點外的最大機率（有非 dnorm 的先驗時是 NA）：jaba_ml 用它決定要不要做加寬重算的檢查
-  invisible(max_outside)
+  invisible(NULL)
 }
 
 #' Posterior class probabilities of a marginalized index node
 #'
-#' Evaluated at the estimate of a `jaba_fit`, or at the posterior mode of a
+#' Evaluated at the estimate of a `jaba_fit`, or at the mode used by a
 #' `jaba_bayes` (a plug-in value, not averaged over the outer posterior).
 #'
 #' @param fit A `jaba_fit` or `jaba_bayes` whose model used `marginalize`.
