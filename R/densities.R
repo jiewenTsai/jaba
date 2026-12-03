@@ -52,6 +52,18 @@ vec_dist <- list(
   dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
   dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
+  # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo）：nu 偏態、tau 尾部（tau < 1 厚尾）
+  dshash = function(x, mu, sigma, nu, tau) {
+    z <- (x - mu) / sigma
+    s <- tau * asinh(z) - nu
+    log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
+  },
+  # 非對稱 Laplace（Yu & Moyeed 2001）：mu 是 tau 分量，貝氏分量迴歸的概似。
+  # 在 x = mu 不可微：ML 的梯度在那裡不連續（同 rq 的檢查函數），貝氏外層（MCMC）沒有這個問題
+  dald = function(x, mu, sigma, tau) {
+    u <- (x - mu) / sigma
+    log(tau) + log(1 - tau) - log(sigma) - 0.5 * (abs(u) + (2 * tau - 1) * u)
+  },
   dflat = function(x) 0 * x,
   dhalfflat = function(x) 0 * x,
   dcat = function(x, prob) log(prob[x]) - log(sum(prob)),
@@ -145,3 +157,63 @@ vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
   RTMB::dmvnorm(xc, 0 * mean, sig, log = TRUE)
 }
 
+
+# ---- nimble 不認得的 jaba 分配：剖析前登記給 nimble（只用來剖析，jaba 不執行也不編譯它們） ----
+jaba_only_dists <- list(
+  dshash = list(BUGSdist = "dshash(mu, sigma, nu, tau)",
+    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "nu = double(0)", "tau = double(0)")),
+  dald = list(BUGSdist = "dald(mu, sigma, tau)",
+    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "tau = double(0)"))
+)
+
+# 程式碼用到 jaba 自己的分配時，在 globalenv 定義 nimbleFunction 並登記（每個名稱只做一次）
+ensure_jaba_dists <- function(code) {
+  used <- intersect(names(jaba_only_dists), all.names(code))
+  for (nm in used) {
+    known <- tryCatch({
+      nimble::getDistributionInfo(nm)
+      TRUE
+    }, error = function(e) FALSE)
+    if (known) next
+    fns <- jaba_nimble_fns[[nm]]()
+    assign(nm, fns$d, envir = globalenv())
+    assign(sub("^d", "r", nm), fns$r, envir = globalenv())
+    suppressMessages(nimble::registerDistributions(jaba_only_dists[nm], verbose = FALSE, userEnv = globalenv()))
+  }
+  invisible(used)
+}
+
+# nimbleFunction 版本（nimble 剖析與 simulate 用；jaba 的目標函數用上面的 vec_dist）
+jaba_nimble_fns <- list(
+  dshash = function() list(
+    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), nu = double(0),
+                                             tau = double(0), log = integer(0, default = 0)) {
+      returnType(double(0))
+      z <- (x - mu) / sigma
+      s <- tau * asinh(z) - nu
+      lp <- log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
+      if (log) return(lp)
+      return(exp(lp))
+    }),
+    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), nu = double(0),
+                                             tau = double(0)) {
+      returnType(double(0))
+      r <- rnorm(1, 0, 1)
+      return(mu + sigma * sinh((asinh(r) + nu) / tau))
+    })),
+  dald = function() list(
+    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), tau = double(0),
+                                             log = integer(0, default = 0)) {
+      returnType(double(0))
+      u <- (x - mu) / sigma
+      lp <- log(tau) + log(1 - tau) - log(sigma) - 0.5 * (abs(u) + (2 * tau - 1) * u)
+      if (log) return(lp)
+      return(exp(lp))
+    }),
+    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), tau = double(0)) {
+      returnType(double(0))
+      p <- runif(1, 0, 1)
+      if (p < tau) return(mu + sigma * log(p / tau) / (1 - tau))
+      return(mu - sigma * log((1 - p) / (1 - tau)) / tau)
+    }))
+)

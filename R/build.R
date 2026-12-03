@@ -15,6 +15,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # .classTable 也會快取一份；不清掉會留在使用者的工作區，每個模式約 4 MB 回收不了。
   # 模式物件被回收後，下一次建模式時用 removeClass() 連快取一起移除（rm() 清不到快取）
   remove_pending_classes()
+  ensure_jaba_dists(code)
   class_before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
   m <- suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
     check = FALSE, calculate = FALSE, userEnv = globalenv()))
@@ -758,6 +759,8 @@ dist_cdf <- function(dist, args, q, d, what) {
     dexp = , dexp_nimble = call("pexp", q, args$rate),
     dweib = call("pweibull", q, args$shape, args$scale),
     dbeta = call("pbeta", q, args$shape1, args$shape2),
+    dshash = call("pnorm", call("sinh", call("-", call("*", args$tau, call("asinh",
+      call("/", call("-", q, args$mu), args$sigma))), args$nu))),
     stop("jaba: ", what, " is not supported for ", dist, ": ", deparse(d$code)[1], call. = FALSE))
 }
 

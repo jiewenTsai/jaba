@@ -278,6 +278,15 @@ rewritten to nimble's form, and the density is divided by F(U) − F(L) (`dnorm`
 mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
 ```
 
+Two densities that BUGS does not have are built in; jaba registers them with nimble the first time the code uses them:
+
+- `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.
+- `y ~ dald(mu, sigma, tau)`: the asymmetric Laplace distribution, whose location `mu` is the `tau` quantile. It is the likelihood of Bayesian quantile regression (Yu & Moyeed 2001). The density has a kink at `y = mu`. Under ML, the location estimate minimizes the check loss, as `quantreg::rq()` does, but the objective has corners there. With `bayes = TRUE`, use `jaba_mcmc()`.
+
+Exploratory factor analysis: fit the model with any identified unrotated loading matrix, for example zeros above the diagonal (`lam[1, 2] <- 0`, ...) and independent standard normal factors. Then rotate it with `jaba_rotate(fit, "lam", resid_sd = "s", method = "geomin")`. The likelihood does not depend on the rotation, so the fit and its indices equal Mplus `TYPE = EFA`. The rotation uses GPArotation, with random starts and Mplus's geomin epsilon. Its standard errors use the delta method: a numerical Jacobian of the rotated solution, restarted from the solution's own rotation, times the observed-information covariance. On Mplus UG 4.1 (3 factors) the loadings, factor correlations, residual variances and all their SEs equal Mplus to the third decimal. On Holzinger–Swineford they equal `lavaan::efa(information = "observed")`. Not tested yet: categorical EFA (factors in `sr`) and ESEM (target rotation, which needs a target matrix that `jaba_rotate()` does not pass on yet).
+
+Cox regression is written as the counting-process Poisson model of the BUGS *Leuk* example. It has one row per person and event time in the risk set, `dn[r] ~ dpois(exp(b * x[id[r]] + lh[k[r]]))`, with the log baseline hazard increments `lh` in `fixed`. The estimates of `b` and their SEs equal `survival::coxph(ties = "breslow")`. The maximized log-likelihood is the partial log-likelihood + Σ d_k log d_k − D. A frailty term goes in `random`.
+
 Comparison tutorials against other packages (tppcm/TAM, birtRcpp, birt, kits), with
 estimates, standard errors and time, are in [`tutorials/`](tutorials/README.md).
 

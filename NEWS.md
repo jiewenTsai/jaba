@@ -1,5 +1,16 @@
 # jaba (development version)
 
+- `jaba_rotate()`: EFA rotation (geomin, oblimin, varimax, ...) with
+  delta-method SEs; equal to Mplus UG 4.1 and lavaan::efa (observed
+  information).
+- `dshash()` (sinh-arcsinh, = gamlss SHASHo, with its CDF for `T()` and
+  censoring) and `dald()` (asymmetric Laplace, Bayesian quantile regression),
+  registered with nimble automatically.
+- Tests: Cox regression as a counting-process Poisson model (= coxph,
+  Breslow), MNLFA (= the mnlfa package; jaba 4 s against 162 s).
+- `jaba_values()` returns elements set by declarations (`lam[1, 2] <- 0`)
+  instead of `NA`.
+
 - Censored data: `c[i] ~ dinterval(y[i], cut)` with `NA` in `y` for the
   censored rows (equals survreg and Mplus UG 3.2).
 - `jaba_fit_indices(x = )`: saturated model conditional on covariates

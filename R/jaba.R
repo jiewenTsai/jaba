@@ -358,6 +358,19 @@ jaba_values <- function(fit) {
     }
     out[[v]] <- val
   }
+  # 有確定性宣告的元素（例如 lam[1, 2] <- 0，其餘元素估計）：nimble 沒算過它們，值是 NA。
+  # 把估計值放進 nimble 模式、算這些節點、讀回，再還原模式原本的值
+  det_nodes <- unlist(lapply(names(out), \(v) {
+    nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
+    nd[m$isDeterm(nd)]
+  }))
+  if (length(det_nodes) > 0) {
+    old <- lapply(setNames(names(out), names(out)), \(v) m[[v]])
+    on.exit(for (v in names(old)) m[[v]] <- old[[v]], add = TRUE)
+    for (v in names(out)) m[[v]] <- out[[v]]
+    m$calculate(m$expandNodeNames(det_nodes))
+    for (v in names(out)) out[[v]] <- m[[v]]
+  }
   out
 }
 
