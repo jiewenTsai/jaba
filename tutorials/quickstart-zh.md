@@ -13,7 +13,7 @@ jaba 讓你用 BUGS 語法（和 JAGS、R2jags 一樣）寫模式，然後估計
 | 潛在變數 | 每個人（或每一組）各有一個、沒有觀測到的量，例如 IRT 的能力 θ、多層次模式的隨機截距、潛在類別。人數越多，它就越多 |
 | 積分掉 | 不去估計每個人的潛在變數，而是對它所有可能的值取平均，只留下參數。lmer() 和 mirt 也是這樣做 |
 | ML（最大概似法） | 找出讓資料出現機率最大的參數值。`lm()`、`lmer(REML = FALSE)`、`mirt()` 都是 ML |
-| 先驗 | BUGS 裡每個未知數都要有一行 `~` 描述它的分配。在 ML 之下，參數的先驗只用到「範圍」（例如 `sigma ~ dunif(0, 100)` 表示 sigma 是正的），數值本身不用；換成貝氏估計（第 4 節）才會用到 |
+| 先驗 | 參數的分配，寫成 `b0 ~ dnorm(0, sd = 100)`。在 ML 之下只用到「範圍」（例如 sigma 是正的），數值本身不用；換成貝氏估計（第 4 節）才會用到。**可以不寫**，jaba 會補上預設的（見第 1 節最後） |
 
 ## 1. 第一個例子：迴歸
 
@@ -51,6 +51,38 @@ jaba ML fit: -logLik 74.326169, convergence 0, max |gradient| 2.4e-05, 0.00 s
 1. **一個 list 放全部**：資料、共變數、人數 N 都放進同一個 list。jaba 自己分辨哪些是資料（出現在 `~` 左邊的）。因子（factor）會自動轉成 1, 2, 3, … 的整數代碼。
 2. **不用給起始值**（inits）。jaba 從先驗挑一個合理的值。估計不收斂時，再自己給：`jaba_ml(code, dat, inits = list(b0 = 20))`。
 3. **常態分配一律寫 `sd =`**：BUGS 的 `dnorm(0, 1)` 第二個數是**精準度**（1/變異數），不是標準差。寫 `dnorm(0, sd = 1)` 最不會弄錯。
+
+### 先驗可以不寫
+
+上面的 `b0 ~ dnorm(0, sd = 100)` 這幾行可以整段省略，jaba 會看參數出現在哪裡，補上預設的先驗，並印出來：
+
+```r
+code <- nimbleCode({
+  for (i in 1:N) {
+    mpg[i] ~ dnorm(b0 + b1 * wt[i] + b2 * hp[i], sd = sigma)
+  }
+})
+fit <- jaba_ml(code, dat)
+fit
+```
+
+```
+  priors added (none written in the code; used only for their range under ML):
+    b0 ~ dnorm(0, sd = 60.3)   # wide normal: 10 x scale 6.03
+    ...
+    sigma ~ dpc_sd(6.03, 0.01)   # PC prior: P(sigma > 6.03) = 0.01
+```
+
+| 參數出現在哪裡 | 補上的先驗 |
+|---|---|
+| 分配的 `sd =`（標準差） | PC prior（Simpson 等人 2017，INLA 推薦的）：標準差超過 U 的機率是 1% |
+| `dnorm(0, tau)` 的第二個位置（精準度） | 同一個 PC prior，換算到精準度 |
+| 其他（係數、截距） | 很寬的常態 N(0, sd = 10 U) |
+| `dbern()`、`dbin()` 的機率 | Uniform(0, 1) |
+| `dcat()` 的類別比例 | Dirichlet(1, …, 1) |
+
+U 是資料的尺度：反應變數是常態時，U 是它的標準差（這裡 mpg 的 SD 是 6.03）；logit、Poisson 這類模式，U 是 1。
+ML 的結果不受影響（只用到「標準差是正的」這種範圍）。貝氏估計會用到它們；想用自己的先驗，就照 BUGS 寫出來，自己寫的一律優先。
 
 ## 2. 有潛在變數的模式
 
@@ -227,10 +259,72 @@ z 是離散的，jaba 對兩類直接加總（不是近似）。
 
 ## 4. 貝氏估計
 
-同一份程式，`jaba_ml` 換成：
+ML 給每個參數一個最佳值和標準誤。貝氏估計給每個參數一整個**後驗分配**：在看過資料之後，參數可能落在哪裡、可能性多大。這時先驗的**數值**會被用到，所以要寫你真的相信的先驗（例如 `sd = 100` 表示「幾乎沒有意見」）。
 
-- `jaba_elgm(code, dat, latent = "theta")`：用求積近似參數的後驗分配。這時先驗的**數值**會被用到。
-- `jaba_mcmc(code, dat, latent = "theta")`：MCMC 抽樣。
+同一份程式，同樣的引數，把 `jaba_ml` 換成下面兩個之一：
+
+| 函數 | 怎麼算後驗 | 什麼時候用 |
+|---|---|---|
+| `jaba_elgm(code, dat)` | 在後驗最高點附近放一些點直接算（求積），不抽樣 | 平常用這個：快，結果固定，每次都一樣 |
+| `jaba_mcmc(code, dat)` | 抽樣：預設 4 條鏈的 random-walk Metropolis | 檢查 `jaba_elgm()` 的結果，或後驗很不對稱時 |
+
+名稱裡的 ELGM 是這種方法的名字（extended latent Gaussian model，Stringer 等人 2023），輸出標題會寫 `ELGM, AGHQ (k = 3)`：AGHQ 是它放點的方式（適應性高斯–厄米特求積）。不用記，當成「快的貝氏」就好。
+
+`jaba_mcmc()` 和 JAGS 不一樣：JAGS 連每個人的潛在變數都抽，jaba 只抽參數，潛在變數一樣是積分掉的，所以鏈短很多也夠。
+
+```r
+fit_b <- jaba_elgm(code_ri, dat_ri)
+fit_b
+```
+
+```
+jaba ELGM, AGHQ (k = 3)
+  log evidence log p(y) -918.3841 (includes the priors)
+   par   mean      sd    q025   q500   q975
+    b0 251.38 10.1122 231.531 251.35 271.23
+    b1  10.47  0.8055   8.882  10.47  12.05
+ sigma  31.24  1.7380  27.957  31.18  34.77
+   tau  39.87  7.2689  27.369  39.22  55.89
+```
+
+（`code_ri`、`dat_ri` 是 sleepstudy 只有隨機截距的版本。）
+
+- `mean`、`sd`：後驗平均和後驗標準差，相當於 ML 的估計值和標準誤。
+- `q025`、`q975`：95% 可信區間的兩端；`q500` 是中位數。
+- `log evidence`：比較兩個貝氏模式用，越大越好。
+
+**正值參數**（例如 2PL 的 a，先驗是 `dlnorm`、`dgamma` 這類）在 log 尺度估計，主表印成 `log(a[1])`。下面會多印一張原尺度的表：
+
+```
+  on the original scale (mean and SD of v itself, not exp of the log-scale mean):
+  par   mean     sd   q025   q500  q975
+ a[1] 0.9781 0.1505 0.6775 0.9681 1.359
+```
+
+要報 a 就用這張表。不要自己把 `log(a[1])` 的平均取 `exp()`：那不是 a 的後驗平均（兩者差一點，後驗越寬差越多）。
+
+**參數很多時**（超過 6 個，例如 5 題的 2PL 有 10 個），每一維放 3 個點會變成 3¹⁰ = 59,049 點，太慢。jaba 會自動改用稀疏格點（只要兩三百點），並印出一行說明；這時區間是從抽樣補上的。
+
+**MCMC 的收斂**：`jaba_mcmc()` 的輸出多兩欄：
+
+- `ess`（有效樣本數）：4 條鏈合起來，至少 400。
+- `rhat`：4 條鏈是否一致，要小於 1.01。
+
+不夠時輸出會提醒，加大 `iter`：`jaba_mcmc(code, dat, iter = 20000)`。要畫軌跡圖：`plot(fit$draws[fit$chain == 1, 1], type = "l")`。
+
+### 同一個模式用好幾種方法估計
+
+每次呼叫 `jaba_ml(code, dat)` 都會重新建模（大模式要幾秒）。要用同一個模式比較好幾種方法時，先用 `jaba()` 建一次：
+
+```r
+mod <- jaba(code, dat, latent = "theta")   # 只建模，不估計
+mod                                         # 看每個未知數怎麼處理
+fit_ml <- jaba_ml(mod)
+fit_b <- jaba_elgm(mod)                     # 會說明它加上先驗重建了一次
+```
+
+`jaba()` 的引數和 `jaba_ml()` 完全一樣，差別只在**不估計**：印出來最後一行會寫 `not fitted yet`。
+ML 和貝氏的目標函數不同（貝氏要加上先驗），所以 `jaba_elgm(mod)` 會用同樣的設定再建一次（印出 `rebuilding the model with bayes = TRUE`）。
 
 ## 5. 自己指定積分方法（進階，可以跳過）
 

@@ -8,7 +8,7 @@ test_that("MH matches the closed-form Poisson-gamma posterior", {
   })
   md <- jaba(code_pg, data = list(y = y_cnt), constants = list(N = length(y_cnt)),
     inits = list(lambda = 3), fixed = "lambda", log_par = "lambda", bayes = TRUE)
-  fit <- jaba_mcmc(md, iter = 9000, warmup = 1000)
+  fit <- jaba_mcmc(md, iter = 9000, warmup = 1000, chains = 1)
   shape_post <- 2 + sum(y_cnt)
   rate_post <- 1 + length(y_cnt)
   # log λ 的事後平均與 SD（Gamma 的 log 矩）

@@ -1,0 +1,148 @@
+# 預設先驗：BUGS 碼裡沒有寫 `~` 的未知數，jaba 補上（自己寫的先驗一律優先；只在簡易介面）
+# - 標準差（分配的 sd =）：PC prior（Simpson et al. 2017），P(sigma > U) = 0.01
+# - 精準度（dnorm 的第二個位置或 tau =）：同一個 PC prior 換算到精準度（INLA 的 pc.prec）
+# - 係數、平均：N(0, sd = 10 U)
+# - 機率（dbern、dbin 的 prob）：Uniform(0, 1)；類別比例（dcat 的 prob）：Dirichlet(1, ..., 1)
+# U：這個參數影響到的資料若是常態（dnorm、dt），取那些資料的 SD；否則 1（logit、log 等連結的線性預測量尺度）
+# ML 只用到先驗的範圍（例如標準差是正的），數值要到 jaba_elgm()／jaba_mcmc() 才用到
+
+# 宣告過的變數（`~` 或 `<-` 的左邊）與迴圈索引
+declared_names <- function(code) {
+  out <- character()
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    head <- e[[1]]
+    if (identical(head, as.name("~")) || identical(head, as.name("<-"))) {
+      out <<- c(out, all.vars(e[[2]])[1])
+      return(invisible())
+    }
+    if (identical(head, as.name("for"))) out <<- c(out, as.character(e[[2]]))
+    for (a in as.list(e)[-1]) walk(a)
+  }
+  walk(code)
+  unique(out)
+}
+
+# 未知數出現在分配的哪個位置：sd、精準度、變異數、機率、類別比例，或其他（係數）
+prior_roles <- function(code, vars) {
+  roles <- setNames(rep("coef", length(vars)), vars)
+  positional <- list(dnorm = c("mean", "tau"), dlnorm = c("meanlog", "taulog"), dt = c("mu", "tau", "df"),
+    dlogis = c("location", "tau"), dbern = "prob", dbin = c("prob", "size"), dcat = "prob")
+  bare <- function(a) {
+    if (is.name(a)) return(as.character(a))
+    if (is.call(a) && identical(a[[1]], as.name("[")) && is.name(a[[2]])) return(as.character(a[[2]]))
+    NA_character_
+  }
+  rank <- c(coef = 0, prob = 1, simplex = 1, var = 2, prec = 2, sd = 3)
+  set_role <- function(v, r) {
+    if (rank[[r]] > rank[[roles[[v]]]]) roles[[v]] <<- r
+  }
+  arg_role <- function(dist, nm) {
+    if (nm %in% c("sd", "sdlog", "sigma")) return("sd")
+    if (nm %in% c("tau", "taulog")) return("prec")
+    if (nm == "var") return("var")
+    if (dist == "dcat" && nm == "prob") return("simplex")
+    if (nm == "prob") return("prob")
+    "coef"
+  }
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("~"))) {
+      rhs <- e[[3]]
+      if (is.call(rhs) && identical(rhs[[1]], as.name("T"))) rhs <- rhs[[2]]
+      if (!is.call(rhs)) return(invisible())
+      dist <- as.character(rhs[[1]])
+      args <- as.list(rhs)[-1]
+      nms <- names(args)
+      if (is.null(nms)) nms <- rep("", length(args))
+      pos <- positional[[dist]]
+      n_pos <- 0
+      for (k in seq_along(args)) {
+        nm <- nms[k]
+        if (nm == "") {
+          n_pos <- n_pos + 1
+          nm <- if (n_pos <= length(pos)) pos[n_pos] else ""
+        }
+        v <- bare(args[[k]])
+        if (is.na(v) || !v %in% vars) next
+        set_role(v, arg_role(dist, nm))
+      }
+      return(invisible())
+    }
+    for (a in as.list(e)[-1]) walk(a)
+  }
+  walk(code)
+  roles
+}
+
+# 參數 v 影響到的資料是常態時，用資料的 SD 當尺度 U，否則 1
+prior_scale <- function(m, v, data) {
+  deps <- tryCatch(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE), error = function(e) character())
+  if (length(deps) == 0) return(1)
+  dists <- unique(vapply(deps, m$getDistribution, character(1)))
+  if (!all(dists %in% c("dnorm", "dt"))) return(1)
+  dvars <- unique(sub("\\[.*$", "", deps))
+  vals <- unlist(lapply(data[intersect(dvars, names(data))], as.numeric))
+  s <- stats::sd(vals, na.rm = TRUE)
+  if (is.finite(s) && s > 0) signif(s, 3) else 1
+}
+
+# 沒有先驗的未知數（不在資料、常數、迴圈裡，也沒有宣告）
+undeclared_unknowns <- function(code, data, constants) {
+  given <- c(names(data), names(constants), loop_size_names(code))
+  setdiff(all.vars(code), c(declared_names(code), given))
+}
+
+# 補上的先驗：BUGS 文字（向量用迴圈）、要加的常數、給使用者看的說明
+default_priors <- function(code, m, data, vars) {
+  roles <- prior_roles(code, vars)
+  bad <- names(roles)[roles == "var"]
+  if (length(bad) > 0) {
+    stop(sprintf("jaba: %s is a variance (`var =`) without a prior; write its prior, or use `sd =`",
+      paste(bad, collapse = ", ")), call. = FALSE)
+  }
+  lines <- character()
+  shown <- character()
+  extra <- list()
+  for (v in vars) {
+    val <- m[[v]]
+    dims <- if (is.null(dim(val))) length(val) else dim(val)
+    u <- prior_scale(m, v, data)
+    role <- roles[[v]]
+    rhs <- switch(role,
+      sd = sprintf("dpc_sd(%s, 0.01)", format(u)),
+      prec = sprintf("dpc_prec(%s, 0.01)", format(u)),
+      prob = "dunif(0, 1)",
+      simplex = sprintf("ddirch(jaba_alpha_%s[1:%d])", v, dims[1]),
+      coef = sprintf("dnorm(0, sd = %s)", format(10 * u)))
+    note <- switch(role,
+      sd = sprintf("PC prior: P(%s > %s) = 0.01", v, format(u)),
+      prec = sprintf("PC prior: P(1 / sqrt(%s) > %s) = 0.01", v, format(u)),
+      prob = "probability",
+      simplex = "class proportions",
+      coef = sprintf("wide normal: 10 x scale %s", format(u)))
+    if (role == "simplex") {
+      extra[[paste0("jaba_alpha_", v)]] <- rep(1, dims[1])
+      lines <- c(lines, sprintf("%s[1:%d] ~ %s", v, dims[1], rhs))
+      shown <- c(shown, sprintf("%s[1:%d] ~ ddirch(rep(1, %d))   # %s", v, dims[1], dims[1], note))
+      next
+    }
+    if (length(dims) == 1 && dims == 1 && is.null(dim(val))) {
+      lines <- c(lines, sprintf("%s ~ %s", v, rhs))
+      shown <- c(shown, sprintf("%s ~ %s   # %s", v, rhs, note))
+      next
+    }
+    idx <- paste0("jaba_i", seq_along(dims))
+    loops <- paste(sprintf("for (%s in 1:%d) {", idx, dims), collapse = " ")
+    lines <- c(lines, sprintf("%s %s[%s] ~ %s %s", loops, v, paste(idx, collapse = ", "), rhs,
+      strrep("}", length(dims))))
+    shown <- c(shown, sprintf("%s[%s] ~ %s   # %s", v, paste(sprintf("1:%d", dims), collapse = ", "), rhs, note))
+  }
+  list(lines = lines, shown = shown, constants = extra)
+}
+
+# BUGS 碼的 { ... } 後面接上新的宣告
+append_code <- function(code, lines) {
+  extra <- parse(text = paste0("{\n", paste(lines, collapse = "\n"), "\n}"))[[1]]
+  as.call(c(as.list(code), as.list(extra)[-1]))
+}

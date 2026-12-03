@@ -122,8 +122,28 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     sr_adaptive = sr_adaptive, why = why)
 }
 
-# fixed 變數缺起始值的元素：依先驗挑一個在支撐內的值
-fill_inits <- function(m, fixed) {
+# 在乘積裡當一個因子的變數（例如 a[j] * (theta[p] - b[j])）：起始值 0 會讓整項和梯度都是 0（2PL 卡在 a = 0）
+product_factors <- function(code) {
+  out <- character()
+  factor_name <- function(a) {
+    if (is.call(a) && identical(a[[1]], as.name("("))) a <- a[[2]]
+    if (is.name(a)) return(as.character(a))
+    if (is.call(a) && identical(a[[1]], as.name("[")) && is.name(a[[2]])) return(as.character(a[[2]]))
+    NA_character_
+  }
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("*")) && length(e) == 3) {
+      out <<- c(out, stats::na.omit(c(factor_name(e[[2]]), factor_name(e[[3]]))))
+    }
+    for (a in as.list(e)[-1]) walk(a)
+  }
+  walk(code)
+  unique(out)
+}
+
+# fixed 變數缺起始值的元素：依先驗挑一個在支撐內的值；乘積因子（mult）中心在 0 的改從 1 開始
+fill_inits <- function(m, fixed, mult = character()) {
   for (v in fixed) {
     nodes <- stoch_unobserved(m, v)
     for (nd in nodes) {
@@ -146,7 +166,8 @@ fill_inits <- function(m, fixed) {
         dt = ,
         dlogis = {
           mu <- param(if (dist == "dnorm") "mean" else if (dist == "dt") "mu" else "location")
-          if (is.finite(mu)) mu else 0
+          if (!is.finite(mu)) mu <- 0
+          if (mu == 0 && v %in% mult) 1 else mu
         },
         if (dist %in% positive_dists) 1 else 0)
       if (is.matrix(cur) && !is.matrix(val)) val <- matrix(val, nrow(cur), ncol(cur))
@@ -189,6 +210,10 @@ describe_layers <- function(model) {
   line(sr_label, lay$sr)
   line("integrated out (Laplace):", lay$random)
   line("summed over classes:", lay$marginalize)
+  if (length(model$auto$priors) > 0) {
+    cat("  priors added (none written in the code; used only for their range under ML):\n")
+    for (p in model$auto$priors) cat("    ", p, "\n", sep = "")
+  }
   auto_latent <- setdiff(names(why), unlist(model$input$latent, use.names = FALSE))
   if (length(auto_latent) > 0) {
     for (v in auto_latent) cat(sprintf("    (%s is latent because %s)\n", v, why[[v]]))

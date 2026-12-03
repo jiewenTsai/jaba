@@ -8,7 +8,7 @@ jaba_elgm(
   model,
   data = NULL,
   ...,
-  k = 3,
+  k = NULL,
   grid = c("product", "sparse"),
   start = NULL,
   control = list(),
@@ -23,9 +23,12 @@ model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 \item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
 
 \item{k}{Quadrature points per dimension (product grid) or level (sparse
-grid).}
+grid). Default 3.}
 
-\item{grid}{\code{"product"} (default) or \code{"sparse"}.}
+\item{grid}{\code{"product"} or \code{"sparse"}. When neither \code{k} nor \code{grid} is
+given, the product grid is used up to 6 outer parameters (729 points) and
+the sparse grid beyond (with a message); the sparse grid gives means and
+SDs, and the quantiles are then filled in from SIR draws.}
 
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
@@ -67,5 +70,6 @@ moments only; for intervals use \code{jaba_draws()}.
 }
 
 The summary is on the scale of \code{model$obj$par}: \code{log_par} variables appear
-as \code{log(v)}. \verb{$log_ml} is the log evidence log p(y), priors included.
+as \code{log(v)}; \verb{$summary_orig} (also printed) gives them on the original
+scale, with the posterior mean and SD of \code{v} itself. \verb{$log_ml} is the log evidence log p(y), priors included.
 }

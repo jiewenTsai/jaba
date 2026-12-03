@@ -17,9 +17,12 @@ The expectation (a vector of the length of \code{f()}'s value).
 \description{
 Computes \code{E[f(par) | y]} with the quadrature of a \code{jaba_elgm()} fit (product
 or sparse grid), where \code{par} is the outer parameter vector on the scale of
-\code{model$obj$par}, named as in \code{model$obj$par}. \code{f} may return a vector.
+\code{model$obj$par}, named by the summary labels (for example \code{b[2]},
+\code{log(a[1])}). \code{f} may return a vector.
 }
 \details{
 The scale is that of \code{model$obj$par}: a \code{log_par} parameter \code{v} arrives as
-log(v) under the name \code{v} (the summary labels it \code{log(v)}).
+log(v), under the name \code{log(v)}. So the posterior mean of \code{a[1]} is
+\verb{jaba_moment(fit, \\(p) exp(p[["log(a[1])"]]))}, not \code{exp()} of the mean of
+\code{log(a[1])}.
 }

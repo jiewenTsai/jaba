@@ -19,6 +19,10 @@ model_or_build <- function(model, data, args, caller, bayes = FALSE) {
 as_bayes <- function(model, caller) {
   if (!inherits(model, "jaba_model")) stop(caller, ": `model` must come from jaba()", call. = FALSE)
   if (isTRUE(model$bayes)) return(model)
+  if (identical(model$source$type, "rtmb")) {
+    stop(caller, ": this jaba_rtmb() model has no priors; give a function that adds them and bayes = TRUE",
+      call. = FALSE)
+  }
   if (is.null(model$input)) {
     stop(caller, ": rebuild the model with jaba(..., bayes = TRUE) so the objective includes the priors",
       call. = FALSE)
@@ -53,15 +57,19 @@ as_bayes <- function(model, caller) {
 #'   moments only; for intervals use `jaba_draws()`.
 #'
 #' The summary is on the scale of `model$obj$par`: `log_par` variables appear
-#' as `log(v)`. `$log_ml` is the log evidence log p(y), priors included.
+#' as `log(v)`; `$summary_orig` (also printed) gives them on the original
+#' scale, with the posterior mean and SD of `v` itself. `$log_ml` is the log evidence log p(y), priors included.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
 #'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
 #'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
 #' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
 #' @param k Quadrature points per dimension (product grid) or level (sparse
-#'   grid).
-#' @param grid `"product"` (default) or `"sparse"`.
+#'   grid). Default 3.
+#' @param grid `"product"` or `"sparse"`. When neither `k` nor `grid` is
+#'   given, the product grid is used up to 6 outer parameters (729 points) and
+#'   the sparse grid beyond (with a message); the sparse grid gives means and
+#'   SDs, and the quantiles are then filled in from SIR draws.
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
 #' @param control Extra `nlminb()` settings for finding the mode.
@@ -70,14 +78,65 @@ as_bayes <- function(model, caller) {
 #'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
 #'   and `jaba_moment()` on it.
 #' @export
-jaba_elgm <- function(model, data = NULL, ..., k = 3, grid = c("product", "sparse"), start = NULL,
+jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
                       control = list(), max_points = 1e5) {
+  auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
   model <- model_or_build(model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
+  d <- length(model$obj$par)
+  if (is.null(k)) k <- 3
+  # 預設：外層參數不多（3^d ≤ 729，d ≤ 6）用乘積格點；多的時候乘積格點會有上萬點，改用稀疏格點
+  if (auto_grid && k^d > 729) {
+    grid <- "sparse"
+    message(sprintf(paste0("jaba_elgm: %d parameters would need %s product-grid points; using a sparse grid ",
+      "(level %d) instead, with quantiles from SIR draws"), d, format(k^d, big.mark = ","), k))
+  }
+  if (grid == "product" && k^d > 1e4 && k^d <= max_points) {
+    message(sprintf("jaba_elgm: %s grid points; this can take long (grid = \"sparse\" is much cheaper)",
+      format(k^d, big.mark = ",")))
+  }
   out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points)
-  if (k == 1) out$method <- "ELGM k = 1 (Gaussian at the mode)"
+  out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
+  if (grid == "sparse" && k > 1) {
+    # 稀疏格點只給動差：分位數用 SIR 抽樣補上
+    t_sir <- proc.time()[["elapsed"]]
+    dr <- suppressWarnings(jaba_draws(out, n = 2000, method = "sir"))
+    out$sec <- out$sec + proc.time()[["elapsed"]] - t_sir
+    qs <- apply(dr, 2, stats::quantile, c(0.025, 0.5, 0.975))
+    out$summary$q025 <- qs[1, ]
+    out$summary$q500 <- qs[2, ]
+    out$summary$q975 <- qs[3, ]
+    out$quantile_source <- "SIR draws"
+  }
+  out$summary_orig <- orig_scale_summary(out)
   out
+}
+
+# log_par 參數（摘要裡標成 log(v)）在原尺度的摘要：平均與 SD 是 exp(log v) 的後驗動差（不是 exp(平均)），
+# 分位數是 log 尺度分位數取 exp
+orig_scale_summary <- function(x) {
+  sm <- x$summary
+  is_log <- grepl("^log\\(", sm$par)
+  if (!any(is_log)) return(NULL)
+  par_orig <- sub("^log\\((.*)\\)$", "\\1", sm$par[is_log])
+  if (!is.null(x$draws)) {
+    dr <- exp(x$draws[, is_log, drop = FALSE])
+    m1 <- colMeans(dr)
+    sd1 <- apply(dr, 2, stats::sd)
+  } else if (isTRUE(x$k == 1)) {
+    mu <- sm$mean[is_log]
+    s2 <- sm$sd[is_log]^2
+    m1 <- exp(mu + s2 / 2)
+    sd1 <- sqrt((exp(s2) - 1) * exp(2 * mu + s2))
+  } else {
+    pick <- which(is_log)
+    m1 <- jaba_moment(x, \(p) exp(p[pick]))
+    m2 <- jaba_moment(x, \(p) exp(2 * p[pick]))
+    sd1 <- sqrt(pmax(m2 - m1^2, 0))
+  }
+  data.frame(par = par_orig, mean = unname(m1), sd = unname(sd1), q025 = exp(sm$q025[is_log]),
+    q500 = exp(sm$q500[is_log]), q975 = exp(sm$q975[is_log]), row.names = NULL)
 }
 
 #' Sample the outer layer by MCMC
@@ -90,7 +149,12 @@ jaba_elgm <- function(model, data = NULL, ..., k = 3, grid = c("product", "spars
 #'   2018). The proposal covariance is the inverse Hessian at the posterior
 #'   mode; the step size is adapted during warmup towards an acceptance rate of
 #'   0.234. Each step costs one evaluation of the objective (one inner
-#'   optimization when there is a `random` layer). Needs no Stan.
+#'   optimization when there is a `random` layer). Needs no Stan. It is not
+#'   the Gibbs sampler of JAGS: it samples only the outer parameters. `chains`
+#'   chains (default 4) run from the mode, the later ones jittered by two
+#'   posterior SDs; the summary gives the effective sample size (`ess`, over
+#'   all chains; aim for 400 or more) and split R-hat (`rhat`; aim for below
+#'   1.01). Draws are in `$draws`, with the chain of each row in `$chain`.
 #' * `method = "stan"`: NUTS through `tmbstan::tmbstan()`. With
 #'   `laplace = FALSE` (default) the `random` layer is sampled too; with
 #'   `laplace = TRUE` it stays Laplace-integrated. `sr` and `marginalize` are
@@ -118,7 +182,7 @@ jaba_elgm <- function(model, data = NULL, ..., k = 3, grid = c("product", "spars
 #' @param seed Random seed; the global RNG state is restored on exit.
 #' @param gibbs For `"gibbs"`: named list of the possible values of each
 #'   discrete parameter, for example `list(cp = 1:20)`.
-#' @param chains For `"stan"`: number of chains.
+#' @param chains Number of chains for `"mh"` and `"stan"`.
 #' @param laplace For `"stan"`: keep the `random` layer Laplace-integrated.
 #' @param start,control For `"mh"`: optional start for `model$obj$par`, and
 #'   `nlminb()` settings for finding the mode.
@@ -157,7 +221,20 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
   if (is.null(warmup)) warmup <- 1000
   if (method == "mh") {
     model <- as_bayes(model, "jaba_mcmc")
-    return(jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = start, seed = seed, control = control))
+    st <- outer_start(model, start, control)$par
+    runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
+      seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
+    if (chains == 1) return(runs[[1]])
+    out <- runs[[1]]
+    out$draws <- do.call(rbind, lapply(runs, `[[`, "draws"))
+    out$chain <- rep(seq_len(chains), vapply(runs, \(r) nrow(r$draws), integer(1)))
+    out$accept <- vapply(runs, `[[`, numeric(1), "accept")
+    out$sec <- sum(vapply(runs, `[[`, numeric(1), "sec"))
+    out$method <- sprintf("random-walk MH, %d chains (acceptance %s)", chains,
+      paste(sprintf("%.2f", out$accept), collapse = ", "))
+    out$summary <- mcmc_summary(out$draws, out$chain)
+    out$summary_orig <- orig_scale_summary(out)
+    return(out)
   }
   if (is.null(gibbs)) {
     stop("jaba_mcmc: method = \"gibbs\" needs `gibbs`, for example gibbs = list(cp = 1:20)", call. = FALSE)

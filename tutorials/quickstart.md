@@ -14,7 +14,7 @@ A Chinese version, tested with undergraduate readers, is in [quickstart-zh.md](q
 | Latent variable | One unobserved value per person (or group): an IRT ability, a random intercept, a latent class. More persons, more of them |
 | Integrate out | Instead of estimating each person's latent value, average over all its possible values, leaving only the parameters. `lmer()` and `mirt` do the same |
 | ML | Maximum likelihood: the parameter values under which the data are most probable. `lm()`, `lmer(REML = FALSE)` and `mirt()` are ML |
-| Prior | BUGS needs a `~` line for every unknown. Under ML only the range of a parameter's prior is used (`sigma ~ dunif(0, 100)` says sigma is positive), not its values; Bayesian fitting (section 4) uses the values too |
+| Prior | The distribution of a parameter, `b0 ~ dnorm(0, sd = 100)`. Under ML only its range is used (sigma is positive); Bayesian fitting (section 4) uses the values too. **Optional**: jaba adds default priors (end of section 1) |
 
 ## 1. First example: regression
 
@@ -50,6 +50,26 @@ Three rules:
 1. **One list for everything**: data, covariates and sizes such as `N`. jaba tells data (variables on the left of `~`) from constants. Factors become codes 1, 2, 3, ….
 2. **No starting values needed**: jaba picks them from the priors. If a fit fails, give some: `jaba_ml(code, dat, inits = list(b0 = 20))`.
 3. **Always write `sd =` in `dnorm`**: in BUGS, `dnorm(0, 1)` means precision 1 (1 / variance), not standard deviation 1.
+
+### Priors are optional
+
+The `b0 ~ dnorm(0, sd = 100)` lines can be left out; jaba adds default priors from where each parameter appears, and prints them:
+
+```
+  priors added (none written in the code; used only for their range under ML):
+    b0 ~ dnorm(0, sd = 60.3)   # wide normal: 10 x scale 6.03
+    sigma ~ dpc_sd(6.03, 0.01)   # PC prior: P(sigma > 6.03) = 0.01
+```
+
+| Where the parameter appears | Default prior |
+|---|---|
+| `sd =` of a distribution | PC prior (Simpson et al. 2017, the one INLA recommends): P(SD > U) = 0.01 |
+| second position of `dnorm(0, tau)` (precision) | the same PC prior, on the precision |
+| elsewhere (coefficients, intercepts) | wide normal N(0, sd = 10 U) |
+| probability of `dbern()`, `dbin()` | Uniform(0, 1) |
+| class proportions of `dcat()` | Dirichlet(1, ..., 1) |
+
+U is the scale of the data: the SD of the response when it is normal (6.03 for mpg), and 1 for logit, Poisson and similar models. ML results do not change (only "an SD is positive" is used). Bayesian fits use these priors; write your own in BUGS to replace them.
 
 ## 2. Models with latent variables
 
@@ -223,10 +243,40 @@ With many classes or a small class, some probabilities often end at 0 or 1. `fit
 
 ## 4. Bayesian fitting
 
-Same code; replace `jaba_ml` by
+ML gives each parameter one best value and an SE. Bayesian fitting gives each parameter a whole posterior distribution; now the prior values matter, so write priors you believe (`sd = 100` means "almost no opinion"). Same code and arguments; replace `jaba_ml` by one of:
 
-- `jaba_elgm(code, dat, latent = "theta")`: quadrature over the parameters' posterior (fast). Now the prior values matter.
-- `jaba_mcmc(code, dat, latent = "theta")`: MCMC sampling.
+| Function | How | When |
+|---|---|---|
+| `jaba_elgm(code, dat)` | Quadrature: points placed around the posterior mode, no sampling | The default choice: fast and deterministic |
+| `jaba_mcmc(code, dat)` | Sampling: 4 chains of random-walk Metropolis over the parameters | To check `jaba_elgm()`, or for very skewed posteriors |
+
+ELGM is the name of the method (extended latent Gaussian model, Stringer et al. 2023); the output title reads `ELGM, AGHQ (k = 3)`, AGHQ being how the points are placed. Unlike JAGS, `jaba_mcmc()` samples only the parameters; the latent variables stay integrated out.
+
+```
+jaba ELGM, AGHQ (k = 3)
+  log evidence log p(y) -918.3841 (includes the priors)
+   par   mean      sd    q025   q500   q975
+    b0 251.38 10.1122 231.531 251.35 271.23
+    b1  10.47  0.8055   8.882  10.47  12.05
+ sigma  31.24  1.7380  27.957  31.18  34.77
+   tau  39.87  7.2689  27.369  39.22  55.89
+```
+
+(sleepstudy with a random intercept.) `mean` and `sd` are the posterior mean and SD; `q025` and `q975` bound the 95% credible interval; `log evidence` compares Bayesian models (larger is better).
+
+- **Positive parameters** (priors such as `dlnorm`, `dgamma`) are fitted on the log scale and shown as `log(a[1])`; a second table gives them on the original scale. Report that table: `exp()` of the mean of `log(a[1])` is not the posterior mean of `a[1]`.
+- **Many parameters** (more than 6, such as the 10 of a 5-item 2PL): a product grid would have 3^10 = 59,049 points, so jaba switches to a sparse grid (a few hundred points) with a message, and fills in the quantiles from SIR draws.
+- **MCMC convergence**: `ess` (effective sample size over the 4 chains) should be at least 400 and `rhat` below 1.01; the output says so when they are not. Increase `iter`: `jaba_mcmc(code, dat, iter = 20000)`. Trace plot: `plot(fit$draws[fit$chain == 1, 1], type = "l")`.
+
+### One model, several fits
+
+Every `jaba_ml(code, dat)` builds the model again (seconds for large models). Build it once with `jaba()`, which takes the same arguments but does not fit (its printout ends with `not fitted yet`):
+
+```r
+mod <- jaba(code, dat, latent = "theta")
+fit_ml <- jaba_ml(mod)
+fit_b <- jaba_elgm(mod)   # rebuilds once with the priors added (it says so)
+```
 
 ## 5. Choosing the integration method (advanced)
 

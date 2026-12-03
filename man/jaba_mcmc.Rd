@@ -48,7 +48,7 @@ model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 \item{gibbs}{For \code{"gibbs"}: named list of the possible values of each
 discrete parameter, for example \code{list(cp = 1:20)}.}
 
-\item{chains}{For \code{"stan"}: number of chains.}
+\item{chains}{Number of chains for \code{"mh"} and \code{"stan"}.}
 
 \item{laplace}{For \code{"stan"}: keep the \code{random} layer Laplace-integrated.}
 
@@ -77,7 +77,12 @@ unconstrained scale (the MCMC-INLA structure of Gomez-Rubio and Rue,
 2018). The proposal covariance is the inverse Hessian at the posterior
 mode; the step size is adapted during warmup towards an acceptance rate of
 0.234. Each step costs one evaluation of the objective (one inner
-optimization when there is a \code{random} layer). Needs no Stan.
+optimization when there is a \code{random} layer). Needs no Stan. It is not
+the Gibbs sampler of JAGS: it samples only the outer parameters. \code{chains}
+chains (default 4) run from the mode, the later ones jittered by two
+posterior SDs; the summary gives the effective sample size (\code{ess}, over
+all chains; aim for 400 or more) and split R-hat (\code{rhat}; aim for below
+1.01). Draws are in \verb{$draws}, with the chain of each row in \verb{$chain}.
 \item \code{method = "stan"}: NUTS through \code{tmbstan::tmbstan()}. With
 \code{laplace = FALSE} (default) the \code{random} layer is sampled too; with
 \code{laplace = TRUE} it stays Laplace-integrated. \code{sr} and \code{marginalize} are

@@ -34,11 +34,34 @@ proposal_chol <- function(ff, u) {
   chol(cov_u)
 }
 
-mcmc_summary <- function(draws) {
-  ess <- if (requireNamespace("coda", quietly = TRUE)) coda::effectiveSize(draws) else rep(NA_real_, ncol(draws))
-  data.frame(par = colnames(draws), mean = colMeans(draws), sd = apply(draws, 2, stats::sd),
+mcmc_summary <- function(draws, chain = NULL) {
+  if (is.null(chain)) chain <- rep(1L, nrow(draws))
+  by_chain <- split(seq_len(nrow(draws)), chain)
+  ess <- if (requireNamespace("coda", quietly = TRUE)) {
+    coda::effectiveSize(coda::as.mcmc.list(lapply(by_chain, \(r) coda::mcmc(draws[r, , drop = FALSE]))))
+  } else {
+    rep(NA_real_, ncol(draws))
+  }
+  out <- data.frame(par = colnames(draws), mean = colMeans(draws), sd = apply(draws, 2, stats::sd),
     q025 = apply(draws, 2, stats::quantile, 0.025), q500 = apply(draws, 2, stats::median),
     q975 = apply(draws, 2, stats::quantile, 0.975), ess = unname(ess), row.names = NULL)
+  if (length(by_chain) > 1) out$rhat <- apply(draws, 2, split_rhat, by_chain = by_chain)
+  out
+}
+
+# split R-hat（Gelman et al., BDA3 §11.4）：每條鏈切成兩半，比較半鏈之間與之內的變異
+split_rhat <- function(x, by_chain) {
+  halves <- unlist(lapply(by_chain, \(r) {
+    n <- length(r)
+    h <- floor(n / 2)
+    list(x[r[seq_len(h)]], x[r[h + seq_len(h)]])
+  }), recursive = FALSE)
+  n <- length(halves[[1]])
+  means <- vapply(halves, mean, numeric(1))
+  vars <- vapply(halves, stats::var, numeric(1))
+  w <- mean(vars)
+  b <- n * stats::var(means)
+  sqrt(((n - 1) / n * w + b / n) / w)
 }
 
 # 亂數種子：設定後在呼叫者離開時還原全域 RNG，函數不改變使用者之後的亂數
@@ -91,7 +114,8 @@ check_iter <- function(iter, warmup, thin, caller) {
 #'   scale of `model$obj$par`), the acceptance rate (`$accept`) and a summary
 #'   table with effective sample sizes from coda.
 #' @noRd
-jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
+jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list(),
+                    jitter = 0) {
   check_bayes(model, "jaba_mcmc")
   check_iter(iter, warmup, thin, "jaba_mcmc")
   local_seed(seed)
@@ -105,6 +129,8 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   u <- tr$to_u(st$par)
   chol_prop <- proposal_chol(outer$ff, u)
   d <- length(u)
+  # 多條鏈：從眾數附近分散開始（jitter 倍的後驗 SD），R-hat 才有檢查的意義
+  if (jitter > 0) u <- u + jitter * as.vector(stats::rnorm(d) %*% chol_prop)
   step <- 2.38 / sqrt(d)
   lp <- log_post(u)
   n_keep <- floor(n_iter / thin)

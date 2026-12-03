@@ -197,10 +197,13 @@ sparse_count <- function(d, extra) {
 #'
 #' Computes `E[f(par) | y]` with the quadrature of a `jaba_elgm()` fit (product
 #' or sparse grid), where `par` is the outer parameter vector on the scale of
-#' `model$obj$par`, named as in `model$obj$par`. `f` may return a vector.
+#' `model$obj$par`, named by the summary labels (for example `b[2]`,
+#' `log(a[1])`). `f` may return a vector.
 #'
 #' The scale is that of `model$obj$par`: a `log_par` parameter `v` arrives as
-#' log(v) under the name `v` (the summary labels it `log(v)`).
+#' log(v), under the name `log(v)`. So the posterior mean of `a[1]` is
+#' `jaba_moment(fit, \(p) exp(p[["log(a[1])"]]))`, not `exp()` of the mean of
+#' `log(a[1])`.
 #'
 #' @param x A `jaba_bayes` object from `jaba_elgm()` with `k > 1`.
 #' @param f A function of the named parameter vector.
@@ -209,7 +212,8 @@ sparse_count <- function(d, extra) {
 jaba_moment <- function(x, f) {
   if (is.null(x$quad) || x$k == 1) stop("jaba_moment: needs a jaba_elgm() fit with k > 1; for k = 1 use jaba_draws()")
   tr <- outer_transform(x$model$lower, x$model$upper)
-  par_names <- names(x$model$obj$par)
+  # f 拿到的向量用摘要的標籤命名（例如 log(a[1])、b[2]），每個元素一個名稱
+  par_names <- outer_labels(x$model)
   # 自己逐節點加權：aghq::compute_moment() 在 f 回傳純量時會把整張節點表一次傳給 f
   nodes <- aghq::get_nodesandweights(x$quad)
   d <- length(par_names)
@@ -444,7 +448,19 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     cat(sprintf("  %s (posterior frequencies):\n", v))
     print(tab, digits = digits, row.names = FALSE)
   }
+  if (!is.null(x$quantile_source)) {
+    cat("  the sparse grid gives means and SDs; the quantiles come from", x$quantile_source, "(jaba_draws())\n")
+  }
+  if (!is.null(x$summary_orig)) {
+    cat("  on the original scale (mean and SD of v itself, not exp of the log-scale mean):\n")
+    print(x$summary_orig, digits = digits, row.names = FALSE)
+  }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
-  if (any(x$model$layers$log_par %in% names(x$model$obj$par))) cat("  log_par variables are shown as log(v).\n")
+  if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {
+    cat("  note: some R-hat values are above 1.01; run more iterations (iter =)\n")
+  }
+  if (!is.null(x$summary$ess) && any(x$summary$ess < 400, na.rm = TRUE)) {
+    cat("  note: some effective sample sizes are below 400; run more iterations (iter =)\n")
+  }
   invisible(x)
 }

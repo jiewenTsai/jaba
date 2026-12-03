@@ -954,7 +954,7 @@ check_missing <- function(m, data, layer_vars) {
 }
 
 # 支撐為正的分配（預設下界、sr 格點的支撐檢查）
-positive_dists <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat")
+positive_dists <- c("dgamma", "dexp", "dlnorm", "dinvgamma", "dweib", "dchisq", "dpar", "dhalfflat", "dpc_sd", "dpc_prec")
 
 # sr 變數 v 的格點：一個向量給所有 sr 變數共用，或以變數名稱命名的清單（缺了就說明）
 sr_grid_of <- function(sr_grid, v) {

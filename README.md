@@ -39,6 +39,8 @@ summary(fit)   # estimates and standard errors
 
 One list holds data, covariates and sizes; starting values are optional; `latent` names the per-person (or per-group) unknowns. Unknowns whose distribution involves another unknown (`u[s] ~ dnorm(0, sd = tau)`), discrete unknowns (`z[i] ~ dcat(...)`) and missing values are recognized as latent without being named, and jaba picks the integration method for each. `jaba_elgm()` and `jaba_mcmc()` take the same arguments for Bayesian fitting. The [quick start tutorial](tutorials/quickstart.md) ([Chinese](tutorials/quickstart-zh.md)) walks through regression, lmer and glmer models, Rasch, 2PL and latent classes; it was revised after two rounds of testing with undergraduate readers.
 
+Models not written in BUGS can use the same estimators: `jaba_rtmb(f, parameters, sr = "theta", random = ...)` wraps a hand-written RTMB objective into a model for `jaba_ml()`, `summary()`, `jaba_elgm()` and `jaba_mcmc()`.
+
 The rest of this README describes the full interface: `jaba()` builds the model with explicit layers (`fixed`, `random`, `sr`, `marginalize`), and `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` fits it.
 
 ## Terms

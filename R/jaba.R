@@ -94,7 +94,13 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'     summed exactly (`marginalize`). With `bayes = TRUE`, a fixed `sr_grid`
 #'     is used for latent variables with a known prior scale and Laplace for
 #'     the rest;
-#'   * picks starting values from the priors when `inits` are missing.
+#'   * picks starting values from the priors when `inits` are missing;
+#'   * adds default priors for unknowns that have none in the code: a PC prior
+#'     (Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
+#'     (`dpc_sd`) and precisions (`dpc_prec`), N(0, sd = 10 U) for other
+#'     parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
+#'     proportions. U is the SD of the data the parameter affects when those are
+#'     normal, and 1 otherwise. Under ML only their range matters.
 #'   A named list such as `list(sr = "theta", random = "item")` chooses the
 #'   method yourself. `print()` of the model or fit shows what was chosen.
 #' @param map Optional `map` list passed to `MakeADFun()`.
@@ -146,6 +152,16 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     data <- sp$data
     constants <- sp$constants
     nimble_model <- make_nimble_model(code, constants, data, inits)
+    # 沒寫先驗的未知數：補上預設先驗（priors.R），再解析一次
+    undecl <- undeclared_unknowns(code, data, constants)
+    priors_added <- NULL
+    if (length(undecl) > 0) {
+      dp <- default_priors(code, nimble_model$m, data, undecl)
+      code <- append_code(code, dp$lines)
+      constants <- c(constants, dp$constants)
+      nimble_model <- make_nimble_model(code, constants, data, inits)
+      priors_added <- dp$shown
+    }
     m <- nimble_model$m
     if (is.list(latent)) {
       ok <- c("sr", "random", "marginalize")
@@ -167,7 +183,8 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     if (length(log_par) == 0) log_par <- auto$log_par
     if (length(pd_par) == 0) pd_par <- auto$pd_par
     if (is.null(sr_adaptive) && is.null(integrate)) sr_adaptive <- auto$sr_adaptive
-    fill_inits(m, fixed)
+    auto$priors <- priors_added
+    fill_inits(m, fixed, mult = product_factors(code))
     warn_many_fixed(m, fixed, names(data))
   }
   if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
@@ -313,7 +330,8 @@ jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), che
     opt <- opt2
   }
   sec <- proc.time()[["elapsed"]] - t0
-  has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate)
+  # 格點檢查要讀 BUGS 的先驗並重建模式：jaba_rtmb() 的模式沒有這些，跳過
+  has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !is.null(model$nimble)
   # 先只看先驗在格點外的機率（不警告），再決定要不要加寬重算
   res_sr <- if (has_sr) check_sr_resolution(model, opt$par) else NULL
   outside <- if (has_sr) res_sr$max_outside else 0
@@ -399,6 +417,7 @@ jaba_values <- function(fit) {
     stop("jaba_values: needs a jaba_fit from jaba_ml(); for jaba_elgm()/jaba_mcmc() results use $summary or coef()",
       call. = FALSE)
   }
+  if (is.null(fit$model$nimble)) stop("jaba_values: needs a model built from BUGS code; use coef()", call. = FALSE)
   model <- fit$model
   m <- model$nimble
   par_list <- model$obj$env$parList(fit$par)
@@ -830,11 +849,14 @@ print.jaba_model <- function(x, ...) {
   cat("jaba model (", x$source$type, " source; objective: ",
     if (isTRUE(x$bayes)) "-log posterior" else "-log likelihood", ")\n", sep = "")
   describe_layers(x)
-  cat(sprintf("  nodes %d; vectorized lines %d; row loops %d\n", x$size[["nodes"]], x$size[["vectorized"]],
-    x$size[["row_loops"]]))
+  if (!is.na(x$size[["nodes"]])) {
+    cat(sprintf("  nodes %d; vectorized lines %d; row loops %d\n", x$size[["nodes"]], x$size[["vectorized"]],
+      x$size[["row_loops"]]))
+  }
   cat(sprintf("  seconds: parse %.2f, generate %.2f, tape %.2f\n", x$timing[["parse"]], x$timing[["generate"]],
     x$timing[["tape"]]))
   cat(sprintf("  outer parameters %d\n", length(x$obj$par)))
+  cat("  not fitted yet: pass it to jaba_ml(), jaba_elgm() or jaba_mcmc()\n")
   invisible(x)
 }
 

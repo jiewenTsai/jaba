@@ -93,7 +93,13 @@ dimensions, and by Laplace (\code{random}) otherwise; discrete ones are
 summed exactly (\code{marginalize}). With \code{bayes = TRUE}, a fixed \code{sr_grid}
 is used for latent variables with a known prior scale and Laplace for
 the rest;
-\item picks starting values from the priors when \code{inits} are missing.
+\item picks starting values from the priors when \code{inits} are missing;
+\item adds default priors for unknowns that have none in the code: a PC prior
+(Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
+(\code{dpc_sd}) and precisions (\code{dpc_prec}), N(0, sd = 10 U) for other
+parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
+proportions. U is the SD of the data the parameter affects when those are
+normal, and 1 otherwise. Under ML only their range matters.
 A named list such as \code{list(sr = "theta", random = "item")} chooses the
 method yourself. \code{print()} of the model or fit shows what was chosen.
 }}

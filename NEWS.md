@@ -11,6 +11,20 @@
   per-person unknown with a known prior that is left as a parameter warns.
   A missing loop size is named in the error. Tutorial `tutorials/quickstart.md`
   (and `quickstart-zh.md`), revised after two rounds with undergraduate testers.
+- Priors are optional in the simple interface: unknowns without a `~` line get
+  default priors chosen from where they appear (PC priors `dpc_sd()` /
+  `dpc_prec()` with P(SD > U) = 0.01 for standard deviations and precisions,
+  wide normals for coefficients, uniform for probabilities, Dirichlet(1) for
+  class proportions; U from the data scale). `print()` lists them. Product
+  factors such as 2PL slopes start at 1 instead of 0.
+- `jaba_elgm()` picks the grid: product up to 6 outer parameters, sparse
+  (quantiles from SIR draws) beyond. Positive parameters are also summarized
+  on the original scale (`$summary_orig`, posterior moments of v itself).
+  `jaba_mcmc(method = "mh")` runs 4 chains by default and reports split R-hat.
+  `jaba_moment()` names the parameters by their summary labels.
+- `jaba_rtmb()`: a `jaba_model` from a hand-written RTMB objective, so
+  `jaba_ml()`, `summary()`, `jaba_elgm()`, `jaba_mcmc()` work on models not
+  written in BUGS (design notes in `bench/design/estimation-engine.md`).
 - `sr_adaptive` starts from the starting values instead of a Laplace fit,
   which diverged for the 2PL on LSAT6.
 - Hyperparameters that reach the data only through other unknowns

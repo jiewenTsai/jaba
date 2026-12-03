@@ -38,6 +38,7 @@
 #' @export
 jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_casewise: needs a jaba_fit from jaba_ml()", call. = FALSE)
+  if (is.null(fit$model$nimble)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
   model <- fit$model
   obj <- model$obj
   m <- model$nimble

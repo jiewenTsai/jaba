@@ -64,6 +64,16 @@ vec_dist <- list(
     u <- (x - mu) / sigma
     log(tau) + log(1 - tau) - log(sigma) - 0.5 * (abs(u) + (2 * tau - 1) * u)
   },
+  # PC prior（Simpson et al. 2017）：P(sigma > u) = alpha，lambda = -log(alpha) / u
+  # dpc_sd 給標準差（就是指數分配）；dpc_prec 給精準度 tau = 1 / sigma^2（INLA 的 pc.prec）
+  dpc_sd = function(x, u, alpha) {
+    lambda <- -log(alpha) / u
+    log(lambda) - lambda * x
+  },
+  dpc_prec = function(x, u, alpha) {
+    lambda <- -log(alpha) / u
+    log(lambda / 2) - 1.5 * log(x) - lambda / sqrt(x)
+  },
   dflat = function(x) 0 * x,
   dhalfflat = function(x) 0 * x,
   dcat = function(x, prob) log(prob[x]) - log(sum(prob)),
@@ -163,7 +173,11 @@ jaba_only_dists <- list(
   dshash = list(BUGSdist = "dshash(mu, sigma, nu, tau)",
     types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "nu = double(0)", "tau = double(0)")),
   dald = list(BUGSdist = "dald(mu, sigma, tau)",
-    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "tau = double(0)"))
+    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "tau = double(0)")),
+  dpc_sd = list(BUGSdist = "dpc_sd(u, alpha)", range = c(0, Inf),
+    types = c("value = double(0)", "u = double(0)", "alpha = double(0)")),
+  dpc_prec = list(BUGSdist = "dpc_prec(u, alpha)", range = c(0, Inf),
+    types = c("value = double(0)", "u = double(0)", "alpha = double(0)"))
 )
 
 # 程式碼用到 jaba 自己的分配時，在 globalenv 定義 nimbleFunction 並登記（每個名稱只做一次）
@@ -185,6 +199,33 @@ ensure_jaba_dists <- function(code) {
 
 # nimbleFunction 版本（nimble 剖析與 simulate 用；jaba 的目標函數用上面的 vec_dist）
 jaba_nimble_fns <- list(
+  dpc_sd = function() list(
+    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
+                                             log = integer(0, default = 0)) {
+      returnType(double(0))
+      lambda <- -log(alpha) / u
+      lp <- log(lambda) - lambda * x
+      if (log) return(lp)
+      return(exp(lp))
+    }),
+    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
+      returnType(double(0))
+      return(rexp(1, -log(alpha) / u))
+    })),
+  dpc_prec = function() list(
+    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
+                                             log = integer(0, default = 0)) {
+      returnType(double(0))
+      lambda <- -log(alpha) / u
+      lp <- log(lambda / 2) - 1.5 * log(x) - lambda / sqrt(x)
+      if (log) return(lp)
+      return(exp(lp))
+    }),
+    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
+      returnType(double(0))
+      s <- rexp(1, -log(alpha) / u)
+      return(1 / (s * s))
+    })),
   dshash = function() list(
     d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), nu = double(0),
                                              tau = double(0), log = integer(0, default = 0)) {
