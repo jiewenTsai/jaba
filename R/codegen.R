@@ -32,16 +32,24 @@ expand_ranges <- function(e, env) {
   if (!fn %in% c("sum", "prod", ".lse") || length(e) != 2) return(e)
   arg <- e[[2]]
   ranges <- list()
+  multi_range <- FALSE
+  is_range <- function(x) is.call(x) && identical(x[[1]], as.name(":"))
   collect <- function(x) {
     if (!is.call(x)) return(invisible())
-    if (identical(x[[1]], as.name(":"))) {
+    if (is_range(x)) {
       ranges[[length(ranges) + 1]] <<- x
       return(invisible())
+    }
+    # 同一個索引裡有兩個範圍（W[1:2, 1:2]）是外積，不是逐項配對：不展開，交給逐列迴圈
+    if (identical(x[[1]], as.name("[")) && sum(vapply(as.list(x)[-(1:2)], is_range, logical(1))) > 1) {
+      multi_range <<- TRUE
     }
     for (a in as.list(x)[-1]) collect(a)
   }
   collect(arg)
-  if (length(ranges) == 0) return(e)
+  if (length(ranges) == 0 || multi_range) return(e)
+  # 不同的範圍式子（a[1:K] * b[1:J]）也不展開
+  if (length(unique(vapply(ranges, \(r) paste(deparse(r), collapse = ""), character(1)))) > 1) return(e)
   vals <- lapply(ranges, \(r) tryCatch(eval(r, env), error = function(err) NULL))
   ok <- all(vapply(vals, \(v) is.numeric(v) && length(v) > 0 && length(v) <= 200, logical(1)))
   if (!ok || !all(vapply(vals, \(v) identical(as.numeric(v), as.numeric(vals[[1]])), logical(1)))) return(e)

@@ -22,6 +22,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   release_nimble_classes(m, class_new)
   sec_parse <- proc.time()[["elapsed"]] - t0
   check_layers(m, data, fixed, random, sr, marginalize, log_par, pd_par)
+  check_missing(m, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
   mp <- m$modelDef$maps
   decls <- m$modelDef$declInfo
@@ -90,10 +91,11 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰。
     # 實測（2 類 GMM，隨機截距與斜率放 random）：-logLik 多 170，參數也錯，而且沒有任何警告。
     # sr 沒有這個問題（格點加總對混合一樣準），所以只擋 random
-    block_vars <- unique(unlist(lapply(mz$block_decl, \(kk) {
-      c(all.vars(decls[[kk]]$targetExpr), all.vars(decls[[kk]]$valueExpr))
-    })))
-    lap_in_block <- intersect(random, block_vars)
+    # 用圖的相依性判斷（經過中間的確定性節點也算；也包括影響 z 先驗的情形）
+    lap_in_block <- Filter(\(v) {
+      deps <- m$getDependencies(m$expandNodeNames(v), self = FALSE)
+      any(!is.na(mz$label[m$modelDef$nodeName2GraphIDs(deps)]))
+    }, random)
     if (length(lap_in_block) > 0) {
       stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
         marginalize, ". Given the data, the integrand of a Laplace variable is then a mixture over the classes ",
@@ -133,10 +135,20 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     if (!dist %in% names(vec_dist) && paste0(dist, "_chol") %in% names(vec_dist)) dist <- paste0(dist, "_chol")
     if (dist == "dcat" && dcat_sum_one) dist <- "dcat_sum_one"
     if (!dist %in% names(vec_dist)) stop("distribution not supported: ", dist, " (add it with jaba_register(dist = list(", dist, " = function(x, ...) ...)))")
-    if (isTRUE(d$truncated)) stop("truncation T() not supported yet: ", deparse(d$code)[1])
     args <- as.list(value)[-1]
+    trunc_term <- if (isTRUE(d$truncated)) trunc_log_mass(dist, args, d) else NULL
     drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
     args <- args[!drop]
+    # dunif 的密度是 -log(max - min)，不檢查 x 是否在範圍內（不可微）。資料的範圍含待估參數時
+    # （y ~ dunif(0, b)），最大化會把範圍縮到 0：直接拒絕
+    if (dist == "dunif" && all.vars(target)[1] %in% names(data)) {
+      bound_vars <- setdiff(unlist(lapply(list(args$min, args$max), all.vars)), c(names(constants), decl_index_names(d)))
+      if (length(bound_vars) > 0) {
+        stop("jaba: data with dunif() bounds that depend on unknowns (", paste(bound_vars, collapse = ", "),
+          ") is not supported: the likelihood is not differentiable at the largest observation. ",
+          deparse(d$code)[1], call. = FALSE)
+      }
+    }
     # dbern(ilogit(eta))：ilogit 在 eta > 37 時等於 1，y = 0 的 log(1 - p) 變成 -Inf，
     # sr 的格點加總再把它變成 NaN（交叉 2PL 在 a 約 7 時實測）。改在 logit 尺度上算
     # probit（phi）與 cloglog（icloglog）同理：在線性預測值的尺度上算 log p 與 log(1 - p)
@@ -157,6 +169,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     dcall <- as.call(c(list(as.name(paste0(".d_", dist)), x = target), args))
     if (!is.null(dcat_dens)) dcall <- simplify_log_exp(subst_link(dcat_dens, lv))
     dcall <- simplify_log_exp(dcall)
+    # T(L, U)：密度除以 F(U) - F(L)
+    if (!is.null(trunc_term)) dcall <- call("-", dcall, trunc_term)
     if (acc == "grp_vec") {
       grp_sum <- call("as.vector", call("%*%", as.name(g_name), dcall))
       return(call("<-", as.name(".lzk"), call("+", as.name(".lzk"), grp_sum)))
@@ -434,6 +448,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       integrate = integ, map = map, silent = silent),
     error = function(e) message("jaba: taping failed; generated code:\n", paste(code_text, collapse = "\n")))
   sec_tape <- proc.time()[["elapsed"]] - t1
+  # NA 的常數（例如沒建模的共變數）會讓目標函數變 NA：指出是哪個
+  if (!is.finite(obj$fn(obj$par))) {
+    na_const <- names(constants)[vapply(constants, \(x) is.numeric(x) && anyNA(x), logical(1))]
+    na_const <- intersect(na_const, all.vars(code))
+    if (length(na_const) > 0) {
+      stop("jaba: the objective is NA at the start, and constants ", paste(na_const, collapse = ", "),
+        " contain NA. A covariate with missing values must be modeled (x[i] ~ dnorm(...)) and passed as data, ",
+        "or the rows with missing values removed.", call. = FALSE)
+    }
+  }
   list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx)
 }
@@ -511,6 +535,13 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
         lay, paste(bad, collapse = ", "), paste(sort(setdiff(var_names, names(data))), collapse = ", ")),
         call. = FALSE)
     }
+  }
+  # 邊際化的變數若有觀測值，那些人的類別已知，不能再對它加總（之前會靜靜地全部加總）
+  obs_marg <- intersect(marginalize, names(data))
+  if (length(obs_marg) > 0) {
+    stop(sprintf(paste0("jaba: `marginalize` variable %s is also in `data`. Observed classes cannot be summed ",
+      "over; remove it from `data`, or, for known classes (Mplus KNOWNCLASS), use a separate observed variable ",
+      "in the class probabilities"), paste(obs_marg, collapse = ", ")), call. = FALSE)
   }
   main <- layers[c("fixed", "random", "sr", "marginalize")]
   for (a in 1:3) {
@@ -639,6 +670,73 @@ check_start <- function(par0, log_par) {
     if (any(!is.finite(x))) {
       stop(sprintf("jaba: `%s` has a non-finite starting value%s", v,
         if (v %in% log_par) "; `log_par` variables need positive inits" else ""), call. = FALSE)
+    }
+  }
+  invisible(TRUE)
+}
+
+# 截斷 T(L, U) 的 log(F(U) - F(L))。L、U 可以是常數或式子；F(-Inf) = 0、F(Inf) = 1 直接代入。
+# t 分配沒有 AD 版的累積分配函數，只接受以位置參數為界的半邊截斷（半 t 先驗），此時是 log(1/2)
+trunc_log_mass <- function(dist, args, d) {
+  lo <- args$lower_
+  hi <- args$upper_
+  is_const <- function(b, val) is.numeric(b) && length(b) == 1 && b == val
+  lo_none <- is_const(lo, -Inf) || (is_const(lo, 0) && dist %in% c("dgamma", "dexp", "dexp_nimble", "dweib", "dlnorm", "dbeta"))
+  hi_none <- is_const(hi, Inf) || (is_const(hi, 1) && dist == "dbeta")
+  if (dist %in% c("dt", "dt_nonstandard")) {
+    if (lo_none && hi_none) return(NULL)
+    same_mu <- function(b) identical(b, args$mu)
+    if ((same_mu(lo) && hi_none) || (lo_none && same_mu(hi))) return(log(0.5))
+    stop("jaba: T() on dt() is supported only as a half-t at its location (e.g. dt(0, 1, 3) T(0, )): ",
+      deparse(d$code)[1], call. = FALSE)
+  }
+  cdf <- function(q) {
+    switch(dist,
+      dnorm = call("pnorm", q, args$mean, args$sd),
+      dlnorm = call("pnorm", call("log", q), args$meanlog, args$sdlog),
+      dlogis = call("plogis", q, args$location, args$scale),
+      dgamma = as.call(list(as.name("pgamma"), q, args$shape, scale = args$scale)),
+      dexp = , dexp_nimble = call("pexp", q, args$rate),
+      dweib = call("pweibull", q, args$shape, args$scale),
+      dbeta = call("pbeta", q, args$shape1, args$shape2),
+      stop("jaba: T() is not supported for ", dist, ": ", deparse(d$code)[1], call. = FALSE))
+  }
+  if (lo_none && hi_none) return(NULL)
+  mass <- if (lo_none) cdf(hi) else if (hi_none) call("-", 1, cdf(lo)) else call("-", cdf(hi), cdf(lo))
+  call("log", mass)
+}
+
+# 資料裡的 NA。只有「沒有下游的純量反應」可以直接略過（等於 FIML 下刪掉那一格）。
+# 其他情形之前會讓目標函數變 NA 而沒有說明：
+#   - 多變量節點（dmnorm 的一列）部分缺失；
+#   - 缺失的元素還影響其他節點（缺失的共變數或中介變數）。
+check_missing <- function(m, data, layer_vars) {
+  for (nm in setdiff(names(data), layer_vars)) {
+    x <- data[[nm]]
+    if (!is.numeric(x) || !anyNA(x)) next
+    nodes <- m$expandNodeNames(nm)
+    if (length(nodes) == 0) next
+    stoch <- m$isStoch(nodes)
+    if (!any(stoch)) {
+      stop("jaba: data `", nm, "` has missing values but is not modeled (no `", nm, " ~ ...` declaration). ",
+        "Model it, or remove the rows with missing values.", call. = FALSE)
+    }
+    multi <- nodes[stoch & m$isMultivariate(nodes)]
+    part <- multi[vapply(multi, \(nd) {
+      v <- m[[nd]]
+      anyNA(v) && !all(is.na(v))
+    }, logical(1))]
+    if (length(part) > 0) {
+      stop("jaba: multivariate data node ", part[1], " is partly missing; this is not supported. ",
+        "Write the rows as conditional univariate declarations, or remove them.", call. = FALSE)
+    }
+    na_nodes <- nodes[stoch & !m$isData(nodes)]
+    if (length(na_nodes) == 0) next
+    deps <- m$getDependencies(na_nodes, self = FALSE, stochOnly = TRUE)
+    if (length(deps) > 0) {
+      stop("jaba: missing values of `", nm, "` (for example ", na_nodes[1], ") affect other nodes (",
+        deps[1], "). Put `", nm, "` in `random` or `sr` so its missing elements are integrated out, ",
+        "or remove the rows.", call. = FALSE)
     }
   }
   invisible(TRUE)

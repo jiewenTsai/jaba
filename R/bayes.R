@@ -250,13 +250,17 @@ outer_labels <- function(model) {
   for (v in unique(nm)) {
     sel <- which(nm == v)
     elem <- v
-    if (length(sel) > 1) {
+    if (length(sel) > 1 || !is.null(model$obj$env$map[[v]])) {
       nodes <- tryCatch({
         nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
         nd[m$isStoch(nd)]
       }, error = function(e) character())
-      elem <- if (length(nodes) == length(sel) && !v %in% model$layers$pd_par) nodes else
+      pos <- free_positions(model$obj, v)
+      elem <- if (length(pos) == length(sel) && length(nodes) >= max(pos) && !v %in% model$layers$pd_par) {
+        nodes[pos]
+      } else {
         sprintf("%s[%d]", v, seq_along(sel))
+      }
     }
     lab[sel] <- if (v %in% model$layers$log_par) sprintf("log(%s)", elem) else
       if (v %in% model$layers$pd_par) sprintf("chol(%s)", elem) else elem

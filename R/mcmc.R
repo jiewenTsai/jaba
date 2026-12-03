@@ -188,9 +188,12 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   par_names <- names(models[[1]]$obj$par)
   same_par <- vapply(models, \(md) identical(names(md$obj$par), par_names), logical(1))
   if (!all(same_par)) stop("jaba_mcmc: the outer parameters differ between values of the discrete parameters")
-  posts <- lapply(models, \(md) {
-    outer <- outer_ff(md)
-    list(fn = safe_log_post(outer$ff$fn), ff = outer$ff, tr = outer$transform)
+  lp_gibbs <- vapply(models, \(md) gibbs_log_prior(md$nimble, gvars), numeric(1))
+  posts <- lapply(seq_along(models), \(r) {
+    outer <- outer_ff(models[[r]])
+    lp_r <- lp_gibbs[r]
+    fn_r <- safe_log_post(outer$ff$fn)
+    list(fn = function(u) fn_r(u) + lp_r, ff = outer$ff, tr = outer$transform)
   })
 
   # 起點：離散參數用 inits（沒有就取第一個值），連續參數用該組合的後驗眾數
@@ -251,4 +254,20 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
     method = sprintf("Gibbs (discrete: %s) + random-walk MH (acceptance %.2f)", paste(gvars, collapse = ", "), accept),
     summary = mcmc_summary(cont), discrete = discrete, draws = draws, accept = accept, step = step, sec = sec,
     sec_build = sec_build, k = NA), class = "jaba_bayes")
+}
+
+# 離散參數當資料傳進每個模式，它的先驗節點沒有要估計的上游，不在目標函數裡：
+# 用 nimble 算 log p(離散值) 加回去（只在先驗的參數都是常數時成立）
+gibbs_log_prior <- function(m, gvars) {
+  nodes <- m$expandNodeNames(gvars)
+  up <- setdiff(m$getParents(nodes, stochOnly = TRUE), nodes)
+  up <- up[!m$isData(up)]
+  if (length(up) > 0) {
+    stop("jaba_mcmc: the prior of the `gibbs` variables depends on other unknowns (",
+      paste(utils::head(up, 3), collapse = ", "), "); only priors with constant parameters are supported",
+      call. = FALSE)
+  }
+  det_up <- m$getParents(nodes, determOnly = TRUE, upstream = TRUE)
+  if (length(det_up) > 0) m$calculate(m$topologicallySortNodes(det_up))
+  m$calculate(nodes)
 }

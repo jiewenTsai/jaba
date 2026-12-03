@@ -126,6 +126,17 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
 }
 
 # 外層參數的界限：由先驗的支撐推（log_par 與 pd_par 已經是無限制尺度）
+# 外層參數 v 的每個自由元素對應到 v 的第幾個隨機節點（nimble 順序）。有 map 時
+# 同一個因子水準共用一個參數，取該水準的第一個位置；被 map 成 NA 的元素不在 obj$par 裡
+free_positions <- function(obj, v) {
+  n_free <- sum(names(obj$par) == v)
+  f <- obj$env$map[[v]]
+  if (is.null(f)) return(seq_len(n_free))
+  code <- as.integer(f)
+  lev <- sort(unique(code[!is.na(code)]))
+  vapply(lev, \(l) which(code == l)[1], integer(1))
+}
+
 default_bounds <- function(br, fixed, log_par, pd_par) {
   nm <- names(br$obj$par)
   lower <- rep(-Inf, length(nm))
@@ -138,7 +149,10 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
     nodes <- nodes[m$isStoch(nodes)]
     dists <- vapply(nodes, m$getDistribution, character(1))
     sel <- which(nm == v)
-    if (length(sel) != length(dists)) next
+    pos <- free_positions(br$obj, v)
+    if (length(pos) != length(sel) || max(pos) > length(dists)) next
+    dists <- dists[pos]
+    nodes <- nodes[pos]
     lower[sel] <- ifelse(dists %in% positive, 1e-8, ifelse(dists == "dbeta", 1e-8, -Inf))
     upper[sel] <- ifelse(dists == "dbeta", 1 - 1e-8, Inf)
     # dunif(min, max)：支撐的兩端（min、max 是常數時）；貝氏外層因此走 logit 轉換
@@ -150,6 +164,14 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
         lower[sel[i]] <- lo + 1e-8 * width
         upper[sel[i]] <- hi - 1e-8 * width
       }
+    }
+    # T(L, U) 的常數界（例如半 t 先驗 dt(0, 1, 3) T(0, )）
+    for (i in seq_along(nodes)) {
+      di <- tryCatch(m$getDeclInfo(nodes[i])[[1]], error = function(e) NULL)
+      if (is.null(di) || !isTRUE(di$truncated)) next
+      va <- as.list(di$valueExpr)
+      if (is.numeric(va$lower_) && is.finite(va$lower_)) lower[sel[i]] <- max(lower[sel[i]], va$lower_ + 1e-8)
+      if (is.numeric(va$upper_) && is.finite(va$upper_)) upper[sel[i]] <- min(upper[sel[i]], va$upper_ - 1e-8)
     }
   }
   list(lower = lower, upper = upper)
