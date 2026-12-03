@@ -1,5 +1,11 @@
 # jaba (development version)
 
+- `jaba_casewise()`: per-unit marginal log-likelihoods (adaptive
+  Gauss–Hermite over each unit's latent variables), case-wise scores, EAPs
+  and individual parameter contributions; units are found from the graph.
+  `jaba_ipcr()`: IPC regression on unit covariates. Scores and EAPs equal
+  mirt for a 2PL.
+
 - `jaba_rotate()`: EFA rotation (geomin, oblimin, varimax, ...) with
   delta-method SEs; equal to Mplus UG 4.1 and lavaan::efa (observed
   information).

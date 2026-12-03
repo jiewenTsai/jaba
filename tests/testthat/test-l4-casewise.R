@@ -1,0 +1,140 @@
+sim_2pl <- function(n, a, d, seed, shift = NULL, group = NULL) {
+  set.seed(seed)
+  theta <- rnorm(n)
+  dd <- matrix(d, n, length(d), byrow = TRUE)
+  if (!is.null(shift)) dd[group == 2, 1] <- dd[group == 2, 1] + shift
+  matrix(rbinom(n * length(d), 1, plogis(outer(theta, a) + dd)), n, length(d))
+}
+code_2pl <- nimbleCode({
+  for (i in 1:N) {
+    th[i] ~ dnorm(0, sd = 1)
+    for (k in 1:J) {
+      y[i, k] ~ dbern(ilogit(a[k] * th[i] + d[k]))
+    }
+  }
+})
+
+test_that("2PL (sr): case-wise scores and EAP equal mirt", {
+  skip_if_not_installed("mirt")
+  y <- sim_2pl(300, c(1, 1.5, 0.8, 1.2, 2), c(0, -0.5, 0.5, 1, -1), seed = 1)
+  md <- jaba(code_2pl, constants = list(N = nrow(y), J = 5), data = list(y = y),
+    inits = list(a = rep(1, 5), d = rep(0, 5)), fixed = c("a", "d"), sr = "th")
+  fit <- jaba_ml(md)
+  cw <- jaba_casewise(fit, q = 21)
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-8)
+  expect_lt(max(abs(colSums(cw$scores))), 1e-3)
+  mm <- mirt::mirt(as.data.frame(y), 1, itemtype = "2PL", verbose = FALSE, TOL = 1e-6, quadpts = 61)
+  ef <- mirt::estfun.AllModelClass(mm)
+  expect_lt(max(abs(cw$scores[, c(rbind(1:5, 5 + 1:5))] - ef)), 1e-4)
+  eap <- mirt::fscores(mm, method = "EAP", quadpts = 61)[, 1]
+  expect_lt(max(abs(cw$eap - eap)), 1e-4)
+  # q = 1 是 Laplace：每人的近似比 21 點差
+  cw1 <- jaba_casewise(fit, q = 1)
+  expect_gt(abs(cw1$loglik_total - cw$loglik_total), 1)
+})
+
+test_that("random intercept (random): per-cluster log-likelihoods and scores equal the closed form", {
+  set.seed(2)
+  n_cl <- 30
+  m_cl <- 4
+  cl <- rep(seq_len(n_cl), each = m_cl)
+  y <- 1 + rnorm(n_cl, 0, 0.8)[cl] + rnorm(n_cl * m_cl)
+  code <- nimbleCode({
+    for (j in 1:J) {
+      u[j] ~ dnorm(0, sd = su)
+    }
+    for (i in 1:N) {
+      y[i] ~ dnorm(b + u[cl[i]], sd = se)
+    }
+  })
+  md <- jaba(code, constants = list(N = length(y), J = n_cl, cl = cl), data = list(y = y),
+    inits = list(b = 0, su = 1, se = 1), fixed = c("b", "su", "se"), log_par = c("su", "se"), random = "u")
+  fit <- jaba_ml(md)
+  cw <- jaba_casewise(fit, q = 3)
+  ll_cl <- function(p) {
+    v <- exp(2 * p[2]) * matrix(1, m_cl, m_cl) + diag(exp(2 * p[3]), m_cl)
+    ch <- chol(v)
+    vapply(seq_len(n_cl), \(j) {
+      r <- backsolve(ch, y[cl == j] - p[1], transpose = TRUE)
+      -sum(log(diag(ch))) - m_cl / 2 * log(2 * pi) - sum(r^2) / 2
+    }, numeric(1))
+  }
+  expect_equal(cw$loglik, ll_cl(fit$par), tolerance = 1e-8)
+  expect_equal(unname(cw$scores), numDeriv::jacobian(ll_cl, fit$par), tolerance = 1e-6)
+  # IPC 的平均是估計值
+  expect_equal(unname(colMeans(cw$ipc)), unname(fit$par), tolerance = 1e-4)
+})
+
+test_that("latent classes (marginalize): per-person log-likelihoods and scores equal the closed form", {
+  set.seed(3)
+  n <- 400
+  cls <- rbinom(n, 1, 0.4) + 1
+  pr <- rbind(c(0.2, 0.3, 0.2, 0.25), c(0.8, 0.7, 0.9, 0.75))
+  y <- matrix(rbinom(n * 4, 1, pr[cls, ]), n, 4)
+  code <- nimbleCode({
+    pc[1] <- ilogit(lp)
+    pc[2] <- 1 - ilogit(lp)
+    for (i in 1:N) {
+      z[i] ~ dcat(pc[1:2])
+      for (k in 1:4) {
+        y[i, k] ~ dbern(ilogit(b[z[i], k]))
+      }
+    }
+  })
+  md <- jaba(code, constants = list(N = n), data = list(y = y),
+    inits = list(lp = 0, b = rbind(rep(-1, 4), rep(1, 4))), fixed = c("lp", "b"), marginalize = "z")
+  fit <- jaba_ml(md)
+  cw <- jaba_casewise(fit)
+  expect_equal(nrow(cw$scores), n)
+  ll_i <- function(p) {
+    pl <- md$obj$env$parList(p)
+    pc <- c(plogis(pl$lp), 1 - plogis(pl$lp))
+    b <- matrix(pl$b, 2, 4)
+    lik <- vapply(1:2, \(k) pc[k] * apply(y, 1, \(r) prod(stats::dbinom(r, 1, stats::plogis(b[k, ])))), numeric(n))
+    log(rowSums(lik))
+  }
+  expect_equal(cw$loglik, ll_i(fit$par), tolerance = 1e-8)
+  expect_equal(unname(cw$scores), numDeriv::jacobian(ll_i, fit$par), tolerance = 1e-5)
+})
+
+test_that("nested latent variables: the units are the upper level", {
+  set.seed(4)
+  n_s <- 20
+  n_p <- 3
+  sch <- rep(seq_len(n_s), each = n_p)
+  th <- rnorm(n_s, 0, 0.7)[sch] + rnorm(n_s * n_p, 0, 0.5)
+  y <- matrix(th + rnorm(length(th) * 2, 0, 0.6), ncol = 2)
+  code <- nimbleCode({
+    for (s in 1:S) {
+      u[s] ~ dnorm(mu, sd = su)
+    }
+    for (i in 1:N) {
+      t[i] ~ dnorm(u[sch[i]], sd = st)
+      for (k in 1:2) {
+        y[i, k] ~ dnorm(t[i], sd = se)
+      }
+    }
+  })
+  md <- jaba(code, constants = list(N = nrow(y), S = n_s, sch = sch), data = list(y = y),
+    inits = list(mu = 0, su = 1, st = 1, se = 1), fixed = c("mu", "su", "st", "se"),
+    log_par = c("su", "st", "se"), random = c("u", "t"))
+  fit <- jaba_ml(md)
+  cw <- jaba_casewise(fit, q = 3)
+  expect_equal(nrow(cw$units), n_s)
+  expect_match(cw$units$nodes[1], "u[1]", fixed = TRUE)
+  expect_match(cw$units$nodes[1], "t[3]", fixed = TRUE)
+  # 全常態：Laplace 與求積都精確
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-8)
+})
+
+test_that("IPCR finds a group difference in one item's intercept", {
+  group <- rep(1:2, each = 400)
+  y <- sim_2pl(800, c(1, 1.2, 0.9, 1.1, 1.3), c(0, 0.3, -0.3, 0.5, -0.5), seed = 5, shift = 1.2, group = group)
+  md <- jaba(code_2pl, constants = list(N = nrow(y), J = 5), data = list(y = y),
+    inits = list(a = rep(1, 5), d = rep(0, 5)), fixed = c("a", "d"), sr = "th")
+  fit <- jaba_ml(md)
+  res <- jaba_ipcr(fit, data.frame(g2 = as.numeric(group == 2)), parameters = paste0("d[", 1:5, "]"), q = 15)
+  eff <- res[res$term == "g2", ]
+  expect_lt(eff$p_value[eff$parameter == "d[1]"], 1e-6)
+  expect_equal(eff$parameter[which.max(abs(eff$estimate))], "d[1]")
+})

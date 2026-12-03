@@ -129,7 +129,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
     value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
-    if (acc != "ll") value <- subst_marg(value, mz)
+    if (acc %in% c("grp_vec", "grp_row")) value <- subst_marg(value, mz)
     target <- d$targetExpr
     if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
       # X <- ilogit(E) 改存 X__logit <- E；X <- exp(E) 改存 X__log <- E（見 link_vars）
@@ -186,186 +186,217 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     if (acc == "grp_row") {
       return(call("<-", quote(.lzk[.g]), call("+", quote(.lzk[.g]), call("sum", dcall))))
     }
+    # 逐單位（jaba_casewise()）：每列的密度依所屬單位加進 .llu
+    if (acc == "unit_vec") {
+      unit_sum <- call("as.vector", call("%*%", as.name(g_name), dcall))
+      return(call("<-", as.name(".llu"), call("+", as.name(".llu"), unit_sum)))
+    }
+    if (acc == "unit_row") {
+      return(call("<-", quote(.llu[.u]), call("+", quote(.llu[.u]), call("sum", dcall))))
+    }
     call("<-", as.name(".ll"), call("+", as.name(".ll"), call("sum", dcall)))
   }
-  lines <- character(0)
-  block_lines <- character(0)
-  n_vec <- 0
-  n_row <- 0
-  for (ci in seq_along(comps)) {
-    comp <- comps[[ci]]
-    if (!is.null(mz) && mz$z_decl %in% comp) {
-      if (length(comp) > 1) stop("marginalize: ", mz$z, " is inside a cycle of declarations")
-      next
-    }
-    blk <- any(vapply(comp, in_block, logical(1)))
-    single <- length(comp) == 1 && !(comp %in% self_ref)
-    k <- comp[1]
-    d <- decls[[k]]
-    # 設限的 dinterval 宣告另外處理（censor_lines()）
-    if (single && identical(d$distributionName, "dinterval")) next
-    gids <- decl_gids(k)
-    if (single && length(gids) == 0) next
-    acc <- if (!blk) "ll" else "grp_vec"
-    g_name <- sprintf(".G%d", k)
-    idx_names <- decl_index_names(d)
-    value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
-    if (blk) value <- subst_marg(value, mz)
-    is_dcat <- identical(d$distributionName, "dcat")
-    dcat_dens <- NULL
-    if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
-    st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
-    value_parts <- if (!is.null(dcat_dens)) list(dcat_dens) else if (d$type == "stoch") as.list(value)[-1] else list(value)
-    value_parts <- lapply(value_parts, expand_ranges, env = cenv)
-    parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
-      expr_vectorizable(d$targetExpr)
-    vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
-    # 自我遞迴的決定性宣告（例如沿類別累加的 eta[p, i, k] <- eta[p, i, k - 1] + ...）：
-    # 依相依深度分層，同一層的列互不相依，一層一行向量化。層數多（例如長時間序列）時仍逐列
-    lev_plan <- NULL
-    if (!vec_ok && !blk && length(comp) == 1 && comp %in% self_ref && d$type == "determ" && parts_vec &&
-        length(gids) > 1) {
-      lev_plan <- row_levels(gids, vf, vt)
-      if (max(lev_plan) > 100) lev_plan <- NULL
-    }
-    if (!is.null(lev_plan)) {
-      n_vec <- n_vec + 1
-      rows_all <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
-      line <- character(0)
-      for (lev in sort(unique(lev_plan))) {
+  # 程式行。unit_gid（每個圖節點所屬的單位，NA 是不屬於任何單位）給了時是逐單位模式：
+  # 密度加進長度 n_unit + 1 的 .llu（最後一格放不屬於任何單位的項），給 jaba_casewise() 用
+  gen_lines <- function(unit_gid = NULL, n_unit = 0) {
+    unit_mode <- !is.null(unit_gid)
+    if (unit_mode) unit_gid[is.na(unit_gid)] <- n_unit + 1
+    unit_matrix <- function(g) Matrix::sparseMatrix(i = unit_gid[g], j = seq_along(g), x = 1,
+      dims = c(n_unit + 1, length(g)))
+    lines <- character(0)
+    block_lines <- character(0)
+    n_vec <- 0
+    n_row <- 0
+    for (ci in seq_along(comps)) {
+      comp <- comps[[ci]]
+      if (!is.null(mz) && mz$z_decl %in% comp) {
+        if (length(comp) > 1) stop("marginalize: ", mz$z, " is inside a cycle of declarations")
+        next
+      }
+      blk <- any(vapply(comp, in_block, logical(1)))
+      single <- length(comp) == 1 && !(comp %in% self_ref)
+      k <- comp[1]
+      d <- decls[[k]]
+      # 設限的 dinterval 宣告另外處理（censor_lines()）
+      if (single && identical(d$distributionName, "dinterval")) next
+      gids <- decl_gids(k)
+      if (single && length(gids) == 0) next
+      acc <- if (blk) "grp_vec" else if (unit_mode) "unit_vec" else "ll"
+      g_name <- sprintf(if (!blk && unit_mode) ".U%d" else ".G%d", k)
+      idx_names <- decl_index_names(d)
+      value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
+      if (blk) value <- subst_marg(value, mz)
+      is_dcat <- identical(d$distributionName, "dcat")
+      dcat_dens <- NULL
+      if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
+      st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
+      value_parts <- if (!is.null(dcat_dens)) list(dcat_dens) else if (d$type == "stoch") as.list(value)[-1] else list(value)
+      value_parts <- lapply(value_parts, expand_ranges, env = cenv)
+      parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
+        expr_vectorizable(d$targetExpr)
+      vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
+      # 自我遞迴的決定性宣告（例如沿類別累加的 eta[p, i, k] <- eta[p, i, k - 1] + ...）：
+      # 依相依深度分層，同一層的列互不相依，一層一行向量化。層數多（例如長時間序列）時仍逐列
+      lev_plan <- NULL
+      if (!vec_ok && !blk && length(comp) == 1 && comp %in% self_ref && d$type == "determ" && parts_vec &&
+          length(gids) > 1) {
+        lev_plan <- row_levels(gids, vf, vt)
+        if (max(lev_plan) > 100) lev_plan <- NULL
+      }
+      if (!is.null(lev_plan)) {
+        n_vec <- n_vec + 1
+        rows_all <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+        line <- character(0)
+        for (lev in sort(unique(lev_plan))) {
+          sub <- list()
+          um <- d$unrolledIndicesMatrix[rows_all[lev_plan == lev], , drop = FALSE]
+          for (ix in idx_names) {
+            cname <- sprintf(".i%d_%s_L%d", k, ix, lev)
+            assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+            sub[[ix]] <- as.name(cname)
+          }
+          line <- c(line, paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " "))
+        }
+      } else if (vec_ok) {
+        n_vec <- n_vec + 1
         sub <- list()
-        um <- d$unrolledIndicesMatrix[rows_all[lev_plan == lev], , drop = FALSE]
-        for (ix in idx_names) {
-          cname <- sprintf(".i%d_%s_L%d", k, ix, lev)
-          assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
-          sub[[ix]] <- as.name(cname)
+        rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+        if (length(idx_names) > 0) {
+          um <- d$unrolledIndicesMatrix[rows, , drop = FALSE]
+          for (ix in idx_names) {
+            cname <- sprintf(".i%d_%s", k, ix)
+            assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+            sub[[ix]] <- as.name(cname)
+          }
         }
-        line <- c(line, paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " "))
-      }
-    } else if (vec_ok) {
-      n_vec <- n_vec + 1
-      sub <- list()
-      rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
-      if (length(idx_names) > 0) {
-        um <- d$unrolledIndicesMatrix[rows, , drop = FALSE]
-        for (ix in idx_names) {
-          cname <- sprintf(".i%d_%s", k, ix)
-          assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
-          sub[[ix]] <- as.name(cname)
+        if (blk && d$type == "stoch") {
+          # 第 r 個節點屬於第 label 組：n_grp × n_rows 的 0/1 稀疏矩陣
+          grp_mat <- Matrix::sparseMatrix(i = mz$label[gids], j = seq_along(gids), x = 1,
+            dims = c(mz$n_grp, length(gids)))
+          assign(g_name, grp_mat, envir = cenv)
         }
-      }
-      if (blk && d$type == "stoch") {
-        # 第 r 個節點屬於第 label 組：n_grp × n_rows 的 0/1 稀疏矩陣
-        grp_mat <- Matrix::sparseMatrix(i = mz$label[gids], j = seq_along(gids), x = 1,
-          dims = c(mz$n_grp, length(gids)))
-        assign(g_name, grp_mat, envir = cenv)
-      }
-      line <- paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " ")
-    } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids, mp, cenv))) {
-      # 多變量常態分組：參數式子相同的列一次算
-      n_vec <- n_vec + 1
-      ukeys <- unique(mvn$keys)
-      line <- character(0)
-      for (gi in seq_along(ukeys)) {
-        members <- which(mvn$keys == ukeys[gi])
-        pl <- mvn$plan[members]
-        xi <- do.call(rbind, lapply(pl, \(pp) as.matrix(expand.grid(pp$x_idx))))
-        xi_name <- sprintf(".xi%d_%d", k, gi)
-        assign(xi_name, if (ncol(xi) == 1) xi[, 1] else xi, envir = cenv)
-        x_mat <- sprintf("matrix(%s[%s], ncol = %dL, byrow = TRUE)", deparse(mvn$var), xi_name, mvn$dim_x)
-        arg_txt <- vapply(pl[[1]]$args, \(a) paste(deparse(a, width.cutoff = 500), collapse = " "), character(1))
-        dens <- sprintf(".d_dmnorm_rows(x = %s, %s)", x_mat,
-          paste(names(arg_txt), arg_txt, sep = " = ", collapse = ", "))
-        if (blk) {
-          gname_g <- sprintf(".G%d_%d", k, gi)
-          assign(gname_g, Matrix::sparseMatrix(i = mz$label[gids[members]], j = seq_along(members), x = 1,
-            dims = c(mz$n_grp, length(members))), envir = cenv)
-          line <- c(line, sprintf(".lzk <- .lzk + as.vector(%s %%*%% %s)", gname_g, dens))
-        } else {
-          line <- c(line, sprintf(".ll <- .ll + sum(%s)", dens))
+        if (!blk && unit_mode && d$type == "stoch") assign(g_name, unit_matrix(gids), envir = cenv)
+        line <- paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " ")
+      } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids, mp, cenv))) {
+        # 多變量常態分組：參數式子相同的列一次算
+        n_vec <- n_vec + 1
+        ukeys <- unique(mvn$keys)
+        line <- character(0)
+        for (gi in seq_along(ukeys)) {
+          members <- which(mvn$keys == ukeys[gi])
+          pl <- mvn$plan[members]
+          xi <- do.call(rbind, lapply(pl, \(pp) as.matrix(expand.grid(pp$x_idx))))
+          xi_name <- sprintf(".xi%d_%d", k, gi)
+          assign(xi_name, if (ncol(xi) == 1) xi[, 1] else xi, envir = cenv)
+          x_mat <- sprintf("matrix(%s[%s], ncol = %dL, byrow = TRUE)", deparse(mvn$var), xi_name, mvn$dim_x)
+          arg_txt <- vapply(pl[[1]]$args, \(a) paste(deparse(a, width.cutoff = 500), collapse = " "), character(1))
+          dens <- sprintf(".d_dmnorm_rows(x = %s, %s)", x_mat,
+            paste(names(arg_txt), arg_txt, sep = " = ", collapse = ", "))
+          if (blk) {
+            gname_g <- sprintf(".G%d_%d", k, gi)
+            assign(gname_g, Matrix::sparseMatrix(i = mz$label[gids[members]], j = seq_along(members), x = 1,
+              dims = c(mz$n_grp, length(members))), envir = cenv)
+            line <- c(line, sprintf(".lzk <- .lzk + as.vector(%s %%*%% %s)", gname_g, dens))
+          } else if (unit_mode) {
+            uname_g <- sprintf(".U%d_%d", k, gi)
+            assign(uname_g, unit_matrix(gids[members]), envir = cenv)
+            line <- c(line, sprintf(".llu <- .llu + as.vector(%s %%*%% %s)", uname_g, dens))
+          } else {
+            line <- c(line, sprintf(".ll <- .ll + sum(%s)", dens))
+          }
         }
+      } else {
+        # 逐列：把分量內所有宣告的節點依圖順序排好
+        n_row <- n_row + 1
+        tab <- do.call(rbind, lapply(comp, \(kk) {
+          g <- decl_gids(kk)
+          if (length(g) == 0) return(NULL)
+          data.frame(gid = g, decl = kk, row = mp$graphID_2_unrolledIndicesMatrixRow[g])
+        }))
+        if (is.null(tab)) next
+        tab <- tab[order(tab$gid), ]
+        if (blk) tab$grp <- mz$label[tab$gid]
+        if (unit_mode) tab$unit <- unit_gid[tab$gid]
+        tname <- sprintf(".rows%d", ci)
+        assign(tname, tab, envir = cenv)
+        branch <- vapply(comp, \(kk) {
+          dd <- decls[[kk]]
+          inames <- decl_index_names(dd)
+          set_idx <- vapply(inames, \(ix) sprintf("%s <- .um%d[.r, %dL]", ix, kk, index_col(dd, ix)), character(1))
+          if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$unrolledIndicesMatrix, envir = cenv)
+          body <- paste(c(set_idx, paste(deparse(stmt_row(dd, if (blk) "grp_row" else if (unit_mode) "unit_row" else "ll"), width.cutoff = 500),
+            collapse = " ")), collapse = "; ")
+          sprintf("if (.k == %dL) { %s }", kk, body)
+        }, character(1))
+        set_grp <- if (blk) sprintf(" .g <- %s$grp[.q];", tname) else if (unit_mode) sprintf(" .u <- %s$unit[.q];", tname) else ""
+        line <- sprintf("for (.q in seq_len(nrow(%s))) { .k <- %s$decl[.q]; .r <- %s$row[.q];%s %s }",
+          tname, tname, tname, set_grp, paste(branch, collapse = " else "))
       }
-    } else {
-      # 逐列：把分量內所有宣告的節點依圖順序排好
-      n_row <- n_row + 1
-      tab <- do.call(rbind, lapply(comp, \(kk) {
-        g <- decl_gids(kk)
-        if (length(g) == 0) return(NULL)
-        data.frame(gid = g, decl = kk, row = mp$graphID_2_unrolledIndicesMatrixRow[g])
-      }))
-      if (is.null(tab)) next
-      tab <- tab[order(tab$gid), ]
-      if (blk) tab$grp <- mz$label[tab$gid]
-      tname <- sprintf(".rows%d", ci)
-      assign(tname, tab, envir = cenv)
-      branch <- vapply(comp, \(kk) {
-        dd <- decls[[kk]]
-        inames <- decl_index_names(dd)
-        set_idx <- vapply(inames, \(ix) sprintf("%s <- .um%d[.r, %dL]", ix, kk, index_col(dd, ix)), character(1))
-        if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$unrolledIndicesMatrix, envir = cenv)
-        body <- paste(c(set_idx, paste(deparse(stmt_row(dd, if (blk) "grp_row" else "ll"), width.cutoff = 500),
-          collapse = " ")), collapse = "; ")
-        sprintf("if (.k == %dL) { %s }", kk, body)
-      }, character(1))
-      set_grp <- if (blk) sprintf(" .g <- %s$grp[.q];", tname) else ""
-      line <- sprintf("for (.q in seq_len(nrow(%s))) { .k <- %s$decl[.q]; .r <- %s$row[.q];%s %s }",
-        tname, tname, tname, set_grp, paste(branch, collapse = " else "))
+      if (blk) block_lines <- c(block_lines, line) else lines <- c(lines, line)
     }
-    if (blk) block_lines <- c(block_lines, line) else lines <- c(lines, line)
-  }
 
-  # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
-  lines <- c(lines, censor_lines(m, decls, chol_map, lv, cenv, mz, vars_est))
-  if (!is.null(mz)) {
-    dz <- decls[[mz$z_decl]]
-    sub <- list()
-    z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
-    for (ix in decl_index_names(dz)) {
-      cname <- sprintf(".iz_%s", ix)
-      assign(cname, as.integer(dz$unrolledIndicesMatrix[z_rows, index_col(dz, ix)]), envir = cenv)
-      sub[[ix]] <- as.name(cname)
+    # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
+    lines <- c(lines, censor_lines(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
+    if (!is.null(mz)) {
+      dz <- decls[[mz$z_decl]]
+      sub <- list()
+      z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
+      for (ix in decl_index_names(dz)) {
+        cname <- sprintf(".iz_%s", ix)
+        assign(cname, as.integer(dz$unrolledIndicesMatrix[z_rows, index_col(dz, ix)]), envir = cenv)
+        sub[[ix]] <- as.name(cname)
+      }
+      if (isTRUE(mz$multi)) {
+        # 每個屬性節點的 log p(z_ik = 狀態值)，按單位加總成每個聯合狀態的 log 先驗。
+        # 機率寫成 ilogit/phi/icloglog(E) 時在 E 的尺度上算（見 dbern_logit 等）
+        prob_z <- subst_link(as.list(dz$valueExpr)[["prob"]], lv)
+        kind <- prob_link_kind(prob_z)
+        dist_z <- if (is.na(kind)) ".d_dbern" else paste0(".d_dbern_", kind)
+        arg_z <- if (is.na(kind)) prob_z else prob_z[[2]]
+        arg_line <- paste(deparse(vectorize_expr(expand_ranges(arg_z, cenv), sub), width.cutoff = 500), collapse = " ")
+        arg_name <- if (is.na(kind)) "prob" else "eta"
+        assign(".zA", mz$state_tab, envir = cenv)
+        assign(".zAn", mz$state_tab[, mz$attr_of, drop = FALSE], envir = cenv)
+        assign(".Gz", Matrix::sparseMatrix(i = mz$label[mz$z_gid], j = seq_along(mz$z_gid), x = 1,
+          dims = c(mz$n_grp, length(mz$z_gid))), envir = cenv)
+        prior_lines <- c(
+          sprintf(".zarg <- %s + numeric(%dL)", arg_line, length(mz$z_gid)),
+          sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
+            mz$n_class, dist_z, arg_name))
+        start_line <- "  .lzk <- .lpz[[.kz]]"
+      } else {
+        prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
+        prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
+        prior_lines <- c(
+          sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
+          ".pz_tot <- Reduce(`+`, .pz)")
+        start_line <- "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)"
+      }
+      marg_lines <- c(
+        prior_lines,
+        sprintf(".lzs <- vector(\"list\", %dL)", mz$n_class),
+        sprintf("for (.kz in seq_len(%dL)) {", mz$n_class),
+        start_line,
+        paste0("  ", block_lines),
+        "  .lzs[[.kz]] <- .lzk",
+        "}",
+        ".lz <- Reduce(RTMB::logspace_add, .lzs)",
+        if (unit_mode) ".llu <- .llu + as.vector(.Uz %*% .lz)" else ".ll <- .ll + sum(.lz)",
+        # 每人的類別後驗機率，obj$report()$post_class 取得（N × K）
+        "post_class <- do.call(cbind, lapply(.lzs, function(v) exp(v - .lz)))",
+        "RTMB::REPORT(post_class)")
+      if (unit_mode) {
+        z_first <- mz$z_gid[match(seq_len(mz$n_grp), mz$label[mz$z_gid])]
+        assign(".Uz", unit_matrix(z_first), envir = cenv)
+      }
+      lines <- c(lines, marg_lines)
     }
-    if (isTRUE(mz$multi)) {
-      # 每個屬性節點的 log p(z_ik = 狀態值)，按單位加總成每個聯合狀態的 log 先驗。
-      # 機率寫成 ilogit/phi/icloglog(E) 時在 E 的尺度上算（見 dbern_logit 等）
-      prob_z <- subst_link(as.list(dz$valueExpr)[["prob"]], lv)
-      kind <- prob_link_kind(prob_z)
-      dist_z <- if (is.na(kind)) ".d_dbern" else paste0(".d_dbern_", kind)
-      arg_z <- if (is.na(kind)) prob_z else prob_z[[2]]
-      arg_line <- paste(deparse(vectorize_expr(expand_ranges(arg_z, cenv), sub), width.cutoff = 500), collapse = " ")
-      arg_name <- if (is.na(kind)) "prob" else "eta"
-      assign(".zA", mz$state_tab, envir = cenv)
-      assign(".zAn", mz$state_tab[, mz$attr_of, drop = FALSE], envir = cenv)
-      assign(".Gz", Matrix::sparseMatrix(i = mz$label[mz$z_gid], j = seq_along(mz$z_gid), x = 1,
-        dims = c(mz$n_grp, length(mz$z_gid))), envir = cenv)
-      prior_lines <- c(
-        sprintf(".zarg <- %s + numeric(%dL)", arg_line, length(mz$z_gid)),
-        sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
-          mz$n_class, dist_z, arg_name))
-      start_line <- "  .lzk <- .lpz[[.kz]]"
-    } else {
-      prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
-      prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
-      prior_lines <- c(
-        sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
-        ".pz_tot <- Reduce(`+`, .pz)")
-      start_line <- "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)"
-    }
-    marg_lines <- c(
-      prior_lines,
-      sprintf(".lzs <- vector(\"list\", %dL)", mz$n_class),
-      sprintf("for (.kz in seq_len(%dL)) {", mz$n_class),
-      start_line,
-      paste0("  ", block_lines),
-      "  .lzs[[.kz]] <- .lzk",
-      "}",
-      ".lz <- Reduce(RTMB::logspace_add, .lzs)",
-      ".ll <- .ll + sum(.lz)",
-      # 每人的類別後驗機率，obj$report()$post_class 取得（N × K）
-      "post_class <- do.call(cbind, lapply(.lzs, function(v) exp(v - .lz)))",
-      "RTMB::REPORT(post_class)")
-    lines <- c(lines, marg_lines)
+    list(lines = lines, n_vec = n_vec, n_row = n_row)
   }
+  gl <- gen_lines()
+  lines <- gl$lines
+  n_vec <- gl$n_vec
+  n_row <- gl$n_row
 
   # 參數寫入與 AD 初始化
   model_vars <- setdiff(m$getVarNames(includeLogProb = FALSE), setdiff(names(data), vars_est))
@@ -511,7 +542,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         "or the rows with missing values removed.", call. = FALSE)
     }
   }
-  list(obj = obj, model = m, f = f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
+  # 逐單位的對數概似函數（正號，長度 n_unit + 1），由 jaba_casewise() 依單位標記產生
+  make_unit_f <- function(unit_gid, n_unit) {
+    gu <- gen_lines(unit_gid, n_unit)
+    txt <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", sprintf("  .llu <- numeric(%dL)", n_unit + 1),
+      paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines), "  .llu", "}")
+    eval(parse(text = txt), envir = cenv)
+  }
+  list(obj = obj, model = m, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
 }
 
@@ -770,7 +808,7 @@ dist_cdf <- function(dist, args, q, d, what) {
 # y 觀測到的列照常算密度（dinterval 的機率是 1）；y 是 NA 的列換成區間機率
 # log(F(上界) - F(下界))，界限由觀測的 c 與 cut 決定（nimble 的定義：c = 0 若 y <= cut[1]，
 # c = k 若 cut[k] < y <= cut[k + 1]，c = K 若 y > cut[K]）。左設限、右設限、區間設限分三行向量化
-censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est) {
+censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
   out <- character(0)
   dk <- which(vapply(decls, \(d) identical(d$distributionName, "dinterval"), logical(1)))
   for (k in dk) {
@@ -803,7 +841,7 @@ censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est) {
       for (ix in idx_names) assign(ix, um[r, index_col(d, ix)], envir = env_vals)
       y_node <- paste0(y_var, "[", paste(vapply(as.list(t_expr)[-(1:2)], \(e) eval(e, env_vals), numeric(1)),
         collapse = ", "), "]")
-      list(na = !m$isData(y_node), cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals))
+      list(na = !m$isData(y_node), cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals), node = y_node)
     })
     na_rows <- which(vapply(rows, `[[`, logical(1), "na"))
     if (length(na_rows) == 0) next
@@ -832,6 +870,14 @@ censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est) {
       f_lo <- dist_cdf(y_dist, y_args, lo_name, dy, "dinterval()")
       mass <- switch(gname, left = f_hi, right = call("-", 1, f_lo), interval = call("-", f_hi, f_lo))
       st <- call("<-", as.name(".ll"), call("+", as.name(".ll"), call("sum", call("log", mass))))
+      if (!is.null(unit_gid)) {
+        u_name <- sprintf(".Uc%d_%s", k, gname)
+        y_gid <- m$modelDef$nodeName2GraphIDs(vapply(rows[sel], `[[`, character(1), "node"))
+        assign(u_name, Matrix::sparseMatrix(i = unit_gid[y_gid], j = seq_along(sel), x = 1,
+          dims = c(unit_dim, length(sel))), envir = cenv)
+        st <- call("<-", as.name(".llu"), call("+", as.name(".llu"),
+          call("as.vector", call("%*%", as.name(u_name), call("log", mass)))))
+      }
       if (length(idx_names) > 0) st <- vectorize_expr(st, sub)
       out <- c(out, paste(deparse(st, width.cutoff = 500), collapse = " "))
     }

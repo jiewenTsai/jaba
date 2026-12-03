@@ -122,7 +122,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
     bounds[[b]] <- rep_len(val, n_par)
   }
-  structure(list(obj = br$obj, nimble = br$model, f = br$f, code = code, code_text = br$code_text,
+  structure(list(obj = br$obj, nimble = br$model, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),
