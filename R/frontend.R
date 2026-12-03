@@ -114,8 +114,12 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     }
     if (length(sr) > 0) sr_adaptive <- sr_points
     # 每單位超過 2 維的變數（例如每人 4 個時間點的 AR(1) 效果）只能用 Laplace：提醒它可能不準
-    wide <- random[vapply(random, \(v) unit_dim(v) > 2, logical(1))]
-    if (length(wide) > 0 && length(random) == length(wide)) {
+    # 只看小的多維單位（2 < 維度 ≤ 10，例如 AR(1)）；交叉設計連成一大團的變數本來就該用 Laplace
+    wide <- random[vapply(random, \(v) {
+      d <- unit_dim(v)
+      d > 2 && d <= 10
+    }, logical(1))]
+    if (length(wide) > 0) {
       message(sprintf(paste0("jaba: %s has %d or more correlated elements per unit, so it is integrated by Laplace, ",
         "which can be inaccurate when each unit has little data (binary responses). Check the fit against ",
         "latent = list(sr = ...) with an `integrate` grid, or reparameterize."),

@@ -76,9 +76,16 @@ vec_dist <- list(
   },
   dflat = function(x) 0 * x,
   dhalfflat = function(x) 0 * x,
-  dcat = function(x, prob) log(prob[x]) - log(sum(prob)),
+  # log(p) 用平滑正值版（見 log_pos_call()）：序位類別的累積機率相減在極端點會是 0 或負的捨入誤差
+  dcat = function(x, prob) {
+    p <- prob[x]
+    log(0.5 * (p + sqrt(p * p + 1e-30))) - log(sum(prob))
+  },
   # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
-  dcat_sum_one = function(x, prob) log(prob[x]),
+  dcat_sum_one = function(x, prob) {
+    p <- prob[x]
+    log(0.5 * (p + sqrt(p * p + 1e-30)))
+  },
   # nimble 的 dmnorm 標準化成 cholesky（上三角）＋ prec_param；
   # mat：引擎把提升的 chol(X) 節點換回 X 時直接給矩陣（prec_param = 1 時是精確矩陣），不做 Cholesky
   dmnorm_chol = function(x, mean, cholesky, prec_param, mat = NULL) {

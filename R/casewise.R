@@ -290,9 +290,10 @@ adaptive_obj <- function(model, par, q) {
   rnd <- lap$env$random
   hess <- lap$env$spHess(lp, random = TRUE)
   start <- lap$env$parList(par)
-  k_r <- sum(lengths(start[lay$random]))
   k_sr <- sum(lengths(start[sr]))
-  pos <- k_r + seq_len(k_sr)
+  # 隨機效果在 last.par 裡依參數清單的順序排（不一定是 random 在前、sr 在後）：照名稱取 sr 的位置，依 sr 的順序
+  rnd_names <- names(lp)[rnd]
+  pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
   mode <- lp[rnd][pos]
   h_sr <- hess[pos, pos]
   ul <- unit_labels(model$nimble, sr, character(), model$idx)
@@ -334,12 +335,27 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
   fit <- list(par = if (is.null(start)) base$obj$par else start)
-  check_start_objective(base, fit$par, "jaba_ml")
+
   ll_path <- numeric()
   prev <- -Inf
   for (r in seq_len(max_rounds)) {
     m_r <- base
     m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
+    if (r == 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
+      # 起始值下各單位的眾數或曲率壞掉（求積的目標函數是 NaN）：先用 Laplace 估一次，從那裡開始求積
+      lap_fit <- tryCatch(suppressWarnings(jaba_ml(base, start = fit$par, control = control)),
+        error = function(e) NULL)
+      if (!is.null(lap_fit) && is.finite(lap_fit$nll)) {
+        message("jaba_ml: the quadrature could not start at the starting values; starting from the Laplace estimate")
+        fit$par <- lap_fit$par
+        m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
+      }
+    }
+    if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
+      # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
+      message(sprintf("jaba_ml: the quadrature could not be re-centered in round %d; keeping round %d", r, r - 1))
+      break
+    }
     fit <- jaba_ml(m_r, start = fit$par, control = control)
     ll_path[paste0("round", r)] <- -fit$nll
     if (!is.finite(fit$nll) || abs(-fit$nll - prev) < tol) break
@@ -351,8 +367,18 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     q <- model$sr_adaptive
     ul <- unit_labels(model$nimble, model$layers$sr, character(), model$idx)
     dim_u <- max(tabulate(ul$elem_unit))
-    cost <- (2 * q)^dim_u * ul$n_unit
-    if (cost <= 4e6) {
+    # 二維以上時點數是 (2q)^d，記憶體吃不消（2 維 GRM 的 20 × 20 點已超過 20 GB）：只在一維時加倍重估，
+    # 二維時改用一半的點數比較，差很多就提醒
+    if (dim_u > 1) {
+      q_low <- max(2, ceiling(q / 2))
+      nll_low <- tryCatch(as.numeric(adaptive_obj(model, fit$par, q_low)$fn(fit$par)), error = function(e) NA_real_)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low)
+      if (is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05) {
+        message(sprintf(paste0("jaba_ml: -logLik is %.4f with %d quadrature points per dimension and %.4f with %d; ",
+          "%d points may not be enough either (try sr_adaptive = %d if memory allows)"), fit$nll, q, nll_low, q_low,
+          q, q + 5))
+      }
+    } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
       nll_2q <- tryCatch(as.numeric(adaptive_obj(model, fit$par, 2 * q)$fn(fit$par)), error = function(e) NA_real_)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q)
       if (is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01) {
@@ -360,8 +386,12 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
           "refitting with %d (set sr_adaptive to choose)"), q, fit$nll, 2 * q, nll_2q, 2 * q))
         model_2q <- model
         model_2q$sr_adaptive <- 2 * q
-        return(adaptive_ml(model_2q, start = fit$par, control = control, max_rounds = max_rounds, tol = tol,
-          check_q = FALSE))
+        fit_2q <- tryCatch(adaptive_ml(model_2q, start = fit$par, control = control, max_rounds = max_rounds,
+          tol = tol, check_q = FALSE), error = function(e) {
+          message("jaba_ml: the refit with ", 2 * q, " points failed (", conditionMessage(e), "); keeping ", q)
+          NULL
+        })
+        if (!is.null(fit_2q)) return(fit_2q)
       }
     } else {
       fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = NA_real_)

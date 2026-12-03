@@ -434,9 +434,16 @@ all_discrete_data <- function(model) {
 }
 
 # 起始值的目標函數不是有限值：先說清楚是哪些起始值，而不是讓 nlminb 第一步就停在 NaN
-check_start_objective <- function(model, par, caller) {
-  val <- tryCatch(as.numeric(model$obj$fn(par)), error = function(e) NaN)
-  if (is.finite(val)) return(invisible(val))
+check_start_objective <- function(model, par, caller, stop_on_fail = TRUE) {
+  obj <- model$obj
+  val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
+  # 內層（Laplace）從上一次的隨機效果值開始找眾數；那裡不好時會回 NaN。歸零再試一次
+  if (!is.finite(val) && length(obj$env$random) > 0) {
+    obj$env$last.par.best[obj$env$random] <- 0
+    obj$env$last.par[obj$env$random] <- 0
+    val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
+  }
+  if (is.finite(val) || !stop_on_fail) return(invisible(val))
   labs <- outer_labels(model)
   shown <- paste(sprintf("%s = %.3g", labs, par)[seq_len(min(12, length(par)))], collapse = ", ")
   stop(sprintf(paste0("%s: the objective is %s at the starting values (%s%s). Give `inits` closer to the data ",

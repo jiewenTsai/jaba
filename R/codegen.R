@@ -153,9 +153,15 @@ dcat_vec_dens <- function(d, value, cenv, sum_one = FALSE) {
   offset <- rng[1] - 1
   x_pos <- if (offset == 0) d$targetExpr else call("+", offset, d$targetExpr)
   p_x <- pick(x_pos)
-  if (sum_one) return(call("log", p_x))
+  if (sum_one) return(log_pos_call(p_x))
   p_sum <- Reduce(\(a, b) call("+", a, b), lapply(rng, \(k) pick(as.integer(k))))
-  call("-", call("log", p_x), call("log", p_sum))
+  call("-", log_pos_call(p_x), call("log", p_sum))
+}
+
+# log(p) 的平滑正值版：log((p + sqrt(p^2 + 1e-30)) / 2)。p ≥ 1e-12 時和 log(p) 相同到 1e-6 的相對誤差以內；
+# 累積機率相減（序位類別）在求積點很遠時會得到 0 或 -1e-17，log 會是 -Inf 或 NaN，整個目標函數跟著壞
+log_pos_call <- function(p) {
+  call("log", call("*", 0.5, call("+", p, call("sqrt", call("+", call("*", p, p), 1e-30)))))
 }
 
 # ---- 多變量常態逐列宣告的分組 ----
@@ -359,7 +365,24 @@ simplify_log_exp <- function(e) {
       identical(e[[2]][[1]], as.name("exp")) && length(e[[2]]) == 2) {
     return(e[[2]][[2]])
   }
+  # log_pos_call(exp(E))：exp 一定是正的，平滑不需要，直接是 E
+  inner <- log_pos_arg(e)
+  if (!is.null(inner) && is.call(inner) && identical(inner[[1]], as.name("exp")) && length(inner) == 2) {
+    return(inner[[2]])
+  }
   e
+}
+
+# log((p + sqrt(p * p + c)) * 0.5) 的 p（log_pos_call() 的形狀），否則 NULL
+log_pos_arg <- function(e) {
+  if (!is.call(e) || !identical(e[[1]], as.name("log")) || length(e) != 2) return(NULL)
+  m <- e[[2]]
+  if (!is.call(m) || !identical(m[[1]], as.name("*")) || !identical(m[[2]], 0.5)) return(NULL)
+  s <- m[[3]]
+  if (!is.call(s) || !identical(s[[1]], as.name("+")) || length(s) != 3) return(NULL)
+  sq <- s[[3]]
+  if (!is.call(sq) || !identical(sq[[1]], as.name("sqrt"))) return(NULL)
+  s[[2]]
 }
 
 subst_lifted_chol <- function(value, chol_map) {
