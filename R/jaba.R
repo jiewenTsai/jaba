@@ -269,6 +269,13 @@ coef.jaba_bayes <- function(object, ...) {
 #' standard error `exp(est) * se` are added. With `bayes = TRUE` the curvature
 #' is that of the log posterior, not of the likelihood.
 #'
+#' When the Hessian is singular or nearly so (covariance condition number
+#' above 1e7), usually because an estimate sits at a boundary (a probability of
+#' 0 or 1 in a latent class model, separation in a logistic model, a vanishing
+#' discrimination), the parameters that load on the near-null directions get
+#' `NA` standard errors, the others are computed with those held fixed, and a
+#' warning names them.
+#'
 #' @param object A `jaba_fit`.
 #' @param ... Unused.
 #' @return A data frame with columns `par`, `est`, `se` (on the scale of
@@ -278,9 +285,18 @@ coef.jaba_bayes <- function(object, ...) {
 #' @export
 summary.jaba_fit <- function(object, ...) {
   model <- object$model
-  sdr <- RTMB::sdreport(model$obj, par.fixed = object$par)
+  sdr <- quiet_sdreport(model$obj, object$par)
   est <- as.numeric(object$par)
-  se <- sqrt(diag(sdr$cov.fixed))
+  se <- suppressWarnings(sqrt(diag(sdr$cov.fixed)))
+  boundary <- integer()
+  if (!all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
+    # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
+    # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
+    # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
+    fb <- boundary_se(model$obj, object$par)
+    se <- fb$se
+    boundary <- fb$boundary
+  }
   nm <- names(model$obj$par)
   is_log <- nm %in% model$layers$log_par
   est_orig <- ifelse(is_log, exp(est), ifelse(nm %in% model$layers$pd_par, NA_real_, est))
@@ -289,8 +305,49 @@ summary.jaba_fit <- function(object, ...) {
   labels_orig <- ifelse(is_log, sub("^log\\((.*)\\)$", "\\1", labels), labels)
   out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,
     se_orig = unname(se_orig), row.names = NULL)
-  if (!isTRUE(sdr$pdHess)) warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable")
+  if (length(boundary) > 0) {
+    warning(sprintf(paste0("summary.jaba_fit: the Hessian is singular in the direction of %s (estimates at or near a ",
+      "boundary, e.g. a probability of 0 or 1, or not identified); their SEs are NA and the other SEs treat them as fixed. ",
+      "Fix them with `map`, or add priors (bayes = TRUE)."), paste(labels[boundary], collapse = ", ")),
+      call. = FALSE)
+  } else if (!isTRUE(sdr$pdHess)) {
+    warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
+  }
   out
+}
+
+# sdreport 對 SR 與 Laplace 混用的模式會警告「Cannot mix inner and outer integration methods」；
+# 這只影響隨機效果的 SE（jaba 不報），固定參數的 SE 不受影響，所以只把這一則吞掉
+quiet_sdreport <- function(obj, par) {
+  withCallingHandlers(RTMB::sdreport(obj, par.fixed = par),
+    warning = function(w) {
+      if (grepl("Cannot mix inner and outer integration", conditionMessage(w))) invokeRestart("muffleWarning")
+    })
+}
+
+# 共變異矩陣的條件數極大（> 1e7）也算：分離時 SE 不一定是 NaN，常是有限但巨大（例如 2e4）
+ill_conditioned <- function(cov, tol = 1e-7) {
+  if (!all(is.finite(cov))) return(TRUE)
+  ev <- eigen(cov, symmetric = TRUE, only.values = TRUE)$values
+  min(ev) <= tol * max(ev)
+}
+
+# 邊界解的 SE：數值 Hessian（對梯度做差分）→ 特徵分解 → 近零方向上權重大的參數視為固定
+boundary_se <- function(obj, par, tol = 1e-7) {
+  h <- numDeriv::jacobian(obj$gr, par)
+  h <- (h + t(h)) / 2
+  eg <- eigen(h, symmetric = TRUE)
+  small <- which(eg$values < tol * max(abs(eg$values)))
+  load <- if (length(small) > 0) rowSums(eg$vectors[, small, drop = FALSE]^2) else rep(0, length(par))
+  boundary <- which(load > 0.1)
+  if (length(boundary) == 0) boundary <- order(load, decreasing = TRUE)[seq_along(small)]
+  se <- rep(NA_real_, length(par))
+  keep <- setdiff(seq_along(par), boundary)
+  if (length(keep) > 0) {
+    cov_keep <- tryCatch(solve(h[keep, keep, drop = FALSE]), error = function(e) NULL)
+    if (!is.null(cov_keep)) se[keep] <- suppressWarnings(sqrt(diag(cov_keep)))
+  }
+  list(se = se, boundary = boundary)
 }
 
 #' Posterior class probabilities of a marginalized index node

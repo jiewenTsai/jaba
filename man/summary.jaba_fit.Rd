@@ -24,3 +24,11 @@ variables the original-scale estimate \code{exp(est)} and its delta-method
 standard error \code{exp(est) * se} are added. With \code{bayes = TRUE} the curvature
 is that of the log posterior, not of the likelihood.
 }
+\details{
+When the Hessian is singular or nearly so (covariance condition number
+above 1e7), usually because an estimate sits at a boundary (a probability of
+0 or 1 in a latent class model, separation in a logistic model, a vanishing
+discrimination), the parameters that load on the near-null directions get
+\code{NA} standard errors, the others are computed with those held fixed, and a
+warning names them.
+}

@@ -82,7 +82,10 @@ test_that("unplaced, duplicated, misspelled and unstarted variables are refused 
 })
 
 test_that("coef() and summary() label the scale of the estimate", {
-  y <- lsat7_y()[1:200, ]
+  # 前 200 人時第 1 題退化（a → 0、b → 5e4），summary 應該警告；用全部 1000 人測標籤
+  fit_200 <- jaba_ml(make_2pl(lsat7_y()[1:200, ]))
+  expect_warning(summary(fit_200), "singular in the direction of b\\[1\\]")
+  y <- lsat7_y()
   fit <- jaba_ml(make_2pl(y))
   est <- coef(fit)
   expect_equal(names(est)[1:2], c("log(a[1])", "log(a[2])"))
@@ -124,4 +127,20 @@ test_that("MH and Gibbs reject inconsistent iteration settings", {
   expect_error(check_iter(1000, 1000, 1, "jaba_mh"), "iter - warmup")
   expect_error(check_iter(2000, -1, 1, "jaba_mh"), "warmup >= 0")
   expect_silent(check_iter(2000, 1000, 1, "jaba_mh"))
+})
+
+test_that("summary names boundary estimates and keeps the other SEs", {
+  code_sep <- nimbleCode({
+    for (g in 1:2) b[g] ~ dnorm(0, sd = 10)
+    for (i in 1:N) y[i] ~ dbern(ilogit(b[grp[i]]))
+  })
+  grp <- rep(1:2, each = 40)
+  y <- c(rep(1, 40), rep(c(1, 0, 0, 1), 10))
+  md <- jaba_model(code_sep, data = list(y = y), constants = list(N = 80, grp = grp), inits = list(b = c(0, 0)),
+    fixed = "b")
+  fit <- jaba_ml(md)
+  expect_warning(sm <- summary(fit), "b\\[1\\]")
+  expect_true(is.na(sm$se[1]))
+  # 第二組 p = 0.5、n = 40：SE = 1 / sqrt(40 * 0.25)
+  expect_equal(sm$se[2], 1 / sqrt(10), tolerance = 1e-3)
 })
