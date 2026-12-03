@@ -10,7 +10,9 @@ unknown goes in.
 | [compare-birtRcpp.md](compare-birtRcpp.md) | birtRcpp | responses and response times (van der Linden, 2007) | MML by ECM in C++ |
 | [compare-birt.md](compare-birt.md) | birt | the same model, from the JAGS code birt writes | MML by per-person AGHQ in RTMB |
 | [compare-kits.md](compare-kits.md) | kits | partial credit model; two cohorts in one model | CML |
+| [compare-gdina.md](compare-gdina.md) | GDINA | DINA, higher-order DINA (attributes as `dbern` nodes), LCDM | MML, EM over the 2^K profiles |
+| [compare-mixtures.md](compare-mixtures.md) | mclust, lcmm | latent profile analysis; growth mixture model | EM; ML with analytic random effects |
 
 The `.qmd` files are the sources; render one with `quarto render compare-tppcm.qmd`. They need
-the other packages installed (`TAM`, `CDM`, `tppcm`, `birtRcpp`, `birt`, `kits`). Times are
+the other packages installed (`TAM`, `CDM`, `tppcm`, `birtRcpp`, `birt`, `kits`, `GDINA`, `mclust`, `lcmm`). Times are
 from one run on one machine and only their relative sizes are meaningful.

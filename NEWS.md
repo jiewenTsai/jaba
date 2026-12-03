@@ -1,5 +1,17 @@
 # jaba (development version)
 
+- `marginalize` accepts K binary attributes per unit,
+  `alpha[i, k] ~ dbern(...)`, and sums them jointly over the 2^K profiles,
+  so DINA, LCDM and higher-order CDMs can be written as in textbooks. The
+  attribute probabilities may depend on an `sr` variable (higher-order
+  models). Checked against the profile `dcat()` form (1e-10) and against
+  GDINA on the ECPE data.
+- `marginalize` stops with an error when a `random` (Laplace) variable
+  enters the declarations summed over the classes: the Laplace
+  approximation of a mixture was silently wrong.
+- `prod()` and `inprod()` over constant ranges are expanded term by term,
+  like `sum()`, so they vectorize; ranges nested inside the argument
+  (for example `prod(pow(a[i, 1:K], Q[j, 1:K]))`) are expanded too.
 - Probit and complementary log-log links are computed on the eta scale:
   `dbern`/`dbin` with `phi()`/`iprobit()` use log Phi from
   `pnorm(log.p = TRUE)`, and with `icloglog()` use log(1 - p) = -exp(eta).

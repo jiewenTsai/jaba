@@ -83,7 +83,12 @@ used under ML);
 reduction); the default grid \code{seq(-7, 7, 0.2)} assumes a standard normal
 prior, so write \code{theta ~ dnorm(0, 1)} and scale it in the code
 (non-centred form) when its spread is estimated;
-\item \code{marginalize}: one discrete \code{dcat()} index node, summed out exactly;
+\item \code{marginalize}: one discrete node summed out exactly. Either one class per
+unit, \code{z[i] ~ dcat(p[1:K])}, or K binary attributes per unit,
+\code{alpha[i, k] ~ dbern(...)} (unit index first), summed jointly over the
+2^K attribute profiles (K <= 12), as in DINA, LCDM or higher-order
+models. A \code{random} (Laplace) variable may not enter the declarations
+summed over, since its integrand is then a mixture; use \code{sr} instead;
 \item \code{pd_par}: positive-definite matrix parameters in \code{fixed}, estimated on the
 log-Cholesky scale;
 \item \code{log_par}: positive parameters in \code{fixed}, estimated on the log scale.

@@ -91,7 +91,7 @@ Each unknown goes into one layer:
 | `fixed` | Outer-layer parameters | Optimized by `jaba_ml()`; their priors are not used under ML |
 | `random` | Random effects with rich information | Laplace approximation (RTMB) |
 | `sr` | One latent variable per person (for example θ) | Direct sum over a midpoint grid (sequential reduction), written into the objective function |
-| `marginalize` | One discrete `dcat()` index node (latent class) | Exact sum over the classes; `post_class()` gives the posterior class probabilities |
+| `marginalize` | One discrete node: a class per unit, `z[i] ~ dcat()` (LCA, LPA, mixtures), or K binary attributes per unit, `alpha[i, k] ~ dbern()` (DINA, LCDM, higher-order models) | Exact sum over the classes, or jointly over the 2^K attribute profiles; `post_class()` gives the posterior probabilities |
 | `pd_par` | Positive definite matrices in `fixed` | log-Cholesky scale |
 | `log_par` | Positive parameters in `fixed` | log scale |
 
@@ -355,7 +355,8 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 - **Residual covariances have a non-differentiable point.** blavaan writes residual covariances with phantom variables: ρ = −1 + 2·parvec, loading sign(ρ)·sqrt(|ρ|θ). This is not differentiable at ρ = 0, and the default start is exactly at ρ = 0. For such models `jaba_ml()` automatically uses a two-stage start:
   1. Fix ρ at 1e−4 and estimate the other parameters.
   2. Use 0.8 times the residual correlation at the Laplace mode as the start for ρ, then estimate all parameters.
-- **`marginalize` takes only one index node at a time**, and its prior must be `dcat()`.
+- **`marginalize` takes one discrete variable**: either `z[i] ~ dcat()`, or K binary attributes `alpha[i, k] ~ dbern()` summed jointly over 2^K profiles (K <= 12). Two separate discrete variables per unit (for example a class and an attribute) are not supported; write them as one `dcat()` over the combined states.
+- **No Laplace variable inside a marginalized block.** If a `random` variable enters the declarations summed over the classes (for example the random intercept and slope of a growth mixture model), its integrand is a mixture with several modes and the Laplace approximation is wrong without warning (in a test, −logLik was 170 too large). jaba stops with an error. Put the variable in `sr` (exact, but each unit's grid is evaluated once per class), or integrate it analytically: for Gaussian outcomes, write `y[i, 1:T] ~ dmnorm(m[z[i], 1:T], cov = V[1:T, 1:T])` with the implied covariance, as lcmm does.
 - **Start of the Bayesian outer layer.** `jaba_elgm()`/`jaba_mcmc()` by default first run `jaba_ml()` (two-stage when blavaan has residual covariances), then find the mode again on the u scale.
 - **With a Laplace layer, the outer Hessian uses numerical differences of the AD gradient** (in both `summary()` and AGHQ), because TMB has no Hessian for the Laplace approximation. Each parameter needs a step search first, about 4d to 2(max_shrink + 1)d gradient evaluations, which is slow when the outer d is large. Without a Laplace layer the Hessian is exact AD.
 - **Links rewritten to stable scales:** `ilogit` (and hand-written logistic), `phi`/`iprobit`, `icloglog`, `exp` and softmax. Other nonlinear expressions are computed literally, and extreme values may overflow.

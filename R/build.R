@@ -87,6 +87,19 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   if (length(marginalize) == 1) {
     if (marginalize %in% vars_est) stop("marginalize: ", marginalize, " must not be in fixed/random/sr")
     mz <- marg_setup(m, mp, decls, marginalize)
+    # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰。
+    # 實測（2 類 GMM，隨機截距與斜率放 random）：-logLik 多 170，參數也錯，而且沒有任何警告。
+    # sr 沒有這個問題（格點加總對混合一樣準），所以只擋 random
+    block_vars <- unique(unlist(lapply(mz$block_decl, \(kk) {
+      c(all.vars(decls[[kk]]$targetExpr), all.vars(decls[[kk]]$valueExpr))
+    })))
+    lap_in_block <- intersect(random, block_vars)
+    if (length(lap_in_block) > 0) {
+      stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
+        marginalize, ". Given the data, the integrand of a Laplace variable is then a mixture over the classes ",
+        "and can have several modes, so the Laplace approximation can be badly wrong. Put it in `sr` instead, ",
+        "or integrate it analytically (for Gaussian outcomes, a dmnorm with the implied covariance).", call. = FALSE)
+    }
   }
   in_block <- function(kk) !is.null(mz) && kk %in% mz$block_decl
   # 一個宣告要用的節點：一般只取 calc_nodes 裡的；邊際化區塊內全取（給定 z 時它們不再是常數）
@@ -106,7 +119,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
     value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
-    if (acc != "ll") value <- subst_marg(value, mz$z)
+    if (acc != "ll") value <- subst_marg(value, mz)
     target <- d$targetExpr
     if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
       # X <- ilogit(E) 改存 X__logit <- E；X <- exp(E) 改存 X__log <- E（見 link_vars）
@@ -173,7 +186,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     g_name <- sprintf(".G%d", k)
     idx_names <- decl_index_names(d)
     value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
-    if (blk) value <- subst_marg(value, mz$z)
+    if (blk) value <- subst_marg(value, mz)
     is_dcat <- identical(d$distributionName, "dcat")
     dcat_dens <- NULL
     if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
@@ -280,7 +293,6 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
   if (!is.null(mz)) {
     dz <- decls[[mz$z_decl]]
-    prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
     sub <- list()
     z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
     for (ix in decl_index_names(dz)) {
@@ -288,13 +300,37 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       assign(cname, as.integer(dz$unrolledIndicesMatrix[z_rows, index_col(dz, ix)]), envir = cenv)
       sub[[ix]] <- as.name(cname)
     }
-    prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
+    if (isTRUE(mz$multi)) {
+      # 每個屬性節點的 log p(z_ik = 狀態值)，按單位加總成每個聯合狀態的 log 先驗。
+      # 機率寫成 ilogit/phi/icloglog(E) 時在 E 的尺度上算（見 dbern_logit 等）
+      prob_z <- subst_link(as.list(dz$valueExpr)[["prob"]], lv)
+      kind <- prob_link_kind(prob_z)
+      dist_z <- if (is.na(kind)) ".d_dbern" else paste0(".d_dbern_", kind)
+      arg_z <- if (is.na(kind)) prob_z else prob_z[[2]]
+      arg_line <- paste(deparse(vectorize_expr(expand_ranges(arg_z, cenv), sub), width.cutoff = 500), collapse = " ")
+      arg_name <- if (is.na(kind)) "prob" else "eta"
+      assign(".zA", mz$state_tab, envir = cenv)
+      assign(".zAn", mz$state_tab[, mz$attr_of, drop = FALSE], envir = cenv)
+      assign(".Gz", Matrix::sparseMatrix(i = mz$label[mz$z_gid], j = seq_along(mz$z_gid), x = 1,
+        dims = c(mz$n_grp, length(mz$z_gid))), envir = cenv)
+      prior_lines <- c(
+        sprintf(".zarg <- %s + numeric(%dL)", arg_line, length(mz$z_gid)),
+        sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
+          mz$n_class, dist_z, arg_name))
+      start_line <- "  .lzk <- .lpz[[.kz]]"
+    } else {
+      prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
+      prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
+      prior_lines <- c(
+        sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
+        ".pz_tot <- Reduce(`+`, .pz)")
+      start_line <- "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)"
+    }
     marg_lines <- c(
-      sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
-      ".pz_tot <- Reduce(`+`, .pz)",
+      prior_lines,
       sprintf(".lzs <- vector(\"list\", %dL)", mz$n_class),
       sprintf("for (.kz in seq_len(%dL)) {", mz$n_class),
-      "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)",
+      start_line,
       paste0("  ", block_lines),
       "  .lzs[[.kz]] <- .lzk",
       "}",

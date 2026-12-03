@@ -38,7 +38,12 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   reduction); the default grid `seq(-7, 7, 0.2)` assumes a standard normal
 #'   prior, so write `theta ~ dnorm(0, 1)` and scale it in the code
 #'   (non-centred form) when its spread is estimated;
-#' * `marginalize`: one discrete `dcat()` index node, summed out exactly;
+#' * `marginalize`: one discrete node summed out exactly. Either one class per
+#'   unit, `z[i] ~ dcat(p[1:K])`, or K binary attributes per unit,
+#'   `alpha[i, k] ~ dbern(...)` (unit index first), summed jointly over the
+#'   2^K attribute profiles (K <= 12), as in DINA, LCDM or higher-order
+#'   models. A `random` (Laplace) variable may not enter the declarations
+#'   summed over, since its integrand is then a mixture; use `sr` instead;
 #' * `pd_par`: positive-definite matrix parameters in `fixed`, estimated on the
 #'   log-Cholesky scale;
 #' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
@@ -663,7 +668,9 @@ check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4, ch
 #' `jaba_bayes` (a plug-in value, not averaged over the outer posterior).
 #'
 #' @param fit A `jaba_fit` or `jaba_bayes` whose model used `marginalize`.
-#' @return An N x K matrix.
+#' @return An N x K matrix. For K binary attributes (`alpha[i, k] ~ dbern()`)
+#'   it is N x 2^K, with columns in `expand.grid(rep(list(0:1), K))` order
+#'   (the first attribute changes fastest).
 #' @export
 post_class <- function(fit) {
   if (length(fit$model$layers$marginalize) == 0) stop("post_class: the model has no marginalized node")
@@ -671,7 +678,12 @@ post_class <- function(fit) {
   if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")
   obj <- fit$model$obj
   obj$fn(par)
-  obj$report(obj$env$last.par)$post_class
+  pc <- obj$report(obj$env$last.par)$post_class
+  if (anyNA(pc) && length(fit$model$layers$sr) > 0) {
+    stop("post_class: the classes depend on an `sr` variable (", paste(fit$model$layers$sr, collapse = ", "),
+      "); their posterior needs a sum over the sr grid, which is not implemented yet", call. = FALSE)
+  }
+  pc
 }
 
 #' Generated RTMB objective
