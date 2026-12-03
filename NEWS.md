@@ -8,6 +8,12 @@
   registered with nimble automatically.
 - Tests: Cox regression as a counting-process Poisson model (= coxph,
   Breslow), MNLFA (= the mnlfa package; jaba 4 s against 162 s).
+- Mplus comparison (tutorials/compare-mplus.md) extended to EFA (4.1), LMS
+  (5.13), multiple groups (5.14), individually varying times (6.12), Cox
+  (6.20), latent transition analysis (8.13), three levels (9.20) and a
+  two-level mixture (10.1, where jaba finds a 0.033 higher maximum at the
+  variance boundary). The "cannot do" table now lists only what is untested
+  or not implemented.
 - `jaba_values()` returns elements set by declarations (`lam[1, 2] <- 0`)
   instead of `NA`.
 

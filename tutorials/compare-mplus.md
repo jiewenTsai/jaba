@@ -45,6 +45,14 @@ Settings:
 | 9.2a | two-level random slope | `random` (2 per cluster) | −1596.165 | −1596.165 | 10 | 0.03 | 0.46 |
 | 9.6 | two-level CFA | `random` (within and between factors) | −6544.186 | −6544.187 | 19 | 0.11 | 1.46 |
 | 11.1 | growth with missing data (FIML) | `random`; `NA` responses skipped | −734.851 | −734.851 | 9 | 0.01 | 0.45 |
+| 4.1 part 1 | EFA, 3 factors, geomin | `random`, then `jaba_rotate()` | −8027.112 | −8027.112 | 57 | — | 3.2 + 1.5 |
+| 5.13 | latent interaction (LMS, XWITH) | f1, f2 in `sr` (48 × 48); f3, f4 analytic `dmnorm` | −9672.065 | −9672.065 | 41 | 3.85 | 89.6 |
+| 5.14 | multiple groups, partial invariance | `random`; group index `g[i]` | −8811.413 | −8811.413 | 35 (+12) | 0.03 | 3.3 |
+| 6.12 | individually varying times, random slope on a time-varying covariate | `random` | −3166.918 | −3166.918 | 14 | 0.27 | 1.0 |
+| 6.20 | Cox regression | fixed; counting-process Poisson | see note | see note | 1 | — | — |
+| 8.13 part 1 | latent transition analysis, known class | `marginalize` over 3 × 3 = 9 joint states | −14596.240 | −14596.240 | 32 (+1) | 2.1 | 3.1 |
+| 9.20 | three-level random slopes | `random` (levels 2 and 3) | −12512.213 | −12512.213 | 22 | 0.97 | 3.7 |
+| 10.1 | two-level mixture | `marginalize` + cluster effects in `sr` (48 × 48) | −1752.471 | −1752.438 | 13 | 5.65 | 29.7 |
 
 Notes on the rows that differ in the third decimal:
 
@@ -61,6 +69,26 @@ Notes on the rows that differ in the third decimal:
   logit scale, so the posterior of an all-0 or all-1 pattern lies far in the tail. Mplus's
   quadrature range probably misses part of it; this is our inference, not documented by
   Mplus. The one-dimensional IRT example (5.5) matches to 0.001.
+- **10.1:** jaba's maximum is 0.033 higher. At Mplus's estimates jaba's objective gives
+  −1752.471, the same value as Mplus, so the two likelihoods are the same function. Mplus
+  stopped with the variance of the class random intercept at 0.013; the maximum lies at the
+  boundary 0 (jaba: SD 0.0004). Mplus with `INTEGRATION = 40` gives the same −1752.471.
+- **4.1 (EFA):** the likelihood does not depend on the rotation, so jaba fits an identified
+  unrotated solution (zeros above the diagonal of the loadings) and rotates it afterwards with
+  `jaba_rotate(fit, "lam", resid_sd = "s")`. The standardized geomin loadings, factor
+  correlations and residual variances, and all their standard errors, equal Mplus to the third
+  decimal (rotation criterion 0.11474 against Mplus 0.11475). The SEs use the delta method on
+  the observed-information covariance. The chi-square test, CFI, TLI and RMSEA also equal Mplus.
+- **6.20 (Cox):** the slope and its SE equal `survival::coxph()` with Breslow ties (0.4939,
+  SE 0.2348; Mplus 0.494, MLR SE 0.262). The log-likelihoods are on different scales: the
+  Poisson form's maximum equals the partial log-likelihood plus `sum(d * log(d)) - D` over the
+  event times, and Mplus reports its own constant.
+- **5.14 and 8.13:** the parameter counts differ only in how they are counted. Mplus's
+  `NOMEANSTRUCTURE` leaves the 12 intercepts out of the count; jaba estimates them. In 8.13 the
+  known-class proportion is written as two probabilities, Mplus counts one.
+- **5.13:** given f1 and f2, the indicators of f3 and f4 are multivariate normal, so only f1
+  and f2 need the grid. This is the same analytic step as LMS. With f3 and f4 in `random`
+  instead, taping ran out of memory.
 - **11.1:** Mplus's own input adds `AUXILIARY = (m) z`, which puts z into the likelihood
   (−1009.197). Without it Mplus gives −734.851, equal to jaba. In jaba an auxiliary
   variable is written as one more modeled variable.
@@ -84,6 +112,9 @@ regression of y on x (`jaba_fit_indices(fit, y = Y, x = X)`).
   in RTMB fitted 6.6 in 2.2 s in total, with 10 points per dimension and 3 rounds of
   re-centering. It gave −3446.3442, against −3446.3445 for the 70 × 70 grid. Non-adaptive
   Gauss–Hermite with 31 points per dimension was still 0.26 off.
+- **LMS (5.13) and the two-level mixture (10.1):** 90 s and 30 s against 3.9 s and 5.7 s,
+  for the same reason: a fixed 48 × 48 grid per person or cluster. These are the cases that
+  adaptive quadrature would speed up most.
 - **IRT mixture (7.27):** jaba is faster, 4.3 s against 6.2 s, because Mplus runs 50 random
   starts.
 
@@ -91,18 +122,16 @@ regression of y on x (`jaba_fit_indices(fit, y = Y, x = X)`).
 
 | Mplus examples | Feature | Status in jaba |
 |---|---|---|
-| 4.1–4.7, 5.24–5.30 | EFA with rotation, ESEM | not possible: rotation is not a likelihood. A CFA with the same loadings can be fitted |
+| 4.1–4.7, 5.24–5.30 | EFA with rotation, ESEM | EFA with continuous indicators works (4.1 above). Categorical EFA (factors in `sr`) and ESEM target rotation are untested |
 | 3.3, 6.3, 8.3 | censored-inflated outcomes | censoring works (`dinterval`, 3.2 above); its combination with an inflation class (`marginalize`) does not yet |
-| 6.20, 7.30, 8.17, 9.18 | Cox regression | not possible: the partial likelihood is not a BUGS density. Parametric survival (6.21, 6.22) is possible |
-| 8.12–8.15, 10.12, 10.13 | hidden Markov and latent transition models | only as one `dcat()` over the combined states (K^T states); a chain of class nodes `c[i, t]` cannot be marginalized yet |
-| 10.1–10.11 | two-level mixtures | a cluster random effect inside the classes must go in `sr`, not `random`; untested |
-| 3.12, 3.13, 5.2, 6.4, 9.9, 9.15 | WLSMV, WLSM | not possible: least-squares estimators. jaba fits these models by ML |
+| 7.30, 8.17, 9.18 | Cox regression combined with mixtures or levels | the counting-process Poisson form works (6.20 above); its combination with classes or clusters is untested |
+| 8.12–8.15, 10.12, 10.13 | hidden Markov and latent transition models | only as one `dcat()` over the combined states (8.13 above, K^T states). Fine for 2 time points; a chain of class nodes `c[i, t]` with a forward recursion is not implemented, so many time points are too slow |
+| 10.2–10.11 | other two-level mixtures | 10.1 works (cluster effects in `sr`); the others are untested |
+| 3.12, 3.13, 5.2, 6.4, 9.9, 9.15 | WLSMV, WLSM | not implemented. They are least-squares estimators on polychoric correlations, not likelihoods, so they do not fit jaba's objective. lavaan has them; jaba fits these models by ML |
 | 3.18, 5.31–5.33, 6.23–6.28, 9.30–9.40 | Bayes, DSEM | the models can be written in BUGS; `jaba_mcmc()` (tmbstan, MH) or `jaba_elgm()` fit them, but they were not compared here |
 | 11.5–11.8 | multiple imputation, plausible values | not a jaba feature |
 | 12.x | Monte Carlo facility | use R (SimDesign) around `jaba()` |
 | 9.24–9.27 | cross-classified models | Mplus has Bayes only; jaba fits crossed effects by ML with Laplace (not compared) |
-| 5.13 | latent interaction (LMS, XWITH) | possible (factors in `sr`, the product in the code), not run |
-| 5.14, 6.12, 9.20 | multiple groups, individually varying times, three levels | possible, not run |
 
 ## How the BUGS models were written
 
