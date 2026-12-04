@@ -1,4 +1,4 @@
-# jaba (development version)
+# jaba 0.4.1 (2026-12-04)
 
 - `jaba(code, data, method = "vi")` runs `jaba_vi()`, so all four estimators
   go through the one entry point (`"ml"`, `"bayes"`, `"mcmc"`/`"stan"`,

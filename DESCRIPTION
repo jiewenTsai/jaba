@@ -1,6 +1,6 @@
 Package: jaba
 Title: Just Another Bayesian Approximation: BUGS Models on the RTMB Engine
-Version: 0.4.0.9000
+Version: 0.4.1
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Writes BUGS models (as used by JAGS, WinBUGS and nimble) as
     vectorized RTMB objective functions. nimble parses the model without
