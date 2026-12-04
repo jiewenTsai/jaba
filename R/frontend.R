@@ -284,7 +284,8 @@ describe_layers <- function(model) {
   } else if (isTRUE(model$sr_laplace)) {
     "integrated out (Laplace, 1 point):"
   } else if (!is.null(model$sr_frozen)) {
-    sprintf("integrated out (quadrature, %d pts at the mode):", model$sr_frozen)
+    if (is.null(model$recentred)) sprintf("integrated out (quadrature, %d pts at the mode):", model$sr_frozen) else
+      sprintf("integrated out (quadrature, %d pts, re-centred at each value):", model$sr_frozen)
   } else {
     "integrated out (grid sum):"
   }
