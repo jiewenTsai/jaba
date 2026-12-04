@@ -71,7 +71,7 @@ BUGS code ──nimble parsing (no compilation)──> declarations (declInfo)
                            jaba_mcmc()  sampling (method = "mh", "stan", "gibbs")
 ```
 
-Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `jaba_values()`, `jaba_draws()`, `jaba_moment()`, `post_class()`.
+Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `vcov()`, `jaba_values()`, `jaba_delta()` and `jaba_wald()` (delta-method SEs and Wald tests of functions of the estimates), `jaba_draws()`, `jaba_moment()`, `post_class()`. `jaba_ml(..., weights = w)` fits with unit (cluster) weights, such as level-2 sampling weights, and gives sandwich SEs.
 
 `jaba(..., bayes = TRUE)` adds the priors of the `fixed` variables, and the Jacobians of the `log_par` and `pd_par` transformations, to the objective function. Then −`obj$fn` is the log posterior of the outer-layer parameters (up to a constant); `random`, `sr` and `marginalize` are already integrated out inside it.
 

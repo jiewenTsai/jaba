@@ -1,5 +1,24 @@
 # jaba (development version)
 
+- `vcov(fit)` returns the covariance matrix of the outer estimates (the
+  inverse Hessian; `NA` rows for parameters without an SE), and
+  `summary(fit)` attaches it as `attr(, "cov")`.
+- `jaba_delta(fit, fun)`: delta-method SEs, z tests and intervals for any
+  function of the estimates, for example `\(v) c(indirect = v$a * v$b)`.
+  `jaba_wald(fit, fun)` tests `fun(values) = 0` jointly (chi-square). Both
+  agree with the closed forms from `lm()` to 1e-7.
+- `jaba_ml(..., weights = w)`: unit (cluster) weights, such as level-2
+  sampling weights. Each unit's marginal log-likelihood is multiplied by its
+  weight (pseudo-ML, adaptive Gauss–Hermite per unit), with sandwich SEs in
+  `summary()` and `vcov()`. Weights of 1 give the ML fit (`lmer` to 1e-6);
+  integer weights give the same fit as duplicated clusters.
+- Adaptive quadrature estimates its memory before fitting and warns when the
+  estimate exceeds half the available memory (`MemAvailable`, `ulimit -v`),
+  naming a number of points that fits. The estimate counts the data
+  evaluations on the grid (a full Cholesky factor assumed) times a measured
+  cost per evaluation (1.5 KB, plus 9 KB per Laplace variable); for the
+  three-level categorical CFA it gives 7.6 GB against 8 GB measured.
+
 - `jaba(code, data, method = "ml")`, `method = "bayes"` (ELGM), `"mcmc"`
   (MH) or `"stan"` (NUTS) builds and fits in one call; settings of the
   estimator follow in `...`. Bayesian methods build with `bayes = TRUE` once

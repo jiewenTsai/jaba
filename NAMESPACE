@@ -8,12 +8,14 @@ S3method(print,jaba_bugs)
 S3method(print,jaba_fit)
 S3method(print,jaba_model)
 S3method(summary,jaba_fit)
+S3method(vcov,jaba_fit)
 export(blavaan2bugs)
 export(blavaan_estimates)
 export(blavaan_posterior)
 export(jaba)
 export(jaba_casewise)
 export(jaba_code)
+export(jaba_delta)
 export(jaba_draws)
 export(jaba_elgm)
 export(jaba_fit_indices)
@@ -25,11 +27,13 @@ export(jaba_register)
 export(jaba_rotate)
 export(jaba_rtmb)
 export(jaba_values)
+export(jaba_wald)
 export(post_class)
 import(RTMB)
 importFrom(nimble,nimbleCode)
 importFrom(stats,
   coef,
   logLik,
-  setNames
+  setNames,
+  vcov
 )

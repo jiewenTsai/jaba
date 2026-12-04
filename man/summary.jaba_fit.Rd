@@ -15,7 +15,10 @@
 A data frame with columns \code{par}, \code{est}, \code{se} (on the scale of
 \code{model$obj$par}, so \code{log_par} variables are labelled \code{log(v)}) and
 \code{par_orig}, \code{est_orig}, \code{se_orig} (on the original scale, labelled \code{v};
-\code{NA} for \code{pd_par} elements).
+\code{NA} for \code{pd_par} elements). The covariance matrix of the estimates (on
+the scale of \code{model$obj$par}) is attached as \code{attr(, "cov")}; \code{\link[stats:vcov]{stats::vcov()}}
+returns the same matrix. Rows and columns of parameters without a standard
+error are \code{NA}.
 }
 \description{
 Inverts the outer Hessian at the estimate (exact AD without a Laplace

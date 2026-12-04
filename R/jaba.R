@@ -331,10 +331,23 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   prior puts more than 1e-10 of its mass outside the grid (or the prior is not
 #'   `dnorm`); otherwise only the prior mass outside the grid is checked (warns
 #'   above 1e-4).
+#' @param weights Optional unit (cluster) weights, such as level-2 sampling
+#'   weights: one non-negative number per unit, the smallest group of latent
+#'   variables that the data connect (with one random effect per school, the
+#'   schools, in the order of the latent elements; [jaba_casewise()]`$units`
+#'   lists them). Each unit's marginal log-likelihood is multiplied by its
+#'   weight (pseudo-maximum likelihood). The integrals use adaptive
+#'   Gauss–Hermite quadrature per unit (`sr_adaptive` points per dimension, 7 by
+#'   default) whose centers are updated in rounds, and the standard errors are
+#'   the sandwich `H^{-1} (sum_b w_b^2 s_b s_b') H^{-1}` (`vcov()`; the
+#'   model-based `H^{-1}` is in `$cov_model`). Data that belong to no unit enter
+#'   with weight 1. Level-1 weights (inside the integral) are written in the
+#'   BUGS code with the zeros trick.
 #' @return An object of class `jaba_fit`.
 #' @export
-jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL) {
+jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL) {
   model <- model_or_build(model, data, list(...), "jaba_ml")
+  if (!is.null(weights)) return(weighted_ml(model, weights, start = start, control = control))
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
   }
@@ -578,6 +591,10 @@ derived_vars <- function(m, model) {
 #' @export
 logLik.jaba_fit <- function(object, ...) {
   if (isTRUE(object$model$bayes)) stop("logLik: the model was built with bayes = TRUE; its objective is not a likelihood")
+  if (!is.null(object$weights)) {
+    warning("logLik: a weighted fit gives a pseudo-log-likelihood; do not use it for likelihood-ratio tests or AIC",
+      call. = FALSE)
+  }
   structure(-object$nll, df = length(object$par), class = "logLik")
 }
 
@@ -625,35 +642,23 @@ coef.jaba_bayes <- function(object, ...) {
 #' @return A data frame with columns `par`, `est`, `se` (on the scale of
 #'   `model$obj$par`, so `log_par` variables are labelled `log(v)`) and
 #'   `par_orig`, `est_orig`, `se_orig` (on the original scale, labelled `v`;
-#'   `NA` for `pd_par` elements).
+#'   `NA` for `pd_par` elements). The covariance matrix of the estimates (on
+#'   the scale of `model$obj$par`) is attached as `attr(, "cov")`; [stats::vcov()]
+#'   returns the same matrix. Rows and columns of parameters without a standard
+#'   error are `NA`.
 #' @export
 summary.jaba_fit <- function(object, ...) {
   model <- object$model
   est <- as.numeric(object$par)
-  # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
-  at_bound <- which(at_bound(object$par, model$lower, model$upper))
-  boundary <- integer()
-  ridge <- integer()
-  h <- NULL
-  sdr <- NULL
-  if (length(at_bound) == 0) {
-    h <- outer_hessian(model$obj, object$par)
-    if (all(is.finite(h))) sdr <- cov_from_hessian(h)
-  }
-  se <- if (is.null(sdr)) rep(NA_real_, length(est)) else suppressWarnings(sqrt(diag(sdr$cov.fixed)))
-  bad_hessian <- !is.null(h) && !all(is.finite(h))
-  if (bad_hessian) {
+  fc <- fit_cov(object)
+  se <- fc$se
+  at_bound <- fc$at_bound
+  boundary <- fc$boundary
+  ridge <- fc$ridge
+  if (fc$bad_hessian) {
     warning(paste0("summary.jaba_fit: the Hessian has NaN or Inf entries, so no standard errors are given. ",
       "The objective is not finite near the estimate; check the fit (-logLik, convergence) and the starting values."),
       call. = FALSE)
-  } else if (length(at_bound) > 0 || !all(is.finite(se)) || ill_conditioned(sdr$cov.fixed)) {
-    # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
-    # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
-    # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
-    fb <- boundary_se(model$obj, object$par, fixed_idx = at_bound, h_full = h)
-    se <- fb$se
-    boundary <- fb$boundary
-    ridge <- fb$ridge
   }
   nm <- names(model$obj$par)
   is_log <- nm %in% model$layers$log_par
@@ -685,10 +690,53 @@ summary.jaba_fit <- function(object, ...) {
       "parameters to a constant (give it in `data`), or use priors with jaba_elgm()."), paste(labels[boundary], collapse = ", ")),
       call. = FALSE)
   }
-  if (length(c(at_bound, ridge, boundary)) == 0 && !isTRUE(sdr$pdHess)) {
+  if (length(c(at_bound, ridge, boundary)) == 0 && !fc$bad_hessian && !fc$pd_hess) {
     warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
   }
+  attr(out, "cov") <- fc$cov
   out
+}
+
+# 外層參數的共變異矩陣與 SE（summary() 與 vcov() 共用）。
+# 停在界限上、邊界方向（boundary）或山脊（ridge）上的參數，列與欄是 NA，其餘參數把它們當成固定。
+# 加權配適（jaba_ml(weights = )）已經存了三明治共變異，直接用
+fit_cov <- function(object) {
+  model <- object$model
+  n_par <- length(object$par)
+  labels <- outer_labels(model)
+  none <- integer()
+  if (!is.null(object$cov)) {
+    cov <- object$cov
+    dimnames(cov) <- list(labels, labels)
+    return(list(cov = cov, se = suppressWarnings(sqrt(diag(cov))), at_bound = none, boundary = none, ridge = none,
+      bad_hessian = FALSE, pd_hess = TRUE))
+  }
+  # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
+  at_b <- which(at_bound(object$par, model$lower, model$upper))
+  boundary <- none
+  ridge <- none
+  h <- NULL
+  sdr <- NULL
+  if (length(at_b) == 0) {
+    h <- outer_hessian(model$obj, object$par)
+    if (all(is.finite(h))) sdr <- cov_from_hessian(h)
+  }
+  cov <- if (is.null(sdr)) matrix(NA_real_, n_par, n_par) else sdr$cov.fixed
+  se <- suppressWarnings(sqrt(diag(cov)))
+  bad_hessian <- !is.null(h) && !all(is.finite(h))
+  if (!bad_hessian && (length(at_b) > 0 || !all(is.finite(se)) || ill_conditioned(cov))) {
+    # 邊界解（例如 LCA 某類別某題的機率是 0 或 1，logit 跑到 ±30）讓 Hessian 幾乎奇異，
+    # 反矩陣整個壞掉，連其他參數的 SE 也變 NaN。找出近零特徵向量上權重大的參數，
+    # 把它們當成固定在估計值，其餘參數用剩下的 Hessian 算 SE（Mplus 對邊界解的做法）
+    fb <- boundary_se(model$obj, object$par, fixed_idx = at_b, h_full = h)
+    se <- fb$se
+    cov <- fb$cov
+    boundary <- fb$boundary
+    ridge <- fb$ridge
+  }
+  dimnames(cov) <- list(labels, labels)
+  list(cov = cov, se = se, at_bound = at_b, boundary = boundary, ridge = ridge, bad_hessian = bad_hessian,
+    pd_hess = isTRUE(sdr$pdHess))
 }
 
 # 外層共變異 = Hessian 的反矩陣，和 sdreport(hessian.fixed = h)$cov.fixed 相同。
@@ -728,10 +776,11 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   n_par <- length(par)
   free <- setdiff(seq_len(n_par), fixed_idx)
   se <- rep(NA_real_, n_par)
-  if (length(free) == 0) return(list(se = se, boundary = integer(), ridge = integer()))
+  cov <- matrix(NA_real_, n_par, n_par)
+  if (length(free) == 0) return(list(se = se, cov = cov, boundary = integer(), ridge = integer()))
   # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
   h <- if (!is.null(h_full)) h_full[free, free, drop = FALSE] else outer_hessian(obj, par, free)
-  if (any(!is.finite(h))) return(list(se = se, boundary = integer(), ridge = integer()))
+  if (any(!is.finite(h))) return(list(se = se, cov = cov, boundary = integer(), ridge = integer()))
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
     eg <- base::eigen(mat, symmetric = TRUE)
     small <- which(eg$values < cut)
@@ -762,9 +811,12 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   keep <- setdiff(seq_along(free), c(boundary, ridge))
   if (length(keep) > 0) {
     cov_keep <- tryCatch(solve(h[keep, keep, drop = FALSE]), error = function(e) NULL)
-    if (!is.null(cov_keep)) se[free[keep]] <- suppressWarnings(sqrt(diag(cov_keep)))
+    if (!is.null(cov_keep)) {
+      se[free[keep]] <- suppressWarnings(sqrt(diag(cov_keep)))
+      cov[free[keep], free[keep]] <- cov_keep
+    }
   }
-  list(se = se, boundary = free[boundary], ridge = free[ridge])
+  list(se = se, cov = cov, boundary = free[boundary], ridge = free[ridge])
 }
 
 # 數值 Hessian（對梯度做中心差分），每個參數的步長跟著它自己的尺度走。
@@ -986,7 +1038,8 @@ print.jaba_model <- function(x, ...) {
 
 #' @export
 print.jaba_fit <- function(x, ...) {
-  label <- if (isTRUE(x$model$bayes)) "jaba posterior mode (MAP): -log post" else "jaba ML fit: -logLik"
+  label <- if (isTRUE(x$model$bayes)) "jaba posterior mode (MAP): -log post" else
+    if (!is.null(x$weights)) "jaba weighted ML fit: -log pseudo-likelihood" else "jaba ML fit: -logLik"
   cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
     x$max_grad, x$sec_fit))
   describe_layers(x$model)

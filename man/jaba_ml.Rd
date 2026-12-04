@@ -10,7 +10,8 @@ jaba_ml(
   ...,
   start = NULL,
   control = list(),
-  check_grid = NULL
+  check_grid = NULL,
+  weights = NULL
 )
 }
 \arguments{
@@ -31,6 +32,19 @@ objective at the estimate (warns if it changes by more than 0.01). \code{NULL}
 prior puts more than 1e-10 of its mass outside the grid (or the prior is not
 \code{dnorm}); otherwise only the prior mass outside the grid is checked (warns
 above 1e-4).}
+
+\item{weights}{Optional unit (cluster) weights, such as level-2 sampling
+weights: one non-negative number per unit, the smallest group of latent
+variables that the data connect (with one random effect per school, the
+schools, in the order of the latent elements; \code{\link[=jaba_casewise]{jaba_casewise()}}\verb{$units}
+lists them). Each unit's marginal log-likelihood is multiplied by its
+weight (pseudo-maximum likelihood). The integrals use adaptive
+Gauss–Hermite quadrature per unit (\code{sr_adaptive} points per dimension, 7 by
+default) whose centers are updated in rounds, and the standard errors are
+the sandwich \verb{H^\{-1\} (sum_b w_b^2 s_b s_b') H^\{-1\}} (\code{vcov()}; the
+model-based \code{H^{-1}} is in \verb{$cov_model}). Data that belong to no unit enter
+with weight 1. Level-1 weights (inside the integral) are written in the
+BUGS code with the zeros trick.}
 }
 \value{
 An object of class \code{jaba_fit}.
