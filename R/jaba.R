@@ -117,13 +117,32 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   makes the probabilities sum to one (for example ordinal models written as
 #'   differences of cumulative probabilities); otherwise the objective is wrong.
 #'   Index nodes in `marginalize` are always normalized.
-#' @return An object of class `jaba_model`.
+#' @param method Optional. Estimate right away instead of returning the
+#'   model: `"ml"` runs [jaba_ml()], `"bayes"` runs [jaba_elgm()], `"mcmc"` runs
+#'   [jaba_mcmc()] with Metropolis–Hastings and `"stan"` runs it with NUTS
+#'   (tmbstan). With `"bayes"`, `"mcmc"` and `"stan"` the model is built with
+#'   `bayes = TRUE`. So `jaba(code, dat, method = "bayes")` is one step.
+#' @param ... With `method`: settings for that estimator, such as `k` for
+#'   `"bayes"` or `iter` and `chains` for `"mcmc"`.
+#' @return An object of class `jaba_model`; with `method`, the fit (`jaba_fit`
+#'   or `jaba_bayes`).
 #' @export
 jaba <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
                  random = character(), sr = character(), marginalize = character(),
                  pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
                  sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
-                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL, latent = NULL) {
+                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL, latent = NULL,
+                 method = NULL, ...) {
+  # method 給了就直接估計（jaba(code, dat, method = "bayes")）；貝氏方法直接建 bayes = TRUE，不必重建
+  est_args <- list(...)
+  if (is.null(method) && length(est_args) > 0) {
+    stop("jaba: unused arguments (", paste(names(est_args), collapse = ", "),
+      "); settings for the estimator need `method`, for example method = \"bayes\"", call. = FALSE)
+  }
+  if (!is.null(method)) {
+    method <- match_method(method)
+    if (method %in% c("bayes", "mcmc", "stan")) bayes <- TRUE
+  }
   # 原始輸入留著：jaba_elgm()、jaba_mcmc() 需要 bayes = TRUE 時，照同樣的設定重建
   input <- list(code = code, data = data, constants = constants, inits = inits, fixed = fixed, random = random,
     sr = sr, marginalize = marginalize, pd_par = pd_par, log_par = log_par, lower = lower, upper = upper,
@@ -211,7 +230,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
     bounds[[b]] <- rep_len(val, n_par)
   }
-  structure(list(obj = br$obj, nimble = br$model, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
+  model <- structure(list(obj = br$obj, nimble = br$model, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),
@@ -220,6 +239,26 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
     size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
     class = "jaba_model")
+  if (is.null(method)) return(model)
+  run_method(model, method, est_args)
+}
+
+# jaba(method = ) 的名稱：ml、bayes（= elgm）、mcmc（= MH）、stan（= NUTS）
+match_method <- function(method) {
+  ok <- c("ml", "bayes", "elgm", "mcmc", "mh", "stan")
+  if (!is.character(method) || length(method) != 1 || !method %in% ok) {
+    stop("jaba: `method` must be one of \"ml\", \"bayes\", \"mcmc\" or \"stan\"", call. = FALSE)
+  }
+  c(ml = "ml", bayes = "bayes", elgm = "bayes", mcmc = "mcmc", mh = "mcmc", stan = "stan")[[method]]
+}
+
+run_method <- function(model, method, args) {
+  fn <- switch(method,
+    ml = jaba_ml,
+    bayes = jaba_elgm,
+    mcmc = function(model, ...) jaba_mcmc(model, method = "mh", ...),
+    stan = function(model, ...) jaba_mcmc(model, method = "stan", ...))
+  do.call(fn, c(list(model), args))
 }
 
 # 外層參數的界限：由先驗的支撐推（log_par 與 pd_par 已經是無限制尺度）
@@ -507,14 +546,33 @@ jaba_values <- function(fit) {
     nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
     nd[m$isDeterm(nd)]
   }))
+  # 只由估計參數算出的確定性變數（例如預設切點 cut[k] = c1 + 間距的累加），也一起算出來
+  derived <- derived_vars(m, model)
+  det_nodes <- c(det_nodes, unlist(lapply(derived, \(v) m$expandNodeNames(v))))
   if (length(det_nodes) > 0) {
-    old <- lapply(setNames(names(out), names(out)), \(v) m[[v]])
+    keep <- c(names(out), derived)
+    old <- lapply(setNames(keep, keep), \(v) m[[v]])
     on.exit(for (v in names(old)) m[[v]] <- old[[v]], add = TRUE)
     for (v in names(out)) m[[v]] <- out[[v]]
     m$calculate(m$expandNodeNames(det_nodes))
-    for (v in names(out)) out[[v]] <- m[[v]]
+    for (v in keep) out[[v]] <- m[[v]]
   }
-  out
+  # jaba 自己加的輔助變數（jaba_c1_cut 等）不列出
+  out[!startsWith(names(out), "jaba_")]
+}
+
+# 全部節點都是確定性、而且隨機的上游只有 fixed 變數的變數（最多 1000 個元素）
+derived_vars <- function(m, model) {
+  fixed <- model$layers$fixed
+  cand <- setdiff(m$getVarNames(), c(fixed, unlist(model$layers[c("random", "sr", "marginalize")])))
+  cand <- cand[!startsWith(cand, "lifted_") & !startsWith(cand, "jaba_")]
+  ok <- vapply(cand, \(v) {
+    nd <- tryCatch(m$expandNodeNames(v), error = \(e) character())
+    if (length(nd) == 0 || length(nd) > 1000 || !all(m$isDeterm(nd))) return(FALSE)
+    up <- m$getParents(nd, stochOnly = TRUE, upstream = TRUE)
+    length(up) > 0 && all(m$getVarNames(nodes = up) %in% fixed)
+  }, logical(1))
+  cand[ok]
 }
 
 #' @export
@@ -636,7 +694,8 @@ summary.jaba_fit <- function(object, ...) {
 # 外層共變異 = Hessian 的反矩陣，和 sdreport(hessian.fixed = h)$cov.fixed 相同。
 # 不呼叫 sdreport：它另外重錄帶子並算隨機效果的部分，summary 用不到（TPPCM 2400 人實測占 5 秒）
 cov_from_hessian <- function(h) {
-  ev <- eigen(h, symmetric = TRUE, only.values = TRUE)$values
+  if (any(!is.finite(h))) return(list(cov.fixed = matrix(NaN, nrow(h), ncol(h)), pdHess = FALSE))
+  ev <- base::eigen(h, symmetric = TRUE, only.values = TRUE)$values
   cov <- tryCatch(solve(h), error = function(e) matrix(NaN, nrow(h), ncol(h)))
   list(cov.fixed = cov, pdHess = all(is.finite(ev)) && min(ev) > 0)
 }
@@ -654,10 +713,10 @@ at_bound <- function(par, lower, upper, tol = 1e-6) {
 #     （只有 1 題時的 b 與 σ：1.5e-5；共線但可識別的迴歸 r = 0.9988：1.3e-3；大尺度共變量：0.98）
 ill_conditioned <- function(cov, tol = 1e-7, tol_ridge = 1e-4) {
   if (!all(is.finite(cov))) return(TRUE)
-  ev <- eigen(cov, symmetric = TRUE, only.values = TRUE)$values
+  ev <- base::eigen(cov, symmetric = TRUE, only.values = TRUE)$values
   if (min(ev) <= tol * max(ev)) return(TRUE)
   if (any(diag(cov) <= 0)) return(TRUE)
-  ev_cor <- eigen(stats::cov2cor(cov), symmetric = TRUE, only.values = TRUE)$values
+  ev_cor <- base::eigen(stats::cov2cor(cov), symmetric = TRUE, only.values = TRUE)$values
   min(ev_cor) < tol_ridge
 }
 
@@ -671,8 +730,9 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   if (length(free) == 0) return(list(se = se, boundary = integer(), ridge = integer()))
   # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
   h <- if (!is.null(h_full)) h_full[free, free, drop = FALSE] else outer_hessian(obj, par, free)
+  if (any(!is.finite(h))) return(list(se = se, boundary = integer(), ridge = integer()))
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
-    eg <- eigen(mat, symmetric = TRUE)
+    eg <- base::eigen(mat, symmetric = TRUE)
     small <- which(eg$values < cut)
     small <- small[vapply(small, \(k) keep_dir(eg$vectors[, k], eg$values[k]), logical(1))]
     if (length(small) == 0) return(integer())
@@ -686,7 +746,7 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   runaway <- function(vec, val) {
     runaway_direction(obj, par, free, vec, val, h)
   }
-  boundary <- flag_dirs(h, tol * max(abs(eigen(h, symmetric = TRUE, only.values = TRUE)$values)), runaway)
+  boundary <- flag_dirs(h, tol * max(abs(base::eigen(h, symmetric = TRUE, only.values = TRUE)$values)), runaway)
   invisible(obj$fn(par))
   ridge <- integer()
   rest <- setdiff(seq_along(free), boundary)

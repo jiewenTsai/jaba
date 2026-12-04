@@ -1,5 +1,19 @@
 # jaba (development version)
 
+- `jaba(code, data, method = "ml")`, `method = "bayes"` (ELGM), `"mcmc"`
+  (MH) or `"stan"` (NUTS) builds and fits in one call; settings of the
+  estimator follow in `...`. Bayesian methods build with `bayes = TRUE` once
+  instead of rebuilding. The separate functions stay.
+- `dordlogit(eta, cut[1:K])`: ordered logit on the log scale, vectorized
+  (also with per-item cut points `cut[item[i], 1:K]`). Cut points without a
+  prior get an ordered default. Matches `ordinal::clm()`/`clmm()`. The GRM
+  written with it is about 3.5 times smaller (PISA: 58k instead of 203k
+  nodes) and no longer runs out of memory in `summary()`.
+- `jaba_values()` also returns quantities computed only from the estimated
+  parameters (such as `cut` built from gaps) and hides jaba's helper
+  variables.
+- `bench/books/`: the 28 textbook and paper examples written in jaba.
+
 - Simple interface: `jaba_ml(code, data, latent = "theta")` builds and fits
   in one call (also `jaba_elgm()`, `jaba_mcmc()`). One list holds data and
   constants (split by whether a name is on the left of `~`; factors become

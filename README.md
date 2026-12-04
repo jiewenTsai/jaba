@@ -71,7 +71,7 @@ BUGS code ──nimble parsing (no compilation)──> declarations (declInfo)
                            jaba_mcmc()  sampling (method = "mh", "stan", "gibbs")
 ```
 
-Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `jaba_values()`, `jaba_draws()`, `jaba_moment()`, `post_class()`.
+Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `jaba_values()`, `jaba_draws()`, `jaba_moment()`, `post_class()`.
 
 `jaba(..., bayes = TRUE)` adds the priors of the `fixed` variables, and the Jacobians of the `log_par` and `pd_par` transformations, to the objective function. Then −`obj$fn` is the log posterior of the outer-layer parameters (up to a constant); `random`, `sr` and `marginalize` are already integrated out inside it.
 
@@ -222,6 +222,10 @@ For positive priors (`dgamma` and so on) without `log_par`, the outer-layer lowe
 
 With `bayes = TRUE`, adding `log_par` or not changes the posterior mode. The Jacobian makes the objective function the posterior of log a, so the MAP from `jaba_ml()` is the mode of log a, not the mode of a. Posterior means and quantiles are not affected, apart from the transformation.
 
+### Ordinal data: `dordlogit`
+
+`y[i] ~ dordlogit(eta[i], cut[1:K])` is the ordered (cumulative) logit, P(y ≥ k + 1) = ilogit(eta − cut[k]), with y coded 1, …, K + 1. It is computed on the log scale, so far quadrature points give no NaN, and it is one vectorized line instead of K + 1 nodes per observation. Per-item cut points are written `cut[item[i], 1:K]`; the GRM is `dordlogit(a[j] * theta[i], b[j, 1:K])`. Cut points without a prior get an ordered default (the first ~ N(0, 10), then positive gaps ~ Exp(1)). Against `ordinal::clm()` and `clmm(nAGQ = 20)` the log-likelihoods agree to 1e-6. On the PISA GRM (4,838 students in schools), the model has 58,000 nodes instead of 203,000, fits in 3 minutes, matches the RTMB version to 3e-6, and `summary()` no longer runs out of memory.
+
 ### `dcat_sum_one`: skipping the dcat normalization
 
 The log density of a data node `y[i] ~ dcat(p[i, 1:K])` is by default `log p[i, y_i] − log Σ_k p[i, k]`. If the BUGS code already makes the probabilities sum to 1 (for example, an ordinal model written as differences of cumulative probabilities), you can set `jaba(..., dcat_sum_one = TRUE)` to drop the second term. If you turn this option on when the probabilities do not sum to 1, the objective function is wrong, and jaba does not check. The index node of `marginalize` is always normalized.
@@ -306,7 +310,10 @@ rewritten to nimble's form, and the density is divided by F(U) − F(L) (`dnorm`
 mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
 ```
 
-Two densities that BUGS does not have are built in; jaba registers them with nimble the first time the code uses them:
+Densities that BUGS does not have are built in; jaba registers them with nimble the first time the code uses them:
+
+- `y ~ dordlogit(eta, cut[1:K])`: the ordered logit (see "Ordinal data" below).
+- `s ~ dpc_sd(u, alpha)`, `tau ~ dpc_prec(u, alpha)`: PC priors for a standard deviation or a precision with P(SD > u) = alpha (the defaults when no prior is written).
 
 - `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.
 - `y ~ dald(mu, sigma, tau)`: the asymmetric Laplace distribution, whose location `mu` is the `tau` quantile. It is the likelihood of Bayesian quantile regression (Yu & Moyeed 2001). The density has a kink at `y = mu`. Under ML, the location estimate minimizes the check loss, as `quantreg::rq()` does, but the objective has corners there. With `bayes = TRUE`, use `jaba_mcmc()`.

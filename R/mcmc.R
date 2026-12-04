@@ -27,7 +27,7 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
 proposal_chol <- function(ff, u) {
   hess <- -ff$he(u)
   cov_u <- tryCatch(solve(hess), error = function(e) NULL)
-  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
+  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(base::eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
     warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
     cov_u <- diag(length(u))
   }

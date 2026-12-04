@@ -219,8 +219,13 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       is_dcat <- identical(d$distributionName, "dcat")
       dcat_dens <- NULL
       if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
+      # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
+      is_ord <- identical(d$distributionName, "dordlogit")
+      if (single && is_ord && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
       st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
-      value_parts <- if (!is.null(dcat_dens)) list(dcat_dens) else if (d$type == "stoch") as.list(value)[-1] else list(value)
+      value_parts <- if (!is.null(dcat_dens)) {
+        if (is_ord) as.list(dcat_dens)[-1] else list(dcat_dens)
+      } else if (d$type == "stoch") as.list(value)[-1] else list(value)
       value_parts <- lapply(value_parts, expand_ranges, env = cenv)
       parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
         expr_vectorizable(d$targetExpr)

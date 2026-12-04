@@ -310,7 +310,7 @@ gauss_hermite <- function(n) {
   jac <- matrix(0, n, n)
   jac[cbind(1:(n - 1), 2:n)] <- off
   jac[cbind(2:n, 1:(n - 1))] <- off
-  eg <- eigen(jac, symmetric = TRUE)
+  eg <- base::eigen(jac, symmetric = TRUE)
   list(x = eg$values, w = eg$vectors[1, ]^2)
 }
 

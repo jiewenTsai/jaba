@@ -272,6 +272,8 @@ ML 給每個參數一個最佳值和標準誤。貝氏估計給每個參數一�
 
 `jaba_mcmc()` 和 JAGS 不一樣：JAGS 連每個人的潛在變數都抽，jaba 只抽參數，潛在變數一樣是積分掉的，所以鏈短很多也夠。
 
+也可以只用 `jaba()`，用 `method` 指定方法：`jaba(code, dat, method = "ml")`、`method = "bayes"`（就是 `jaba_elgm()`）、`method = "mcmc"`（就是 `jaba_mcmc()`）、`method = "stan"`（用 tmbstan 的 NUTS）。估計方法的設定接在後面，例如 `jaba(code, dat, method = "mcmc", iter = 20000)`。
+
 ```r
 fit_b <- jaba_elgm(code_ri, dat_ri)
 fit_b

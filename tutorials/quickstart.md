@@ -252,6 +252,8 @@ ML gives each parameter one best value and an SE. Bayesian fitting gives each pa
 
 ELGM is the name of the method (extended latent Gaussian model, Stringer et al. 2023); the output title reads `ELGM, AGHQ (k = 3)`, AGHQ being how the points are placed. Unlike JAGS, `jaba_mcmc()` samples only the parameters; the latent variables stay integrated out.
 
+The same three can be reached from `jaba()` with `method`: `jaba(code, dat, method = "ml")`, `method = "bayes"` (= `jaba_elgm()`), `method = "mcmc"` (= `jaba_mcmc()`), or `method = "stan"` (NUTS by tmbstan). Settings of the estimator follow, for example `jaba(code, dat, method = "mcmc", iter = 20000)`.
+
 ```
 jaba ELGM, AGHQ (k = 3)
   log evidence log p(y) -918.3841 (includes the priors)

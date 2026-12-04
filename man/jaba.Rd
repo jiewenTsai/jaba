@@ -24,7 +24,9 @@ jaba(
   bayes = FALSE,
   dcat_sum_one = FALSE,
   sr_adaptive = NULL,
-  latent = NULL
+  latent = NULL,
+  method = NULL,
+  ...
 )
 }
 \arguments{
@@ -103,9 +105,19 @@ normal, and 1 otherwise. Under ML only their range matters.
 A named list such as \code{list(sr = "theta", random = "item")} chooses the
 method yourself. \code{print()} of the model or fit shows what was chosen.
 }}
+
+\item{method}{Optional. Estimate right away instead of returning the
+model: \code{"ml"} runs \code{\link[=jaba_ml]{jaba_ml()}}, \code{"bayes"} runs \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{"mcmc"} runs
+\code{\link[=jaba_mcmc]{jaba_mcmc()}} with Metropolis–Hastings and \code{"stan"} runs it with NUTS
+(tmbstan). With \code{"bayes"}, \code{"mcmc"} and \code{"stan"} the model is built with
+\code{bayes = TRUE}. So \code{jaba(code, dat, method = "bayes")} is one step.}
+
+\item{...}{With \code{method}: settings for that estimator, such as \code{k} for
+\code{"bayes"} or \code{iter} and \code{chains} for \code{"mcmc"}.}
 }
 \value{
-An object of class \code{jaba_model}.
+An object of class \code{jaba_model}; with \code{method}, the fit (\code{jaba_fit}
+or \code{jaba_bayes}).
 }
 \description{
 The first step of every analysis: \code{jaba()} builds the layered objective, and

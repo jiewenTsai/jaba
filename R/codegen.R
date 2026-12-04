@@ -164,6 +164,26 @@ log_pos_call <- function(p) {
   call("log", call("*", 0.5, call("+", p, call("sqrt", call("+", call("*", p, p), 1e-30)))))
 }
 
+# ---- dordlogit 向量化：cut 是 v[..., a:b]（恰好一個範圍索引），拆成每個切點一個引數 ----
+# y[i] ~ dordlogit(eta[i], cut[item[i], 1:K]) → .d_dordlogit_cols(y[i], eta[i], cut[item[i], 1], ..., cut[item[i], K])
+ordlogit_vec_dens <- function(d, value, cenv) {
+  args <- as.list(value)[-1]
+  cut <- args[["cut"]]
+  if (is.null(cut) || !is.call(cut) || !identical(cut[[1]], as.name("["))) return(NULL)
+  idx <- as.list(cut)[-(1:2)]
+  is_range <- vapply(idx, \(i) is.call(i) && identical(i[[1]], as.name(":")), logical(1))
+  if (sum(is_range) != 1) return(NULL)
+  pos <- which(is_range)
+  rng <- tryCatch(eval(idx[[pos]], cenv), error = \(e) NULL)
+  if (is.null(rng)) return(NULL)
+  picks <- lapply(rng, \(k) {
+    idx_k <- idx
+    idx_k[[pos]] <- as.integer(k)
+    as.call(c(list(as.name("["), cut[[2]]), idx_k))
+  })
+  as.call(c(list(as.name(".d_dordlogit_cols"), x = d$targetExpr, eta = args[["eta"]]), picks))
+}
+
 # ---- 多變量常態逐列宣告的分組 ----
 # y[i, 1:J] ~ dmnorm(mu[grp[i], 1:J], cholesky = U[grp[i], 1:J, 1:J], ...)：
 # 把每列參數式子裡的索引代入列值並求值（只含常數、資料與索引變數才行），

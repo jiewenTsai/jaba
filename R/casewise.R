@@ -185,7 +185,7 @@ gh_rule <- function(q) {
   jm <- matrix(0, q, q)
   jm[cbind(seq_len(q - 1), 2:q)] <- off
   jm[cbind(2:q, seq_len(q - 1))] <- off
-  e <- eigen(jm, symmetric = TRUE)
+  e <- base::eigen(jm, symmetric = TRUE)
   ord <- order(e$values)
   list(nodes = e$values[ord], weights = e$vectors[1, ord]^2)
 }
@@ -353,7 +353,14 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     }
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
-      message(sprintf("jaba_ml: the quadrature could not be re-centered in round %d; keeping round %d", r, r - 1))
+      msg <- sprintf("jaba_ml: the quadrature could not be re-centered in round %d; keeping round %d", r, r - 1)
+      # 第 1 輪的中心是起始值下的眾數：估計值可能離最大概似很遠（d07 實測 −logLik 高 298）
+      if (r == 2) {
+        warning(msg, ", whose grid is centered at the starting values; the estimate may be far from the ",
+          "maximum. Try other `inits`, or more points (`sr_adaptive`)", call. = FALSE)
+      } else {
+        message(msg)
+      }
       break
     }
     fit <- jaba_ml(m_r, start = fit$par, control = control)

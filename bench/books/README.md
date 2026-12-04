@@ -20,11 +20,11 @@
 | inla_book/i05_ohio_ar1 | 進階引數＋起始值才一致 | 每人 4 維 AR(1)，簡易介面只能 Laplace |
 | depaoli/d03_bsem_crossload | 一致（9e−7） | 解析 MVN 寫法 |
 | depaoli/d05_approx_mi | 一致（3e−6） | |
-| depaoli/d07_cfa_3level_cat | **未解決**：SR(學生)＋Laplace(學校、國家) 的目標函數 NaN | 全 Laplace 版和 RTMB all-Laplace 一致 |
+| depaoli/d07_cfa_3level_cat | **未解決**：改用 `dordlogit` 後估計跑得完，但第 2 輪求積重新置中失敗，停在第 1 輪：−logLik 10083.47，RTMB LE-MML 9785.06。現在會發警告 | 全 Laplace 版和 RTMB all-Laplace 一致 |
 | depaoli/d10_lgmm | 一致（5e−5） | 要給起始值 |
 | kaplan/kp07_multilevel | 一致（2e−3，−logLik 1e−7） | |
-| kaplan/kp07_pisa_grm_school | −logLik 26064.25，等於 RTMB LE-MML（修正前 +73） | 之後 summary() 在 20 GB 上限下崩潰 |
-| kaplan/kp08_cfa_grm | 常態 CFA 一致；二維 GRM 在 20 GB 上限下 bad_alloc | 修正前（10 點）−logLik 差 0.55 |
+| kaplan/kp07_pisa_grm_school | 一致（3e−6，−logLik 差 1.5e−5；修正前 +73） | 改用 `dordlogit`：節點 20.3 萬 → 5.8 萬，summary() 不再崩潰；求積點自動由 10 加到 20 |
+| kaplan/kp08_cfa_grm | 常態 CFA 一致（2e−9）；二維 GRM 改用 `dordlogit` 後跑得完（不再 bad_alloc），10 點時 −logLik 比 RTMB 高 0.11、rho 差 3e−4，jaba 自己提示 10 點可能不夠 | `kp08_cfa_grm_ord.R` |
 | kaplan/kp08_lca | 一致（3e−6） | |
 | kruschke/k09_baseball | 一致（7e−6；修正前 −ll 差 0.205） | θ 改由求積處理 |
 | kruschke/k09_therapeutic_touch | 一致 | |
@@ -34,13 +34,14 @@
 | irt_extra/x01_verbagg_crossed | 一致（對全 Laplace／glmer） | θ 用 SR 的版本見腳本 |
 | irt_extra/x02_2pl_item_sweep | 一致（求積誤差 1e−3 等級） | |
 | irt_extra/x03_few_raters | 一致（修正前 T(…, 0, ) 出錯） | |
-| rethinking/r12_trolley | −logLik 15694.465，等於 RTMB LE-MML（修正前 +1.3） | 之後 summary() 在 20 GB 上限下崩潰 |
+| rethinking/r12_trolley | −logLik 15694.465，等於 RTMB LE-MML（修正前 +1.3） | 改用 `dordlogit`（`r12_trolley_ord.R`）：估計＋summary 共 198 秒，不再崩潰 |
 | rethinking/r13_chimpanzees | 一致；actor 改用求積，−ll 比 RTMB 全 Laplace 低 0.047 | |
 | rethinking/r13_reedfrogs | 一致（ML、ELGM） | |
 | rethinking/r14_social | dyad 效果改用二維求積，−ll 比 RTMB 全 Laplace 低 2.3 | RTMB 版認為 SR 不可行 |
 
 ## 待解決
 
-1. 大型序位模式（每人一個 θ 用求積、學校或 story 用 Laplace）的記憶體：pisa、trolley 估計得出，但 summary() 的數值 Hessian 在 20 GB 上限下崩潰；kp08 的二維 GRM bad_alloc。RTMB 手寫版（`dbinom_robust`、累積 logit 的緊湊寫法）不會。方向：序位類別分配（`dordlogit`）直接寫成緊湊的 RTMB 程式，而不是 15 萬個 nimble 節點。
-2. d07：三層類別 CFA 的 SR＋Laplace 版在起始值與 Laplace 估計值都是 NaN，原因未查明。
-3. 每單位 3 維以上的相關潛在變數（AR(1)）只能用 Laplace；簡易介面會提醒。
+1. ~~大型序位模式的記憶體~~（2026-12-04 解決）：加了 `dordlogit`。另外發現 summary() 的「崩潰」其實不是記憶體：jaba 匯入 RTMB，數值矩陣的 `eigen()` 被派到 RTMB 的 AD 版而 segfault；已改成 `base::eigen`。
+2. kp08 二維 GRM：10 點與 RTMB 差 0.11，需要 sr_adaptive = 15 驗證。
+3. d07：三層類別 CFA 的 SR＋Laplace 版，第 2 輪重新置中時目標函數非有限，停在第 1 輪（−logLik 高 298），原因未查明。
+4. 每單位 3 維以上的相關潛在變數（AR(1)）只能用 Laplace；簡易介面會提醒。

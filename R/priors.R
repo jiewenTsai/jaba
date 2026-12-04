@@ -27,13 +27,14 @@ declared_names <- function(code) {
 prior_roles <- function(code, vars) {
   roles <- setNames(rep("coef", length(vars)), vars)
   positional <- list(dnorm = c("mean", "tau"), dlnorm = c("meanlog", "taulog"), dt = c("mu", "tau", "df"),
-    dlogis = c("location", "tau"), dbern = "prob", dbin = c("prob", "size"), dcat = "prob")
+    dlogis = c("location", "tau"), dbern = "prob", dbin = c("prob", "size"), dcat = "prob",
+    dordlogit = c("eta", "cut"))
   bare <- function(a) {
     if (is.name(a)) return(as.character(a))
     if (is.call(a) && identical(a[[1]], as.name("[")) && is.name(a[[2]])) return(as.character(a[[2]]))
     NA_character_
   }
-  rank <- c(coef = 0, prob = 1, simplex = 1, var = 2, prec = 2, sd = 3)
+  rank <- c(coef = 0, prob = 1, simplex = 1, cut = 1, var = 2, prec = 2, sd = 3)
   set_role <- function(v, r) {
     if (rank[[r]] > rank[[roles[[v]]]]) roles[[v]] <<- r
   }
@@ -42,6 +43,7 @@ prior_roles <- function(code, vars) {
     if (nm %in% c("tau", "taulog")) return("prec")
     if (nm == "var") return("var")
     if (dist == "dcat" && nm == "prob") return("simplex")
+    if (dist == "dordlogit" && nm == "cut") return("cut")
     if (nm == "prob") return("prob")
     "coef"
   }
@@ -114,13 +116,22 @@ default_priors <- function(code, m, data, vars) {
       prec = sprintf("dpc_prec(%s, 0.01)", format(u)),
       prob = "dunif(0, 1)",
       simplex = sprintf("ddirch(jaba_alpha_%s[1:%d])", v, dims[1]),
+      cut = "",
       coef = sprintf("dnorm(0, sd = %s)", format(10 * u)))
     note <- switch(role,
       sd = sprintf("PC prior: P(%s > %s) = 0.01", v, format(u)),
       prec = sprintf("PC prior: P(1 / sqrt(%s) > %s) = 0.01", v, format(u)),
       prob = "probability",
       simplex = "class proportions",
+      cut = "",
       coef = sprintf("wide normal: 10 x scale %s", format(u)))
+    if (role == "cut") {
+      # 序位切點：第一個切點寬常態，其後加上正的間距（間距 ~ Exp(1)），所以一定遞增
+      ord <- ordered_cut_lines(v, dims, u)
+      lines <- c(lines, ord$lines)
+      shown <- c(shown, ord$shown)
+      next
+    }
     if (role == "simplex") {
       extra[[paste0("jaba_alpha_", v)]] <- rep(1, dims[1])
       lines <- c(lines, sprintf("%s[1:%d] ~ %s", v, dims[1], rhs))
@@ -145,4 +156,34 @@ default_priors <- function(code, m, data, vars) {
 append_code <- function(code, lines) {
   extra <- parse(text = paste0("{\n", paste(lines, collapse = "\n"), "\n}"))[[1]]
   as.call(c(as.list(code), as.list(extra)[-1]))
+}
+
+# 遞增切點的 BUGS 宣告：v[1] ~ N(0, 10 U)，v[k] = v[k - 1] + gap[k - 1]，gap ~ Exp(1)。
+# 矩陣（每題一組切點 v[j, 1:K]）時每列各一組
+ordered_cut_lines <- function(v, dims, u) {
+  c1 <- paste0("jaba_c1_", v)
+  gap <- paste0("jaba_gap_", v)
+  sd_txt <- format(10 * u)
+  if (length(dims) == 1) {
+    k <- dims[1]
+    lines <- c(sprintf("%s ~ dnorm(0, sd = %s)", c1, sd_txt), sprintf("%s[1] <- %s", v, c1))
+    if (k > 1) {
+      lines <- c(lines, sprintf("for (jaba_k in 1:%d) { %s[jaba_k] ~ dexp(1)\n %s[jaba_k + 1] <- %s[jaba_k] + %s[jaba_k] }",
+        k - 1, gap, v, v, gap))
+    }
+    shown <- sprintf("%s[1:%d]: %s[1] ~ dnorm(0, sd = %s), then positive gaps ~ dexp(1)   # ordered cut points",
+      v, k, v, sd_txt)
+    return(list(lines = lines, shown = shown))
+  }
+  n_row <- dims[1]
+  k <- dims[2]
+  body <- sprintf("%s[jaba_j] ~ dnorm(0, sd = %s)\n %s[jaba_j, 1] <- %s[jaba_j]", c1, sd_txt, v, c1)
+  if (k > 1) {
+    body <- paste0(body, sprintf("\n for (jaba_k in 1:%d) { %s[jaba_j, jaba_k] ~ dexp(1)\n %s[jaba_j, jaba_k + 1] <- %s[jaba_j, jaba_k] + %s[jaba_j, jaba_k] }",
+      k - 1, gap, v, v, gap))
+  }
+  lines <- sprintf("for (jaba_j in 1:%d) { %s }", n_row, body)
+  shown <- sprintf("%s[1:%d, 1:%d]: per row, %s[j, 1] ~ dnorm(0, sd = %s), then positive gaps ~ dexp(1)   # ordered cut points",
+    v, n_row, k, v, sd_txt)
+  list(lines = lines, shown = shown)
 }

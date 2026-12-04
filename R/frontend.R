@@ -147,11 +147,24 @@ product_factors <- function(code, given = character()) {
   walk <- function(e) {
     if (!is.call(e)) return(invisible())
     if (identical(e[[1]], as.name("*")) && length(e) == 3) {
-      unknown_in <- function(x) length(setdiff(all.vars(x), given)) > 0
+      unknown_in <- function(x) length(setdiff(all.vars(x), c(given, loop_idx))) > 0
       if (unknown_in(e[[3]])) out <<- c(out, factor_name(e[[2]]))
       if (unknown_in(e[[2]])) out <<- c(out, factor_name(e[[3]]))
       out <<- stats::na.omit(out)
     }
+    for (a in call_args(e)) walk(a)
+  }
+  loop_idx <- loop_index_names(code)
+  walk(code)
+  unique(out)
+}
+
+# for 迴圈的索引變數（i、j、k）
+loop_index_names <- function(code) {
+  out <- character()
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("for"))) out <<- c(out, as.character(e[[2]]))
     for (a in call_args(e)) walk(a)
   }
   walk(code)
