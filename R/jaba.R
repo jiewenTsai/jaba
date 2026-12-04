@@ -425,6 +425,42 @@ multi_start_ml <- function(model, start, control, check_grid, weights, n_starts,
   fit
 }
 
+# 外層的 nlminb：相對容忍度 1e-10，再用 1e-14 精修一次（refine = FALSE 時只做第一次）。
+# nlminb 試到參數空間外的點（例如共變矩陣不正定）時會警告 NA/NaN function evaluation，再自己退回來。
+# 這不代表結果有問題（PoliticalDemocracy SEM 照樣和 lavaan 一致到 1e-8），所以不轉給使用者，
+# 只記次數（n_nan_eval）；結果可不可靠看最後的收斂碼與梯度。jaba_ml() 與加權估計共用
+outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = TRUE, caller = "jaba_ml") {
+  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
+  n_nan_eval <- 0
+  quiet_nan <- function(expr) {
+    withCallingHandlers(expr, warning = function(w) {
+      if (grepl("NA/NaN function evaluation", conditionMessage(w))) {
+        n_nan_eval <<- n_nan_eval + 1
+        invokeRestart("muffleWarning")
+      }
+    })
+  }
+  opt <- tryCatch(quiet_nan(stats::nlminb(par, fn, gr, lower = lower, upper = upper, control = ctrl)),
+    error = function(e) stop(nan_message(caller, e), call. = FALSE))
+  refine_code <- NA_integer_
+  if (refine) {
+    ctrl$rel.tol <- 1e-14
+    # 第二輪只是精修：失敗時保留第一輪的結果
+    opt2 <- tryCatch(quiet_nan(stats::nlminb(opt$par, fn, gr, lower = lower, upper = upper, control = ctrl)),
+      error = function(e) list(objective = NA_real_, convergence = NA_integer_))
+    # 收斂碼報第一輪的（第二輪在 1e-14 常回 1，代表已到數值極限），第二輪的另存
+    refine_code <- opt2$convergence
+    if (is.finite(opt2$objective) && opt2$objective <= opt$objective) {
+      # 第一輪沒收斂（例如到 iter.max）而第二輪收斂時報 0，否則照第一輪
+      opt2$convergence <- if (opt$convergence != 0 && refine_code == 0) 0L else opt$convergence
+      opt <- opt2
+    }
+  }
+  opt$n_nan_eval <- n_nan_eval
+  opt$refine_convergence <- refine_code
+  opt
+}
+
 # 混合模式：每個單位的類別後驗都一樣時，類別沒有分開（對稱起始值的鞍點，回報的是一類的解）
 warn_identical_classes <- function(fit) {
   if (length(fit$model$layers$marginalize) == 0 || isTRUE(fit$model$bayes)) return(invisible())
@@ -450,41 +486,17 @@ ml_one <- function(model, start, control, check_grid, weights) {
   par0 <- if (is.null(start)) obj$par else start
   check_start_objective(model, par0, "jaba_ml")
   t0 <- proc.time()[["elapsed"]]
-  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
-  # nlminb 試到參數空間外的點（例如共變矩陣不正定）時會警告 NA/NaN function evaluation，再自己退回來。
-  # 這不代表結果有問題（PoliticalDemocracy SEM 照樣和 lavaan 一致到 1e-8），所以不轉給使用者，
-  # 只記次數（fit$n_nan_eval）；結果可不可靠看最後的收斂碼與梯度
-  n_nan_eval <- 0
-  quiet_nan <- function(expr) {
-    withCallingHandlers(expr, warning = function(w) {
-      if (grepl("NA/NaN function evaluation", conditionMessage(w))) {
-        n_nan_eval <<- n_nan_eval + 1
-        invokeRestart("muffleWarning")
-      }
-    })
-  }
-  opt <- tryCatch(
-    quiet_nan(stats::nlminb(par0, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl)),
-    error = function(e) stop(nan_message("jaba_ml", e), call. = FALSE))
-  ctrl$rel.tol <- 1e-14
-  # 第二輪只是精修：失敗時保留第一輪的結果
-  opt2 <- tryCatch(
-    quiet_nan(stats::nlminb(opt$par, obj$fn, obj$gr, lower = model$lower, upper = model$upper, control = ctrl)),
-    error = function(e) list(objective = NA_real_, convergence = NA_integer_))
-  # 收斂碼報第一輪的（第二輪在 1e−14 常回 1，代表已到數值極限），第二輪的另存
-  refine_code <- opt2$convergence
-  if (is.finite(opt2$objective) && opt2$objective <= opt$objective) {
-    # 第一輪沒收斂（例如到 iter.max）而第二輪收斂時報 0，否則照第一輪
-    opt2$convergence <- if (opt$convergence != 0 && refine_code == 0) 0L else opt$convergence
-    opt <- opt2
-  }
+  opt <- outer_nlminb(par0, obj$fn, obj$gr, model$lower, model$upper, control)
+  refine_code <- opt$refine_convergence
+  n_nan_eval <- opt$n_nan_eval
   sec <- proc.time()[["elapsed"]] - t0
   if (!is.finite(opt$objective)) {
     stop("jaba_ml: the objective is not finite at the end of the optimization (-logLik ", opt$objective,
       "); try other `inits`", call. = FALSE)
   }
   # 格點檢查要讀 BUGS 的先驗並重建模式：jaba_rtmb() 的模式沒有這些，跳過
-  has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !is.null(model$nimble)
+  has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !isTRUE(model$skip_grid_check) &&
+    !is.null(model$nimble)
   # 先只看先驗在格點外的機率（不警告），再決定要不要加寬重算
   res_sr <- if (has_sr) check_sr_resolution(model, opt$par) else NULL
   outside <- if (has_sr) res_sr$max_outside else 0
@@ -565,8 +577,8 @@ warn_negative_nll <- function(model, nll) {
   invisible()
 }
 
-new_fit <- function(model, opt, sec, extra = list()) {
-  grad <- as.numeric(model$obj$gr(opt$par))
+new_fit <- function(model, opt, sec, extra = list(), gr = model$obj$gr) {
+  grad <- as.numeric(gr(opt$par))
   # 停在界限上的參數，梯度本來就不是 0（例如 LCA 的機率是 0 或 1）：不算進 max_grad
   free <- !at_bound(opt$par, model$lower, model$upper, tol = 1e-4)
   max_grad <- if (any(free)) max(abs(grad[free])) else 0
@@ -1099,7 +1111,7 @@ runaway_direction <- function(obj, par, free, vec, val, h, rise = 2, max_sd = 10
 # 回傳先驗在格點外的最大機率（非 dnorm 先驗時是 NA）與兩類警告訊息；警告由 report_sr_resolution() 發出
 check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
   sr <- model$layers$sr
-  if (length(sr) == 0 || !is.null(model$input$integrate)) return(NULL)
+  if (length(sr) == 0 || !is.null(model$input$integrate) || isTRUE(model$skip_grid_check)) return(NULL)
   m <- model$nimble
   vals <- jaba_values(structure(list(model = model, par = par), class = "jaba_fit"))
   old <- lapply(setNames(names(vals), names(vals)), \(v) m[[v]])

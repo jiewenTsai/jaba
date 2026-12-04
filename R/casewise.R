@@ -45,6 +45,7 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
   g <- unit_grid(model_lap, fit$par, q, max_points, "jaba_casewise")
   n_unit <- g$n_unit
+  note_fallback(g$n_fallback, "jaba_casewise")
   pt <- unit_post(g, fit$par)
   sc <- unit_scores(g, fit$par, pt$post)
   labels <- outer_labels(model)
@@ -127,6 +128,27 @@ unit_grid <- function(model, par, q, max_points, caller) {
     stop(sprintf("%s: a unit has %d latent dimensions, so the grid would have %d^%d points. %s", caller, max(dims),
       q, max(dims), hint), call. = FALSE)
   }
+  uq <- unit_quadrature(mode, hess, ul$elem_unit, n_unit, q)
+  build_pars <- casewise_par_builder(list(model = model, par = par), latent)
+  list(ul = ul, n_unit = n_unit, f_unit = f_unit, u_mat = uq$u_mat, log_c = uq$log_c, ref = uq$ref,
+    log_det = uq$log_det, n_t = uq$n_t, build_pars = build_pars, n_fallback = uq$n_fallback)
+}
+
+# 單位內的尺度矩陣 L（L L' = H^{-1}，下三角）。H 不正定（單位的內層眾數沒收斂）時退回對角：
+# 單位內的相關被丟掉，所以要計數，由呼叫者提醒
+unit_chol <- function(h_b) {
+  l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) NULL)
+  if (!is.null(l_b) && all(is.finite(l_b))) return(list(l = l_b, fallback = FALSE))
+  list(l = diag(1 / sqrt(abs(diag(h_b))), nrow(h_b)), fallback = TRUE)
+}
+
+# 每個單位的 Gauss–Hermite 乘積格點：中心 mode、尺度 L_b（unit_grid() 與 atomic 磁帶共用）。
+# 回傳格點上的潛在值 u_mat（元素 × 點）、每點的 log 權重 log_c（單位 × 點，維度較低的單位多出的點是 -Inf）、
+# 中心點 ref、log|L_b|、點數，以及退回對角尺度的單位數
+unit_quadrature <- function(mode, hess, elem_unit, n_unit, q) {
+  gh <- gh_rule(q)
+  k_lat <- length(elem_unit)
+  dims <- tabulate(elem_unit, n_unit)
   grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
     d <- as.integer(d)
     if (d == 0) return(list(x = matrix(0, 1, 0), lc = 0, ref = 1L))
@@ -140,7 +162,8 @@ unit_grid <- function(model, par, q, max_points, caller) {
   log_c <- matrix(-Inf, n_unit, n_t)
   ref <- integer(n_unit)
   log_det <- numeric(n_unit)
-  elems <- split(seq_len(k_lat), factor(ul$elem_unit, levels = seq_len(n_unit)))
+  n_fallback <- 0
+  elems <- split(seq_len(k_lat), factor(elem_unit, levels = seq_len(n_unit)))
   for (b in seq_len(n_unit)) {
     g <- grids[[as.character(dims[b])]]
     n_b <- nrow(g$x)
@@ -148,14 +171,22 @@ unit_grid <- function(model, par, q, max_points, caller) {
     ref[b] <- g$ref
     e <- elems[[b]]
     if (length(e) == 0) next
-    h_b <- as.matrix(hess[e, e])
-    l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
-    log_det[b] <- sum(log(diag(l_b)))
-    u_mat[e, seq_len(n_b)] <- mode[e] + l_b %*% t(g$x)
+    uc <- unit_chol(as.matrix(hess[e, e]))
+    n_fallback <- n_fallback + uc$fallback
+    log_det[b] <- sum(log(diag(uc$l)))
+    u_mat[e, seq_len(n_b)] <- mode[e] + uc$l %*% t(g$x)
   }
-  build_pars <- casewise_par_builder(list(model = model, par = par), latent)
-  list(ul = ul, n_unit = n_unit, f_unit = f_unit, u_mat = u_mat, log_c = log_c, ref = ref, log_det = log_det,
-    n_t = n_t, build_pars = build_pars)
+  list(u_mat = u_mat, log_c = log_c, ref = ref, log_det = log_det, n_t = n_t, n_fallback = n_fallback)
+}
+
+# 退回對角尺度的單位數：提醒一次
+note_fallback <- function(n, caller) {
+  if (n > 0) {
+    message(sprintf(paste0("%s: in %d unit%s the posterior curvature of the latent variables was not positive ",
+      "definite, so the quadrature grid used a diagonal scale (within-unit correlations dropped)"), caller, n,
+      if (n > 1) "s" else ""))
+  }
+  invisible()
 }
 
 # 每個格點的逐單位對數概似 → 單位的邊際對數概似與格點上的後驗權重
@@ -186,7 +217,7 @@ unit_scores <- function(g, par, post) {
 }
 
 # 加權的負對數擬概似：-Σ_b w_b log ∫ p(y_b, u | θ) du - (不屬於任何單位的部分)。
-# 格點固定在建 g 時的中心；a_ref（中心處每個單位最大的一項）只是避免 exp 溢位的常數
+# 格點固定在建 g 時的中心；a_ref（每個單位在中心點那一項的值）只是避免 exp 溢位的常數
 weighted_tape <- function(g, par, w) {
   n_unit <- g$n_unit
   a_ref <- unit_post(g, par)$a_ref
@@ -218,7 +249,6 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   }
   par <- if (is.null(start)) model$obj$par else start
   names(par) <- names(model$obj$par)
-  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
   prev <- Inf
   path <- numeric()
   for (r in seq_len(max_rounds)) {
@@ -227,8 +257,7 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
     tp <- weighted_tape(g, par, weights)
     fn <- function(x) as.numeric(tp(x))
     gr <- function(x) as.numeric(tp$jacobian(x))
-    opt <- tryCatch(suppressWarnings(stats::nlminb(par, fn, gr, lower = model$lower, upper = model$upper,
-      control = ctrl)), error = function(e) stop(nan_message("jaba_ml", e), call. = FALSE))
+    opt <- outer_nlminb(par, fn, gr, model$lower, model$upper, control, refine = FALSE)
     if (!is.finite(opt$objective)) {
       stop("jaba_ml: the weighted objective is not finite at the end of round ", r, "; try other `inits`",
         call. = FALSE)
@@ -249,15 +278,14 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   tp <- weighted_tape(g, par, weights)
   fn <- function(x) as.numeric(tp(x))
   gr <- function(x) as.numeric(tp$jacobian(x))
-  opt_f <- tryCatch(suppressWarnings(stats::nlminb(par, fn, gr, lower = model$lower, upper = model$upper,
-    control = ctrl)), error = function(e) NULL)
+  opt_f <- tryCatch(outer_nlminb(par, fn, gr, model$lower, model$upper, control), error = function(e) NULL)
   if (!is.null(opt_f) && is.finite(opt_f$objective) && opt_f$objective <= fn(par)) {
     opt_f$convergence <- if (opt$convergence != 0 && opt_f$convergence == 0) 0L else opt$convergence
     opt <- opt_f
     par <- stats::setNames(opt$par, names(model$obj$par))
   }
+  note_fallback(g$n_fallback, "jaba_ml")
   nll <- as.numeric(tp(par))
-  grad <- as.numeric(tp$jacobian(par))
   h <- tp$jacfun()$jacobian(par)
   h <- (h + t(h)) / 2
   pt <- unit_post(g, par)
@@ -279,11 +307,11 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
       cov[keep, keep] <- hk_inv %*% meat[keep, keep, drop = FALSE] %*% hk_inv
     }
   }
-  free <- !at_bound(par, model$lower, model$upper, tol = 1e-4)
   opt$objective <- nll
-  structure(list(model = model, opt = opt, par = par, nll = nll, convergence = opt$convergence,
-    max_grad = if (any(free)) max(abs(grad[free])) else 0, sec_fit = proc.time()[["elapsed"]] - t0,
-    weights = weights, cov = cov, cov_model = h_inv, weighted_path = path, q = q), class = "jaba_fit")
+  opt$par <- par
+  new_fit(model, opt, proc.time()[["elapsed"]] - t0, gr = gr,
+    extra = list(refine_convergence = opt$refine_convergence, n_nan_eval = opt$n_nan_eval, weights = weights,
+      cov = cov, cov_model = h_inv, weighted_path = path, q = q))
 }
 
 check_unit_weights <- function(w, g) {
@@ -460,14 +488,16 @@ adaptive_obj <- function(model, par, q) {
   # 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
   m <- model$nimble
   if (identical(model$quad_tape, "atomic")) {
-    return(adaptive_obj_atomic(model, par, q, lap, lp, rnd, hess, start, pos, mode))
+    return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
   elem_dep <- elem_data_counts(m, ul$elem_name)
+  n_fallback <- 0
   trip <- lapply(elems, \(e) {
     e <- e[order(-elem_dep[e])]
-    h_b <- as.matrix(h_sr[e, e])
-    l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
+    uc <- unit_chol(as.matrix(h_sr[e, e]))
+    l_b <- uc$l
     nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
+    n_fallback <<- n_fallback + uc$fallback
     data.frame(i = e[nz[, 1]], j = e[nz[, 2]], x = l_b[nz], d = nz[, 1] == nz[, 2])
   })
   trip <- do.call(rbind, trip)
@@ -486,8 +516,10 @@ adaptive_obj <- function(model, par, q) {
   srq <- structure(list(x = gh$nodes, w = gh$weights / stats::dnorm(gh$nodes), method = "marginal_sr"),
     class = "SR")
   for (v in sr) start[[v]][] <- 0
-  RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
+  obj <- RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
     integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE)
+  obj$n_fallback <- n_fallback
+  obj
 }
 
 # 適應性求積的磁帶有多大（粗估）：資料節點在格點上的計算次數。
@@ -517,11 +549,10 @@ quad_memory_estimate <- function(model, q) {
   evals <- tryCatch(quad_memory_evals(model, q), error = function(e) NA_real_)
   per_eval <- 1500 + 9000 * length(model$layers$random)
   avail <- available_memory_gb()
-  list(gb = evals * per_eval / 2^30, per_eval = per_eval, avail = avail, limit = if (is.finite(avail)) 0.5 * avail else 8)
+  list(gb = evals * per_eval / 2^30, per_eval = per_eval, avail = avail, limit = memory_limit_gb(avail))
 }
 
-quad_memory_check <- function(model, q) {
-  est <- quad_memory_estimate(model, q)
+quad_memory_check <- function(model, q, est = quad_memory_estimate(model, q)) {
   gb <- est$gb
   if (!is.finite(gb)) return(NA_real_)
   per_eval <- est$per_eval
@@ -543,7 +574,8 @@ quad_memory_check <- function(model, q) {
   gb
 }
 
-# 可用記憶體（GB）：/proc/meminfo 的 MemAvailable 與 ulimit -v 取小的；查不到時是 Inf
+# 可用記憶體（GB）：MemAvailable、ulimit -v 與 cgroup 的上限（容器裡 /proc/meminfo 報的是主機的）取最小；
+# 讀不到時 Inf。記憶體檢查（固定格點的 sr 與適應性求積）共用
 available_memory_gb <- function() {
   if (.Platform$OS.type != "unix") return(Inf)
   mem <- tryCatch({
@@ -552,9 +584,19 @@ available_memory_gb <- function() {
   }, error = function(e) NA_real_, warning = function(w) NA_real_)
   ul <- tryCatch(suppressWarnings(as.numeric(system("ulimit -v", intern = TRUE))) / 2^20,
     error = function(e) NA_real_, warning = function(w) NA_real_)
-  vals <- c(mem, ul)
-  vals <- vals[is.finite(vals)]
+  cg <- tryCatch({
+    f <- c("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    f <- f[file.exists(f)]
+    if (length(f) == 0) NA_real_ else suppressWarnings(as.numeric(readLines(f[1], warn = FALSE)[1])) / 2^30
+  }, error = function(e) NA_real_)
+  vals <- c(mem, ul, cg)
+  vals <- vals[is.finite(vals) & vals > 0]
   if (length(vals) == 0) Inf else min(vals)
+}
+
+# 警告的門檻：可用記憶體的一半，讀不到時 8 GB
+memory_limit_gb <- function(avail = available_memory_gb()) {
+  if (is.finite(avail)) 0.5 * avail else 8
 }
 
 # 適應性求積的 atomic 版：把「整個模式在一個格點上的逐單位對數概似」錄成一個 atomic（只錄一次），
@@ -562,39 +604,19 @@ available_memory_gb <- function() {
 # 記憶體因此和點數幾乎無關（代價：每筆資料在單位的完整 q^d 格點上計算，沒有依資料排序省下的部分）。
 # sr 值在每一輪固定（中心 + L x_t 是常數），所以 sr 不再是參數；random 仍用 Laplace。
 # TMB 把 atomic 當成稠密的：有 random（Laplace）時太慢，只在沒有 Laplace 層時使用（atomic_ok()）
-adaptive_obj_atomic <- function(model, par, q, lap, lp, rnd, hess, start, pos, mode) {
+adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   lay <- model$layers
   sr <- lay$sr
   m <- model$nimble
   ul <- unit_labels(m, sr, character(), model$idx)
   n_unit <- ul$n_unit
   k_sr <- length(ul$elem_unit)
-  h_sr <- hess[pos, pos]
-  gh <- gh_rule(q)
-  dims <- tabulate(ul$elem_unit, n_unit)
-  grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
-    d <- as.integer(d)
-    x <- as.matrix(expand.grid(rep(list(gh$nodes), d)))
-    lw <- rowSums(matrix(log(gh$weights)[as.matrix(expand.grid(rep(list(seq_len(q)), d)))], ncol = d))
-    list(x = x, lc = lw - rowSums(stats::dnorm(x, log = TRUE)), ref = which.max(lw))
-  })
-  n_t <- max(vapply(grids, \(g) nrow(g$x), integer(1)))
-  u_mat <- matrix(mode, k_sr, n_t)
-  log_c <- matrix(-Inf, n_unit, n_t)
-  ref <- integer(n_unit)
-  log_det <- numeric(n_unit)
-  elems <- split(seq_len(k_sr), factor(ul$elem_unit, levels = seq_len(n_unit)))
-  for (b in seq_len(n_unit)) {
-    g <- grids[[as.character(dims[b])]]
-    n_b <- nrow(g$x)
-    log_c[b, seq_len(n_b)] <- g$lc
-    ref[b] <- g$ref
-    e <- elems[[b]]
-    h_b <- as.matrix(h_sr[e, e])
-    l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
-    log_det[b] <- sum(log(diag(l_b)))
-    u_mat[e, seq_len(n_b)] <- mode[e] + l_b %*% t(g$x)
-  }
+  uq <- unit_quadrature(mode, hess[pos, pos], ul$elem_unit, n_unit, q)
+  u_mat <- uq$u_mat
+  log_c <- uq$log_c
+  ref <- uq$ref
+  log_det <- uq$log_det
+  n_t <- uq$n_t
   # atomic 的輸入：非 sr 參數（外層 + random，攤平成向量）接上 sr 的值
   nm_other <- setdiff(names(start), sr)
   len_other <- lengths(start[nm_other])
@@ -622,7 +644,7 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, rnd, hess, start, pos, m
   cur <- lap$env$parList(par, lp)
   v_other <- unlist(lapply(nm_other, \(k) as.vector(cur[[k]])), use.names = FALSE)
   tape <- RTMB::MakeTape(function(v) f_unit(unpack(v)), c(v_other, u_mat[, 1]))
-  # a_ref：目前值下每個單位最大的一項，只是避免 exp 溢位的常數
+  # a_ref：目前值下每個單位在中心點那一項的值，只是避免 exp 溢位的常數
   ll_now <- vapply(seq_len(n_t), \(t) tape(c(v_other, u_mat[, t]))[seq_len(n_unit)], numeric(n_unit))
   a_now <- log_c + matrix(ll_now, n_unit, n_t)
   a_ref <- a_now[cbind(seq_len(n_unit), ref)]
@@ -645,8 +667,10 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, rnd, hess, start, pos, m
   map <- lap$env$map
   map <- map[setdiff(names(map), sr)]
   random <- intersect(lay$random, nm_other)
-  RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
+  obj <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
     silent = TRUE)
+  obj$n_fallback <- uq$n_fallback
+  obj
 }
 
 # 適應性求積錄成哪一種磁帶：展開（快、記憶體和點數成正比）或 atomic（記憶體小、較慢）。
@@ -676,7 +700,7 @@ quad_tape_choice <- function(model, q) {
       format(signif(est$gb, 2))))
     return(list(tape = "atomic", gb = est$gb))
   }
-  list(tape = "expand", gb = quad_memory_check(model, q))
+  list(tape = "expand", gb = quad_memory_check(model, q, est))
 }
 
 atomic_ok <- function(model) {
@@ -702,7 +726,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查
-  base$input$integrate <- list()
+  base$skip_grid_check <- TRUE
   # 不先做 Laplace 估計：θ 資訊少時（例如 LSAT6 的 2PL）Laplace 的外層會發散（a → 1e45），
   # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
@@ -809,9 +833,10 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       "the last round). Common causes: too few points (`sr_adaptive`), or a variance running to 0 (see summary())"),
       max_rounds, abs(diff(utils::tail(ll_path, 2)))), call. = FALSE)
   }
+  note_fallback(if (is.null(fit$model$obj$n_fallback)) 0 else fit$model$obj$n_fallback, "jaba_ml")
   fit$rounds_settled <- !unsettled
   fit$model$sr_adaptive <- model$sr_adaptive
-  fit$model$input$integrate <- model$input$integrate
+  fit$model$skip_grid_check <- NULL
   fit$model$laplace_obj <- model$obj
   fit$adaptive_path <- ll_path
   fit$quad_memory_gb <- mem_gb

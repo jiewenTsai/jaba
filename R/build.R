@@ -848,19 +848,12 @@ sr_memory_gb <- function(m, sr, random, sr_grid, n_probe = 20) {
 }
 
 # 可用記憶體（GB，Linux 的 MemAvailable）；讀不到時回傳 NA
-available_gb <- function() {
-  if (!file.exists("/proc/meminfo")) return(NA_real_)
-  info <- readLines("/proc/meminfo")
-  kb <- as.numeric(gsub("[^0-9]", "", grep("^MemAvailable", info, value = TRUE)))
-  if (length(kb) == 0) return(NA_real_)
-  kb / 1024^2
-}
-
 # 預估超過可用記憶體的一半（讀不到時超過 8 GB）就警告；TMB 在記憶體不足時只會回傳 NaN
 check_sr_memory <- function(m, sr, random, sr_grid) {
   need <- sr_memory_gb(m, sr, random, sr_grid)
-  avail <- available_gb()
-  limit <- if (is.na(avail)) 8 else avail / 2
+  avail <- available_memory_gb()
+  limit <- memory_limit_gb(avail)
+  if (!is.finite(avail)) avail <- NA_real_
   if (need > limit) {
     avail_txt <- if (is.na(avail)) "" else sprintf("; about %.1f GB is available", avail)
     warning(sprintf(paste0("jaba: the Laplace layer (`random`) sits on top of the sr layer, which needs about ",

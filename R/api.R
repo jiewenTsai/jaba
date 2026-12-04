@@ -40,7 +40,7 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
   frozen <- fit$model
   frozen$sr_frozen <- model$sr_adaptive
   frozen$sr_adaptive <- NULL
-  frozen$input$integrate <- list()
+  frozen$skip_grid_check <- TRUE
   list(model = frozen, start = fit$par)
 }
 
@@ -117,7 +117,8 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
   if (grid == "sparse" && k > 1) {
     # 稀疏格點只給動差：分位數用 SIR 抽樣補上
     t_sir <- proc.time()[["elapsed"]]
-    dr <- suppressWarnings(jaba_draws(out, n = 2000, method = "sir"))
+    # SIR 的有效樣本數低時 jaba_draws() 會警告：分位數就不可靠，警告要讓使用者看到
+    dr <- jaba_draws(out, n = 2000, method = "sir")
     out$sec <- out$sec + proc.time()[["elapsed"]] - t_sir
     qs <- apply(dr, 2, stats::quantile, c(0.025, 0.5, 0.975))
     out$summary$q025 <- qs[1, ]
@@ -231,8 +232,10 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
     model <- freeze_adaptive(model, control = control)$model
-    return(do.call(jaba_stan, c(list(model, chains = chains, iter = iter, warmup = warmup, seed = seed,
-      laplace = laplace, thin = thin), stan_args)))
+    out <- do.call(jaba_stan, c(list(model, chains = chains, iter = iter, warmup = warmup, seed = seed,
+      laplace = laplace, thin = thin), stan_args))
+    out$summary_orig <- orig_scale_summary(out)
+    return(out)
   }
   if (is.null(iter)) iter <- 6000
   if (is.null(warmup)) warmup <- 1000
@@ -243,7 +246,11 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     st <- outer_start(model, fz$start, control)$par
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
-    if (chains == 1) return(runs[[1]])
+    if (chains == 1) {
+      out <- runs[[1]]
+      out$summary_orig <- orig_scale_summary(out)
+      return(out)
+    }
     out <- runs[[1]]
     out$draws <- do.call(rbind, lapply(runs, `[[`, "draws"))
     out$chain <- rep(seq_len(chains), vapply(runs, \(r) nrow(r$draws), integer(1)))

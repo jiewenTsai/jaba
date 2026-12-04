@@ -155,6 +155,10 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   u0 <- tr$to_u(st$par)
   opt <- stats::nlminb(u0, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u),
     control = utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-12), control))
+  if (opt$convergence != 0) {
+    warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s); the summaries may be off",
+      opt$message), call. = FALSE)
+  }
   hess <- prep$ff$he(opt$par)
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
   if (is.null(basegrid)) {
@@ -277,17 +281,22 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
       q975 = NA_real_, row.names = NULL))
   }
   if (k == 1) {
-    sd_u <- sqrt(diag(solve(optres$hessian)))
-    gh <- gauss_hermite(31)
+    cov_u <- tryCatch(solve(optres$hessian), error = function(e) NULL)
+    if (is.null(cov_u) || any(!is.finite(diag(cov_u))) || any(diag(cov_u) <= 0)) {
+      stop(paste0("jaba_elgm: the Hessian of the log posterior at the mode is not positive definite, so the ",
+        "Gaussian approximation (k = 1) has no covariance; check the model, or use jaba_mcmc()"), call. = FALSE)
+    }
+    sd_u <- sqrt(diag(cov_u))
+    gh <- gh_rule(31)
     one <- function(j, g) {
-      vapply(u_mode[j] + sd_u[j] * gh$x, \(uj) {
+      vapply(u_mode[j] + sd_u[j] * gh$nodes, \(uj) {
         u <- u_mode
         u[j] <- uj
         g(tr$to_x(u)[j])
       }, numeric(1))
     }
-    mean_x <- vapply(seq_along(u_mode), \(j) sum(gh$w * one(j, identity)), numeric(1))
-    mean_x2 <- vapply(seq_along(u_mode), \(j) sum(gh$w * one(j, \(v) v^2)), numeric(1))
+    mean_x <- vapply(seq_along(u_mode), \(j) sum(gh$weights * one(j, identity)), numeric(1))
+    mean_x2 <- vapply(seq_along(u_mode), \(j) sum(gh$weights * one(j, \(v) v^2)), numeric(1))
     qu <- lapply(seq_along(u_mode), \(j) u_mode[j] + sd_u[j] * stats::qnorm(c(0.025, 0.5, 0.975)))
   } else {
     # compute_moment 傳進來的是資料框的一列，先轉成數值向量
@@ -305,16 +314,6 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
   }, numeric(3)))
   data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = q_mat[, 1], q500 = q_mat[, 2], q975 = q_mat[, 3],
     row.names = NULL)
-}
-
-# 標準常態的 Gauss–Hermite 節點與權重（Golub–Welsch），權重和為 1
-gauss_hermite <- function(n) {
-  off <- sqrt(seq_len(n - 1))
-  jac <- matrix(0, n, n)
-  jac[cbind(1:(n - 1), 2:n)] <- off
-  jac[cbind(2:n, 1:(n - 1))] <- off
-  eg <- base::eigen(jac, symmetric = TRUE)
-  list(x = eg$values, w = eg$vectors[1, ]^2)
 }
 
 #' Full Bayes with tmbstan
@@ -345,9 +344,16 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   lower <- model$lower
   upper <- model$upper
   n_random <- length(obj$env$random)
+  rnd <- obj$env$random
+  outer_pos <- if (n_random > 0) setdiff(seq_along(obj$env$par), rnd) else seq_along(obj$par)
+  # 外層參數不一定排在前面（jaba_rtmb() 的參數清單可以先列 random）：界限依位置放
   if (!laplace && n_random > 0) {
-    lower <- c(lower, rep(-Inf, n_random))
-    upper <- c(upper, rep(Inf, n_random))
+    lower_full <- rep(-Inf, length(obj$env$par))
+    upper_full <- rep(Inf, length(obj$env$par))
+    lower_full[outer_pos] <- lower
+    upper_full[outer_pos] <- upper
+    lower <- lower_full
+    upper <- upper_full
   }
   # init = "par"：laplace = TRUE 時只有外層參數，否則外層加 random；每條鏈同一個起點
   if (identical(init, "par")) {
@@ -362,13 +368,14 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
     lower = lower, upper = upper, init = init, ...)
   sec <- proc.time()[["elapsed"]] - t0
   draws <- as.matrix(fit)
-  n_outer <- length(obj$par)
-  outer <- draws[, seq_len(n_outer), drop = FALSE]
+  cols <- if (laplace) seq_along(obj$par) else outer_pos
+  outer <- draws[, cols, drop = FALSE]
   colnames(outer) <- outer_labels(model)
-  smry <- rstan::summary(fit)$summary[seq_len(n_outer), , drop = FALSE]
+  smry <- rstan::summary(fit)$summary[cols, , drop = FALSE]
+  # 欄名和 MH 的摘要相同（ess），print() 的「ESS 低於 400」提醒才看得到
   summary_tab <- data.frame(par = outer_labels(model), mean = colMeans(outer), sd = apply(outer, 2, stats::sd),
     q025 = apply(outer, 2, stats::quantile, 0.025), q500 = apply(outer, 2, stats::median),
-    q975 = apply(outer, 2, stats::quantile, 0.975), rhat = smry[, "Rhat"], n_eff = smry[, "n_eff"],
+    q975 = apply(outer, 2, stats::quantile, 0.975), ess = smry[, "n_eff"], rhat = smry[, "Rhat"],
     row.names = NULL)
   structure(list(model = model, stanfit = fit, method = sprintf("tmbstan (NUTS, laplace = %s)", laplace),
     summary = summary_tab, draws = outer, sec = sec, k = NA), class = "jaba_bayes")

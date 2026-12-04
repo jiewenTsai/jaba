@@ -47,7 +47,7 @@ jaba_rtmb <- function(f, parameters, random = character(), sr = character(), sr_
   obj <- RTMB::MakeADFun(f, parameters, random = c(random, sr), integrate = integ, map = map, silent = silent)
   sec_tape <- proc.time()[["elapsed"]] - t0
   n_par <- length(obj$par)
-  outer <- setdiff(unique(names(obj$par)), character())
+  outer <- unique(names(obj$par))
   structure(list(obj = obj, nimble = NULL, f = f, make_unit_f = NULL, code = NULL, code_text = NULL,
     layers = list(fixed = outer, random = random, sr = sr, marginalize = character(), pd_par = character(),
       simplex_par = character(), log_par = intersect(log_par, outer)),

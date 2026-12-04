@@ -73,6 +73,10 @@ jaba_rotate <- function(fit, loadings, resid_sd = NULL, method = "geomin", ortho
   if (length(sols) == 0) stop("jaba_rotate: the rotation failed from every start", call. = FALSE)
   best <- sols[[which.min(vapply(sols, \(s) min(s$Table[, 2]), numeric(1)))]]
   best <- rotate_from(b0$lam, best$Th, 1e-9, 5000)
+  if (isFALSE(best$convergence)) {
+    warning("jaba_rotate: the rotation did not converge; the rotated loadings may not be at the criterion minimum",
+      call. = FALSE)
+  }
   # 符號：每個因素的負荷和為正
   sgn <- sign(colSums(best$loadings))
   sgn[sgn == 0] <- 1
@@ -92,20 +96,26 @@ jaba_rotate <- function(fit, loadings, resid_sd = NULL, method = "geomin", ortho
     r <- fix_sign(sol, sgn)
     c(as.vector(r$lam), r$phi[lower.tri(r$phi)], b$psi)
   }
-  # 中央差分（每個參數兩次轉軸，都從最佳解出發，很快收斂）
-  g0 <- g(fit$par)
-  jac <- vapply(seq_along(fit$par), \(k) {
-    h_k <- 1e-4 * max(1, abs(fit$par[k]))
-    up <- fit$par
-    dn <- fit$par
-    up[k] <- up[k] + h_k
-    dn[k] <- dn[k] - h_k
-    (g(up) - g(dn)) / (2 * h_k)
-  }, numeric(length(g0)))
-  h <- outer_hessian(fit$model$obj, fit$par)
-  vcov_par <- cov_from_hessian(h)$cov.fixed
-  v <- jac %*% vcov_par %*% t(jac)
+  # Jacobian 和 jaba_delta() 一樣用 Richardson 外插（每次轉軸都從最佳解出發，很快收斂）；
+  # 共變異用 vcov()：加權配適是三明治，停在界限上的參數是 NA（它們的導數不是 0 時 SE 是 NA）
+  jac <- richardson_jacobian(g, as.numeric(fit$par), outer_labels(fit$model))
+  vcov_par <- unname(vcov(fit))
+  ok <- which(is.finite(diag(vcov_par)))
+  used <- which(colSums(abs(jac)) > 0)
+  missing_se <- setdiff(used, ok)
+  if (length(missing_se) > 0) {
+    warning(sprintf("jaba_rotate: %s %s no standard error (see summary(fit)); the SEs that depend on it are NA",
+      paste(outer_labels(fit$model)[missing_se], collapse = ", "), if (length(missing_se) == 1) "has" else "have"),
+      call. = FALSE)
+  }
+  v <- jac[, ok, drop = FALSE] %*% vcov_par[ok, ok, drop = FALSE] %*% t(jac[, ok, drop = FALSE])
+  if (length(missing_se) > 0) {
+    bad_rows <- rowSums(abs(jac[, missing_se, drop = FALSE])) > 0
+    v[bad_rows, ] <- NA
+    v[, bad_rows] <- NA
+  }
   se_all <- sqrt(pmax(diag(v), 0))
+  se_all[is.na(diag(v))] <- NA_real_
   n_lam <- length(rot$lam)
   n_phi <- m * (m - 1) / 2
   out$se_loadings <- matrix(se_all[seq_len(n_lam)], nrow(rot$lam), m)

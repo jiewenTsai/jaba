@@ -337,38 +337,31 @@ jaba_nimble_fns <- list(
 #   其他：log(exp(a) - exp(b)) - log(1 + exp(a)) - log(1 + exp(b))，a = c_k - eta、b = c_{k-1} - eta
 # x 是資料（類別 1..K）；eta 與每個切點是長度 1 或 n 的向量
 ordlogit_cols <- function(x, eta, ...) {
-  "[<-" <- RTMB::ADoverload("[<-")
-  cuts <- list(...)
-  k_max <- length(cuts) + 1
-  n <- max(length(x), length(eta))
-  x <- rep_len(as.numeric(x), n)
-  at <- function(v, sel) if (length(v) == 1) v[rep(1, length(sel))] else v[sel]
-  out <- RTMB::AD(numeric(n))
-  for (k in seq_len(k_max)) {
-    sel <- which(x == k)
-    if (length(sel) == 0) next
-    e <- at(eta, sel)
-    if (k == 1) {
-      a <- at(cuts[[1]], sel) - e
-      val <- -RTMB::logspace_add(0 * a, -a)
-    } else if (k == k_max) {
-      b <- at(cuts[[k_max - 1]], sel) - e
-      val <- -RTMB::logspace_add(0 * b, b)
-    } else {
-      a <- at(cuts[[k]], sel) - e
-      b <- at(cuts[[k - 1]], sel) - e
-      val <- RTMB::logspace_sub(a, b) - RTMB::logspace_add(0 * a, a) - RTMB::logspace_add(0 * b, b)
-    }
-    out[sel] <- val
-  }
-  if (any(!x %in% seq_len(k_max))) out[!x %in% seq_len(k_max)] <- -Inf
-  out
+  ord_cols(x, eta, list(...), ord_links$logit)
 }
 
 # 序位 probit 的對數機率：log F 用 pnorm(log.p = TRUE)，中間類別 log(F(a) - F(b)) 用 logspace_sub
 ordprobit_cols <- function(x, eta, ...) {
+  ord_cols(x, eta, list(...), ord_links$probit)
+}
+
+# 兩個連結只差三個式子：最低類別 log F(a)、最高類別 log(1 - F(b))、中間類別 log(F(a) - F(b))
+# （a、b 是門檻減 eta）。logit 寫成 logspace_add，避免 exp 溢位
+ord_links <- list(
+  logit = list(
+    low = function(a) -RTMB::logspace_add(0 * a, -a),
+    high = function(b) -RTMB::logspace_add(0 * b, b),
+    mid = function(a, b) RTMB::logspace_sub(a, b) - RTMB::logspace_add(0 * a, a) - RTMB::logspace_add(0 * b, b)
+  ),
+  probit = list(
+    low = function(a) RTMB::pnorm(a, log.p = TRUE),
+    high = function(b) RTMB::pnorm(-b, log.p = TRUE),
+    mid = function(a, b) RTMB::logspace_sub(RTMB::pnorm(a, log.p = TRUE), RTMB::pnorm(b, log.p = TRUE))
+  )
+)
+
+ord_cols <- function(x, eta, cuts, link) {
   "[<-" <- RTMB::ADoverload("[<-")
-  cuts <- list(...)
   k_max <- length(cuts) + 1
   n <- max(length(x), length(eta))
   x <- rep_len(as.numeric(x), n)
@@ -379,15 +372,11 @@ ordprobit_cols <- function(x, eta, ...) {
     if (length(sel) == 0) next
     e <- at(eta, sel)
     if (k == 1) {
-      a <- at(cuts[[1]], sel) - e
-      val <- RTMB::pnorm(a, log.p = TRUE)
+      val <- link$low(at(cuts[[1]], sel) - e)
     } else if (k == k_max) {
-      b <- at(cuts[[k_max - 1]], sel) - e
-      val <- RTMB::pnorm(-b, log.p = TRUE)
+      val <- link$high(at(cuts[[k_max - 1]], sel) - e)
     } else {
-      a <- at(cuts[[k]], sel) - e
-      b <- at(cuts[[k - 1]], sel) - e
-      val <- RTMB::logspace_sub(RTMB::pnorm(a, log.p = TRUE), RTMB::pnorm(b, log.p = TRUE))
+      val <- link$mid(at(cuts[[k]], sel) - e, at(cuts[[k - 1]], sel) - e)
     }
     out[sel] <- val
   }

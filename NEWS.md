@@ -49,6 +49,29 @@ Stability:
   with 150 clusters the old prior pulled a logit random-effect SD from 1.93
   (ML) to a posterior median of 1.73.
 
+Internal clean-up (same results; the full test suite is unchanged):
+
+- One per-unit Gauss–Hermite grid (`unit_quadrature()`) for case-wise
+  results, weights and the memory-saving tape, and one outer `nlminb()`
+  (`outer_nlminb()`) for `jaba_ml()` and weighted fits, which now also go
+  through `new_fit()` (NaN-evaluation count, refinement code, -logLik check).
+- When a unit's posterior curvature is not positive definite, the grid falls
+  back to a diagonal scale; this is now counted and reported once.
+- `jaba_rotate()` SEs use `vcov(fit)` (sandwich for weighted fits, NA for
+  parameters at a bound) and the Richardson Jacobian of `jaba_delta()`; a
+  rotation that did not converge warns.
+- `jaba_mcmc(method = "stan")`: bounds and draws are placed by position, so
+  `jaba_rtmb()` models whose parameter list starts with the random effects
+  are summarized correctly; its summary column is `ess` (as for MH), so the
+  low-ESS note prints; original-scale summaries also for one MH chain and
+  for Stan.
+- `jaba_elgm()`: the low-ESS warning of the SIR quantiles (sparse grid) is
+  no longer hidden; a mode search that did not converge warns; `k = 1` stops
+  with a message when the Hessian at the mode is not positive definite.
+- One memory probe (MemAvailable, `ulimit -v`, and the cgroup limit inside
+  containers) for fixed-grid and adaptive checks.
+- The ordered logit and probit densities share one function.
+
 - `vcov(fit)` returns the covariance matrix of the outer estimates (the
   inverse Hessian; `NA` rows for parameters without an SE), and
   `summary(fit)` attaches it as `attr(, "cov")`.
