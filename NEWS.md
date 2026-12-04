@@ -1,3 +1,11 @@
+# jaba (development version)
+
+- `jaba(code, data, method = "vi")` runs `jaba_vi()`, so all four estimators
+  go through the one entry point (`"ml"`, `"bayes"`, `"mcmc"`/`"stan"`,
+  `"vi"`); `vi_method = "draws"` selects fixed draws. Checked: `jaba(method =)`
+  gives the same estimates, SEs, log p(y) and MCMC draws as calling
+  `jaba_ml()`, `jaba_elgm()`, `jaba_mcmc()` and `jaba_vi()` directly.
+
 # jaba 0.4.0 (2026-12-04)
 
 New estimator (2026-12-04):

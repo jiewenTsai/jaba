@@ -114,12 +114,15 @@ method yourself. \code{print()} of the model or fit shows what was chosen.
 
 \item{method}{Optional. Estimate right away instead of returning the
 model: \code{"ml"} runs \code{\link[=jaba_ml]{jaba_ml()}}, \code{"bayes"} runs \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{"mcmc"} runs
-\code{\link[=jaba_mcmc]{jaba_mcmc()}} with Metropolis–Hastings and \code{"stan"} runs it with NUTS
-(tmbstan). With \code{"bayes"}, \code{"mcmc"} and \code{"stan"} the model is built with
-\code{bayes = TRUE}. So \code{jaba(code, dat, method = "bayes")} is one step.}
+\code{\link[=jaba_mcmc]{jaba_mcmc()}} with Metropolis–Hastings, \code{"stan"} runs it with NUTS
+(tmbstan) and \code{"vi"} runs \code{\link[=jaba_vi]{jaba_vi()}}. With \code{"bayes"}, \code{"mcmc"} and
+\code{"stan"} the model is built with \code{bayes = TRUE}. So
+\code{jaba(code, dat, method = "bayes")} is one step.}
 
 \item{...}{With \code{method}: settings for that estimator, such as \code{k} for
-\code{"bayes"} or \code{iter} and \code{chains} for \code{"mcmc"}.}
+\code{"bayes"}, \code{iter} and \code{chains} for \code{"mcmc"}, or \code{q} for \code{"vi"}. For
+\code{"vi"}, \code{vi_method = "draws"} selects fixed draws (the \code{method} argument
+of \code{\link[=jaba_vi]{jaba_vi()}}).}
 }
 \value{
 An object of class \code{jaba_model}; with \code{method}, the fit (\code{jaba_fit}
