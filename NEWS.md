@@ -1,4 +1,4 @@
-# jaba (development version)
+# jaba 0.4.2 (2026-12-04)
 
 - Bayesian estimators with quadrature for the latent variables (the default for
   1–2-dimensional continuous units): the quadrature is now re-centred at each
