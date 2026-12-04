@@ -160,6 +160,8 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   # R 內嵌語法（dsl.R）：先翻成 BUGS；integrate() 指定的積分方式當作 latent
   if (inherits(code, "jaba_dsl")) {
     tr <- dsl_to_bugs(code, c(constants, data))
+    # 只用到資料的式子（例如 rep(1, K)）算好的常數
+    constants <- c(constants, tr$constants)
     source_info <- list(type = "dsl", bugs = tr$code)
     code <- tr$code
     if (is.null(latent) && length(c(fixed, random, sr, marginalize)) == 0) {

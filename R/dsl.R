@@ -10,12 +10,17 @@
 #   fit <- jaba(model_2pl, data = list(y = , item = , person = , n_item = , n_person = ))
 #
 # 四種敘述：
-# - x <- 分配(..., dim = n)：未知數（dim 省略是純量）
+# - x <- 分配(..., dim = n)：未知數（dim 省略是一個；單變量分配可給 dim = c(n, k)）
 # - x <- 分配(...) |> integrate("方法")：同上，並指定積分方式（quadrature、grid、laplace、sum）
 # - x <- 式子：決定性
 # - y ~ 分配(...)：觀測，y 在 data 裡
-# 不能寫 for 迴圈：每個敘述是向量化的。長度 n 的敘述翻成 for (i in 1:n)，
-# 式子裡長度 n 的名稱加上 [i]（a[item] 變成 a[item[i]]），長度 1 的不動
+# 不能寫 for 迴圈：每個敘述是向量化的。n 列的敘述翻成 for (i in 1:n)，
+# 式子裡長度 n 的名稱加上 [i]（a[item] 變成 a[item[i]]、lambda[item, 2] 變成 lambda[item[i], 2]），長度 1 的不動
+#
+# 多變量分配（multi_normal、dirichlet、categorical 的 p、wishart、inv_wishart）的向量與矩陣引數：
+# 名稱代表整個向量或矩陣（mu → mu[1:K]）；每列一個向量寫 mu[g, ]（→ mu[g[i], 1:K]）；
+# 只用到資料的式子（rep(1, K)、diag(2)）先算出來，當成常數
+# 序列（ar1、random_walk）翻成第一期加上 for (t in 2:T) 的遞迴
 #
 # R 剖析時就把 x |> f(m) 改寫成 f(x, m)，所以這裡看到的是 integrate(分配, "方法")
 
@@ -28,7 +33,9 @@ jaba_model <- function(expr) {
   structure(list(expr = substitute(expr), env = parent.frame()), class = "jaba_dsl")
 }
 
-# 分配：引數名稱（PyMC／Stan 的名稱，依位置順序）與翻成 BUGS 的函數（引數是已翻好的式子）
+# 分配：引數名稱（PyMC／Stan 的名稱，依位置順序）、哪些引數是向量（vec）或矩陣（mat）、
+# 每次抽出的形狀（out：scalar 一個數、vector 長度 K、matrix K × K、series 一條長度 T 的序列），
+# 以及翻成 BUGS 的函數（引數是已翻好的式子）
 dsl_dists <- list(
   normal = list(args = c("mu", "sigma"), bugs = \(a) call("dnorm", a$mu, sd = a$sigma)),
   lognormal = list(args = c("mu", "sigma"), bugs = \(a) call("dlnorm", a$mu, sdlog = a$sigma)),
@@ -41,21 +48,46 @@ dsl_dists <- list(
   bernoulli = list(args = c("p", "logit"), bugs = \(a) call("dbern", dsl_prob(a, "bernoulli"))),
   binomial = list(args = c("n", "p", "logit"), bugs = \(a) call("dbin", dsl_prob(a, "binomial"), a$n)),
   poisson = list(args = c("mu", "log"), bugs = \(a) {
-    if (!xor(is.null(a$mu), is.null(a$log))) stop("jaba_model: poisson() needs exactly one of mu = and log =", call. = FALSE)
+    dsl_one_of(a, c("mu", "log"), "poisson")
     call("dpois", if (is.null(a$log)) a$mu else call("exp", a$log))
-  })
+  }),
+  categorical = list(args = "p", vec = "p", bugs = \(a) call("dcat", a$p)),
+  dirichlet = list(args = "alpha", vec = "alpha", out = "vector", bugs = \(a) call("ddirch", a$alpha)),
+  multi_normal = list(args = c("mu", "cov", "prec"), vec = "mu", mat = c("cov", "prec"), out = "vector", bugs = \(a) {
+    dsl_one_of(a, c("cov", "prec"), "multi_normal")
+    if (is.null(a$cov)) call("dmnorm", a$mu, prec = a$prec) else call("dmnorm", a$mu, cov = a$cov)
+  }),
+  # Stan 的 wishart(nu, Sigma)、inv_wishart(nu, Sigma)：Sigma 是尺度矩陣（BUGS 的 S =）
+  wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix", bugs = \(a) call("dwish", S = a$Sigma, df = a$nu)),
+  inv_wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix",
+    bugs = \(a) call("dinvwish", S = a$Sigma, df = a$nu)),
+  # 平穩的 AR(1)，平均 0：第一期 N(0, sigma / sqrt(1 - rho^2))，之後 N(rho * x[t - 1], sigma)
+  ar1 = list(args = c("rho", "sigma"), out = "series", bugs = list(
+    first = \(a) call("dnorm", 0, sd = call("/", a$sigma, call("sqrt", call("-", 1, call("^", a$rho, 2))))),
+    step = \(a, prev) call("dnorm", call("*", a$rho, prev), sd = a$sigma))),
+  # 隨機漫步：第一期 N(0, init_sigma)，之後 N(x[t - 1], sigma)
+  random_walk = list(args = c("sigma", "init_sigma"), out = "series", bugs = list(
+    first = \(a) call("dnorm", 0, sd = a$init_sigma),
+    step = \(a, prev) call("dnorm", prev, sd = a$sigma)))
 )
+
+dsl_one_of <- function(a, nms, dist) {
+  given <- !vapply(nms, \(x) is.null(a[[x]]), logical(1))
+  if (sum(given) != 1) {
+    stop(sprintf("jaba_model: %s() needs exactly one of %s", dist, paste0(nms, " =", collapse = " and ")), call. = FALSE)
+  }
+}
 
 # 機率參數：p = 或 logit = 擇一（logit 寫成 ilogit()，jaba 會在 logit 尺度上計算）
 dsl_prob <- function(a, dist) {
-  if (!xor(is.null(a$p), is.null(a$logit))) stop(sprintf("jaba_model: %s() needs exactly one of p = and logit =", dist), call. = FALSE)
+  dsl_one_of(a, c("p", "logit"), dist)
   if (is.null(a$p)) call("ilogit", a$logit) else a$p
 }
 
 # integrate() 的方法 → jaba() 的 latent 名稱（同 latent = list(...) 的別名）
 dsl_methods <- c("quadrature", "grid", "laplace", "sum")
 
-# 一個敘述 → list(kind = "unknown"／"determ"／"obs", name, dist（分配呼叫，已依名稱對好引數）, dim, method, value)
+# 一個敘述 → list(kind = "unknown"／"determ"／"obs", name, dist、args（依名稱對好）、dim, method, value)
 dsl_statement <- function(s) {
   if (!is.call(s) || !(identical(s[[1]], as.name("<-")) || identical(s[[1]], as.name("~")))) {
     stop("jaba_model: each statement is `x <- ...` or `y ~ ...`; for loops are not allowed (write the statement vectorized): ",
@@ -107,60 +139,236 @@ dsl_match <- function(rhs) {
   list(dist = dist, args = args, dim = dim)
 }
 
-# 名稱 → 長度：資料與常數看值；未知數看 dim；決定性看式子
-dsl_length <- function(e, len) {
-  if (is.numeric(e) || is.logical(e)) return(length(e))
+dsl_is_empty <- function(x) is.symbol(x) && !nzchar(as.character(x))
+
+dsl_dims_of <- function(v, dims) {
+  d <- dims[[v]]
+  if (is.null(d)) stop(sprintf("jaba_model: `%s` is used before it is defined (and is not in `data`)", v), call. = FALSE)
+  d
+}
+
+# 幾個列數要一致：1 或同一個 n
+dsl_common <- function(r, e) {
+  n <- max(c(1L, r))
+  if (any(r != 1L & r != n)) {
+    stop(sprintf("jaba_model: lengths %s do not match in %s", paste(unique(r), collapse = " and "), deparse1(e)), call. = FALSE)
+  }
+  n
+}
+
+# 每列一個數的式子有幾列（1 = 不隨列變）。矩陣要用索引取出一個數：lambda[item, 2]
+dsl_rows <- function(e, dims) {
+  if (is.numeric(e) || is.logical(e)) {
+    if (length(e) != 1) stop("jaba_model: write vectors of numbers in `data`, not in the code", call. = FALSE)
+    return(1L)
+  }
   if (is.name(e)) {
     v <- as.character(e)
-    if (is.null(len[[v]])) stop(sprintf("jaba_model: `%s` is used before it is defined (and is not in `data`)", v), call. = FALSE)
-    return(len[[v]])
+    d <- dsl_dims_of(v, dims)
+    if (length(d) > 1) stop(sprintf("jaba_model: `%s` is a matrix; index it, as in %s[rows, 1]", v, v), call. = FALSE)
+    return(as.integer(d))
   }
   if (!is.call(e)) return(1L)
   if (identical(e[[1]], as.name("["))) {
-    if (length(e) != 3) stop("jaba_model: index with one vector, as in a[item]: ", deparse1(e), call. = FALSE)
-    # 被索引的名稱也要已經定義
-    dsl_length(e[[2]], len)
-    return(dsl_length(e[[3]], len))
+    if (!is.name(e[[2]])) stop("jaba_model: index a name, as in a[item]: ", deparse1(e), call. = FALSE)
+    v <- as.character(e[[2]])
+    d <- dsl_dims_of(v, dims)
+    idx <- as.list(e)[-(1:2)]
+    if (length(idx) != length(d)) {
+      stop(sprintf("jaba_model: `%s` has %d dimension(s); give %d index(es): %s", v, length(d), length(d), deparse1(e)),
+        call. = FALSE)
+    }
+    if (any(vapply(idx, dsl_is_empty, logical(1)))) {
+      stop("jaba_model: an empty index (a whole row) is only allowed in the vector arguments of multi_normal(), ",
+        "dirichlet() and categorical(): ", deparse1(e), call. = FALSE)
+    }
+    return(dsl_common(vapply(idx, dsl_rows, integer(1), dims = dims), e))
   }
-  if (identical(e[[1]], as.name("("))) return(dsl_length(e[[2]], len))
-  n <- vapply(as.list(e)[-1], dsl_length, integer(1), len = len)
-  n_max <- max(c(1L, n))
-  if (any(n != 1L & n != n_max)) {
-    stop(sprintf("jaba_model: lengths %s do not match in %s", paste(unique(n), collapse = " and "), deparse1(e)), call. = FALSE)
-  }
-  n_max
+  if (identical(e[[1]], as.name("("))) return(dsl_rows(e[[2]], dims))
+  dsl_common(vapply(as.list(e)[-1], dsl_rows, integer(1), dims = dims), e)
 }
 
-# 長度 n 的敘述：長度 n 的名稱加上 [i]，索引式裡也一樣（a[item] → a[item[i]]）
-dsl_index <- function(e, len, n, i) {
+# n 列的敘述：長度 n 的名稱加上 [i]，索引式裡也一樣（a[item] → a[item[i]]）
+dsl_index <- function(e, dims, n, i) {
   if (n == 1L) return(e)
   if (is.name(e)) {
     v <- as.character(e)
-    k <- len[[v]] %||% 1L
-    if (k == n) return(call("[", e, i))
-    if (k == 1L) return(e)
-    stop(sprintf("jaba_model: `%s` has length %d where length %d is needed; index it, as in %s[index]", v, k, n, v), call. = FALSE)
+    k <- dims[[v]] %||% 1L
+    if (length(k) == 1 && k == n) return(call("[", e, i))
+    if (length(k) == 1 && k == 1L) return(e)
+    stop(sprintf("jaba_model: `%s` has length %s where length %d is needed; index it, as in %s[index]", v,
+      paste(k, collapse = " x "), n, v), call. = FALSE)
   }
   if (!is.call(e)) return(e)
   if (identical(e[[1]], as.name("["))) {
-    if (dsl_length(e[[3]], len) == 1L) return(e)
-    e[[3]] <- dsl_index(e[[3]], len, n, i)
+    for (k in seq_along(e)[-(1:2)]) {
+      if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i)
+    }
     return(e)
   }
-  for (k in seq_along(e)[-1]) e[[k]] <- dsl_index(e[[k]], len, n, i)
+  for (k in seq_along(e)[-1]) e[[k]] <- dsl_index(e[[k]], dims, n, i)
   e
 }
 
-dsl_wrap_loop <- function(stmt, n, i) {
-  if (n == 1L) return(stmt)
-  call("for", i, call(":", 1L, as.integer(n)), stmt)
+# 只用到資料的式子（rep(1, K)、diag(2)）：先算出來，存成常數 <敘述名稱>_<引數名稱>
+dsl_constant <- function(e, ctx, label) {
+  if (!all(all.vars(e) %in% ctx$data_names)) return(NULL)
+  value <- eval(e, ctx$env)
+  nm <- label
+  while (nm %in% ctx$taken) nm <- paste0(nm, "_")
+  ctx$taken <- c(ctx$taken, nm)
+  ctx$constants[[nm]] <- value
+  ctx$dims[[nm]] <- dim(value) %||% length(value)
+  as.name(nm)
+}
+
+# 向量引數 → list(expr, K)：名稱是整個向量；v[rows, ] 每列一個向量；只用到資料的式子先算出來
+dsl_vec_arg <- function(e, ctx, n, i, label) {
+  if (is.call(e) && !identical(e[[1]], as.name("["))) {
+    cn <- dsl_constant(e, ctx, label)
+    if (is.null(cn)) stop(sprintf("jaba_model: write the vector `%s` as a name, v[rows, ], or an expression of data only", label),
+      call. = FALSE)
+    e <- cn
+  }
+  if (is.name(e)) {
+    v <- as.character(e)
+    d <- dsl_dims_of(v, ctx$dims)
+    if (length(d) > 1) stop(sprintf("jaba_model: `%s` is a matrix; for one row per unit write %s[rows, ]", v, v), call. = FALSE)
+    return(list(expr = call("[", e, call(":", 1L, as.integer(d))), K = as.integer(d)))
+  }
+  if (is.call(e) && identical(e[[1]], as.name("[")) && length(e) == 4 && dsl_is_empty(e[[4]])) {
+    v <- as.character(e[[2]])
+    d <- dsl_dims_of(v, ctx$dims)
+    if (length(d) != 2) stop(sprintf("jaba_model: `%s` is not a matrix: %s", v, deparse1(e)), call. = FALSE)
+    rows <- dsl_rows(e[[3]], ctx$dims)
+    if (rows != 1L && rows != n) stop(sprintf("jaba_model: the rows in %s must have length 1 or %d", deparse1(e), n), call. = FALSE)
+    e[[3]] <- dsl_index(e[[3]], ctx$dims, n, i)
+    e[[4]] <- call(":", 1L, as.integer(d[2]))
+    return(list(expr = e, K = as.integer(d[2])))
+  }
+  stop(sprintf("jaba_model: write the vector `%s` as a name, v[rows, ], or an expression of data only", label), call. = FALSE)
+}
+
+# 矩陣引數 → list(expr, K)：K × K 的名稱，或只用到資料的式子
+dsl_mat_arg <- function(e, ctx, label) {
+  if (is.call(e)) {
+    cn <- dsl_constant(e, ctx, label)
+    if (is.null(cn)) stop(sprintf("jaba_model: write the matrix `%s` as a name or an expression of data only", label), call. = FALSE)
+    e <- cn
+  }
+  if (!is.name(e)) stop(sprintf("jaba_model: write the matrix `%s` as a name or an expression of data only", label), call. = FALSE)
+  v <- as.character(e)
+  d <- dsl_dims_of(v, ctx$dims)
+  if (length(d) != 2 || d[1] != d[2]) stop(sprintf("jaba_model: `%s` must be a square matrix", v), call. = FALSE)
+  rng <- call(":", 1L, as.integer(d[1]))
+  list(expr = call("[", e, rng, rng), K = as.integer(d[1]))
+}
+
+# 一個分配的引數翻好：純量引數依 n 列加 [i]；向量、矩陣引數見上。回傳 list(args, K)
+dsl_dist_args <- function(s, ctx, n, i) {
+  spec <- dsl_dists[[s$dist]]
+  out <- list()
+  K <- integer()
+  for (nm in names(s$args)) {
+    e <- s$args[[nm]]
+    label <- paste0(s$name, "_", nm)
+    if (nm %in% spec$vec) {
+      r <- dsl_vec_arg(e, ctx, n, i, label)
+      K <- c(K, r$K)
+      out[[nm]] <- r$expr
+    } else if (nm %in% spec$mat) {
+      r <- dsl_mat_arg(e, ctx, label)
+      K <- c(K, r$K)
+      out[[nm]] <- r$expr
+    } else {
+      rows <- dsl_rows(e, ctx$dims)
+      if (rows != 1L && rows != n) {
+        stop(sprintf("jaba_model: argument %s of %s() for `%s` has length %d; it must have length 1 or %d", nm, s$dist,
+          s$name, rows, n), call. = FALSE)
+      }
+      out[[nm]] <- dsl_index(e, ctx$dims, n, i)
+    }
+  }
+  if (length(unique(K)) > 1) {
+    stop(sprintf("jaba_model: the vector and matrix arguments of %s() for `%s` have different sizes (%s)", s$dist, s$name,
+      paste(unique(K), collapse = ", ")), call. = FALSE)
+  }
+  list(args = out, K = if (length(K) > 0) K[1] else NA_integer_)
+}
+
+dsl_loop <- function(stmt, var, n, from = 1L) {
+  if (n < from) return(NULL)
+  call("for", var, call(":", as.integer(from), as.integer(n)), stmt)
+}
+
+# 一個分配敘述（未知數或觀測）→ BUGS 敘述的清單，並記下左邊的形狀
+dsl_dist_stmt <- function(s, ctx, iv) {
+  spec <- dsl_dists[[s$dist]]
+  out_type <- spec$out %||% "scalar"
+  i <- iv$i
+  j <- iv$j
+  x <- as.name(s$name)
+  op <- as.name("~")
+  dim <- if (s$kind == "obs") ctx$dims[[s$name]] else if (is.null(s$dim)) NULL else as.integer(eval(s$dim, ctx$env))
+  if (!is.null(dim) && (anyNA(dim) || any(dim < 1) || length(dim) > 2)) {
+    stop(sprintf("jaba_model: dim of `%s` must be one or two positive numbers", s$name), call. = FALSE)
+  }
+  if (out_type == "scalar") {
+    if (length(dim) == 2) {
+      if (s$kind == "obs") stop(sprintf("jaba_model: observed `%s` must be a vector for %s()", s$name, s$dist), call. = FALSE)
+      da <- dsl_dist_args(s, ctx, 1L, i)
+      stmt <- call("~", call("[", x, i, j), spec$bugs(da$args))
+      ctx$dims[[s$name]] <- dim
+      return(list(dsl_loop(dsl_loop(stmt, j, dim[2]), i, dim[1])))
+    }
+    n <- dim %||% 1L
+    da <- dsl_dist_args(s, ctx, n, i)
+    lhs <- if (n == 1L && s$kind == "unknown") x else call("[", x, i)
+    stmt <- call("~", lhs, spec$bugs(da$args))
+    ctx$dims[[s$name]] <- n
+    return(list(if (n == 1L && s$kind == "unknown") stmt else dsl_loop(stmt, i, n)))
+  }
+  if (out_type == "vector") {
+    # 觀測：資料是 n × K 矩陣（每列一次）或長度 K 的向量（一次）
+    n <- if (s$kind == "obs") (if (length(dim) == 2) dim[1] else 1L) else (dim %||% 1L)
+    if (length(n) != 1) stop(sprintf("jaba_model: dim of `%s` is the number of draws, one number", s$name), call. = FALSE)
+    da <- dsl_dist_args(s, ctx, n, i)
+    K <- da$K
+    if (s$kind == "obs" && utils::tail(dim, 1) != K) {
+      stop(sprintf("jaba_model: `%s` has %d columns but %s() has dimension %d", s$name, utils::tail(dim, 1), s$dist, K),
+        call. = FALSE)
+    }
+    rng <- call(":", 1L, K)
+    lhs <- if (n == 1L) call("[", x, rng) else call("[", x, i, rng)
+    stmt <- call("~", lhs, spec$bugs(da$args))
+    ctx$dims[[s$name]] <- if (n == 1L) K else c(n, K)
+    return(list(if (n == 1L) stmt else dsl_loop(stmt, i, n)))
+  }
+  if (out_type == "matrix") {
+    if (!is.null(s$dim) || s$kind == "obs") stop(sprintf("jaba_model: %s() gives one matrix; it takes no dim", s$dist), call. = FALSE)
+    da <- dsl_dist_args(s, ctx, 1L, i)
+    rng <- call(":", 1L, da$K)
+    ctx$dims[[s$name]] <- c(da$K, da$K)
+    return(list(call("~", call("[", x, rng, rng), spec$bugs(da$args))))
+  }
+  # series：第一期，接著 for (t in 2:T) 依前一期
+  if (s$kind == "obs" || length(dim) != 1) {
+    stop(sprintf("jaba_model: %s() needs dim = the length of the series", s$dist), call. = FALSE)
+  }
+  da <- dsl_dist_args(s, ctx, 1L, i)
+  t <- iv$t
+  first <- call("~", call("[", x, 1L), spec$bugs$first(da$args))
+  step <- call("~", call("[", x, t), spec$bugs$step(da$args, call("[", x, call("-", t, 1L))))
+  ctx$dims[[s$name]] <- dim
+  Filter(Negate(is.null), list(first, dsl_loop(step, t, dim, from = 2L)))
 }
 
 #' The embedded syntax to BUGS code
 #'
 #' @param model A `jaba_dsl` object.
 #' @param data Named list of data and constants.
-#' @return list(code = BUGS `{` call, latent = list(method = names) or NULL)
+#' @return list(code = BUGS `{` call, latent = list(method = names) or NULL, constants = constants computed from
+#'   expressions of data, for example rep(1, K))
 #' @noRd
 dsl_to_bugs <- function(model, data) {
   body <- model$expr
@@ -171,9 +379,14 @@ dsl_to_bugs <- function(model, data) {
   if (length(dup) > 0) stop("jaba_model: defined more than once: ", paste(dup, collapse = ", "), call. = FALSE)
   # 迴圈變數：不和任何名稱重複
   taken <- c(all.names(body), names(data))
-  i <- as.name(Find(\(v) !v %in% taken, c("i", "j", "k", paste0("i", 1:100))))
-  len <- lapply(data, \(x) length(x))
-  env <- list2env(data, parent = model$env)
+  free <- Filter(\(v) !v %in% taken, c("i", "j", "t", "k", "l", paste0("i", 1:100)))
+  iv <- list(i = as.name(free[1]), j = as.name(free[2]), t = as.name(free[3]))
+  ctx <- new.env(parent = emptyenv())
+  ctx$dims <- lapply(data, \(x) as.integer(dim(x) %||% length(x)))
+  ctx$env <- list2env(data, parent = model$env)
+  ctx$data_names <- names(data)
+  ctx$taken <- c(taken, unlist(lapply(iv, as.character)))
+  ctx$constants <- list()
   out <- list()
   latent <- list()
   for (s in stmts) {
@@ -183,23 +396,16 @@ dsl_to_bugs <- function(model, data) {
     if (s$kind != "obs" && !is.null(data[[s$name]])) {
       stop(sprintf("jaba_model: `%s` is in `data`; observed variables are written `%s ~ ...`", s$name, s$name), call. = FALSE)
     }
-    n <- switch(s$kind,
-      obs = len[[s$name]],
-      determ = dsl_length(s$value, len),
-      unknown = if (is.null(s$dim)) 1L else as.integer(eval(s$dim, env)))
-    if (length(n) != 1 || is.na(n) || n < 1) stop(sprintf("jaba_model: dim of `%s` must be one positive number", s$name), call. = FALSE)
-    if (s$kind != "obs") len[[s$name]] <- n
-    lhs <- if (n == 1L) as.name(s$name) else call("[", as.name(s$name), i)
     if (s$kind == "determ") {
-      stmt <- call("<-", lhs, dsl_index(s$value, len, n, i))
+      n <- dsl_rows(s$value, ctx$dims)
+      ctx$dims[[s$name]] <- n
+      lhs <- if (n == 1L) as.name(s$name) else call("[", as.name(s$name), iv$i)
+      stmt <- call("<-", lhs, dsl_index(s$value, ctx$dims, n, iv$i))
+      out <- c(out, list(if (n == 1L) stmt else dsl_loop(stmt, iv$i, n)))
     } else {
-      # 先查名稱都有定義；長度不合時由 dsl_index() 指出是哪個名稱
-      lapply(s$args, dsl_length, len = len)
-      a <- lapply(s$args, dsl_index, len = len, n = n, i = i)
-      stmt <- call("~", lhs, dsl_dists[[s$dist]]$bugs(a))
+      out <- c(out, dsl_dist_stmt(s, ctx, iv))
     }
-    out <- c(out, list(dsl_wrap_loop(stmt, n, i)))
     if (!is.null(s$method)) latent[[s$method]] <- c(latent[[s$method]], s$name)
   }
-  list(code = as.call(c(list(as.name("{")), out)), latent = if (length(latent) > 0) latent)
+  list(code = as.call(c(list(as.name("{")), out)), latent = if (length(latent) > 0) latent, constants = ctx$constants)
 }

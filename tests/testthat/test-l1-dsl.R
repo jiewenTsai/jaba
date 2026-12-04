@@ -86,7 +86,7 @@ test_that("the embedded syntax gives clear errors", {
   expect_error(dsl_to_bugs(jaba_model({
     u <- normal(0, 1, dim = n_g)
     y ~ bernoulli(logit = u)
-  }), dat), "`u` has length 2 where length 3 is needed")
+  }), dat), "argument logit of bernoulli\\(\\) for `y` has length 2; it must have length 1 or 3")
   expect_error(dsl_to_bugs(jaba_model({
     y ~ bernoulli(logit = u[g])
   }), dat), "`u` is used before it is defined")
@@ -106,4 +106,134 @@ test_that("the embedded syntax gives clear errors", {
     u <- normal(0, 1)
     u <- normal(0, 2)
   }), dat), "defined more than once: u")
+})
+
+test_that("a discrete latent class (categorical + integrate(\"sum\")) gives the same fit as BUGS", {
+  set.seed(1)
+  y <- c(rnorm(120, -1.5, 1), rnorm(80, 2, 1))
+  mix <- jaba_model({
+    p <- dirichlet(rep(1, n_class))
+    mu <- normal(0, 10, dim = n_class)
+    sigma <- half_normal(5)
+    z <- categorical(p, dim = n) |> integrate("sum")
+    y ~ normal(mu[z], sigma)
+  })
+  tr <- dsl_to_bugs(mix, list(y = y, n = 200, n_class = 2))
+  # rep(1, n_class) 只用到資料：先算成常數
+  expect_equal(tr$constants, list(p_alpha = c(1, 1)))
+  mix_bugs <- quote({
+    p[1:2] ~ ddirch(alpha[1:2])
+    for (k in 1:2) mu[k] ~ dnorm(0, sd = 10)
+    sigma ~ T(dnorm(0, sd = 5), 0, Inf)
+    for (i in 1:N) {
+      z[i] ~ dcat(p[1:2])
+      y[i] ~ dnorm(mu[z[i]], sd = sigma)
+    }
+  })
+  fit_dsl <- jaba(mix, data = list(y = y, n = 200, n_class = 2), inits = list(mu = c(-1, 1)), method = "ml")
+  fit_bugs <- jaba(mix_bugs, data = list(y = y, N = 200, alpha = c(1, 1)), inits = list(mu = c(-1, 1)),
+    latent = list(sum = "z"), method = "ml")
+  expect_identical(fit_dsl$model$layers$marginalize, "z")
+  expect_equal(as.numeric(logLik(fit_dsl)), as.numeric(logLik(fit_bugs)), tolerance = 1e-8)
+})
+
+test_that("a matrix of latent variables (dim = c(n, 2)) gives the same fit as BUGS and mirt", {
+  set.seed(2)
+  n_person <- 400
+  dimension <- rep(1:2, each = 4)
+  a <- c(1.2, 1, 0.8, 1.5, 1.1, 0.9, 1.3, 0.7)
+  d <- c(-1, 0, 0.5, 1, -0.5, 0.3, 0, 0.8)
+  th <- matrix(rnorm(n_person * 2), n_person, 2)
+  pr <- plogis(sweep(th[, dimension] * rep(a, each = n_person), 2, d, "+"))
+  yw <- matrix(rbinom(length(pr), 1, pr), n_person)
+  n_item <- ncol(yw)
+  dat <- list(y = as.vector(yw), person = rep(seq_len(n_person), n_item), item = rep(seq_len(n_item), each = n_person),
+    dimension = dimension, n_person = n_person, n_item = n_item)
+  model <- jaba_model({
+    a <- lognormal(0, 1, dim = n_item)
+    d <- normal(0, 2, dim = n_item)
+    theta <- normal(0, 1, dim = c(n_person, 2)) |> integrate("quadrature")
+    y ~ bernoulli(logit = a[item] * theta[person, dimension[item]] + d[item])
+  })
+  code <- quote({
+    for (j in 1:J) {
+      a[j] ~ dlnorm(0, sdlog = 1)
+      d[j] ~ dnorm(0, sd = 2)
+    }
+    for (p in 1:P) for (k in 1:2) theta[p, k] ~ dnorm(0, sd = 1)
+    for (p in 1:P) for (j in 1:J) y[p, j] ~ dbern(ilogit(a[j] * theta[p, dimension[j]] + d[j]))
+  })
+  fit_dsl <- jaba(model, data = dat, method = "ml")
+  fit_bugs <- jaba(code, data = list(y = yw, P = n_person, J = n_item, dimension = dimension),
+    latent = list(quadrature = "theta"), method = "ml")
+  expect_equal(as.numeric(logLik(fit_dsl)), as.numeric(logLik(fit_bugs)), tolerance = 1e-6)
+  skip_if_not_installed("mirt")
+  fit_mirt <- mirt::mirt(as.data.frame(yw), mirt::mirt.model("F1 = 1-4\nF2 = 5-8"), verbose = FALSE, TOL = 1e-6)
+  expect_equal(as.numeric(logLik(fit_dsl)), mirt::extract.mirt(fit_mirt, "logLik"), tolerance = 1e-5)
+})
+
+test_that("multi_normal random intercepts and slopes match lme4 (sleepstudy)", {
+  skip_if_not_installed("lme4")
+  ss <- lme4::sleepstudy
+  dat <- list(y = ss$Reaction, time = ss$Days, subj = as.integer(ss$Subject), n_subj = 18)
+  model <- jaba_model({
+    beta0 <- normal(0, 1000)
+    beta1 <- normal(0, 1000)
+    sigma <- half_normal(100)
+    Sigma <- inv_wishart(3, diag(2))
+    u <- multi_normal(c(0, 0), cov = Sigma, dim = n_subj) |> integrate("laplace")
+    y ~ normal(beta0 + u[subj, 1] + (beta1 + u[subj, 2]) * time, sigma)
+  })
+  tr <- dsl_to_bugs(model, dat)
+  expect_equal(deparse1(tr$code[[6]]), "for (i in 1L:18L) u[i, 1L:2L] ~ dmnorm(u_mu[1L:2L], cov = Sigma[1L:2L, 1L:2L])")
+  fit <- jaba(model, data = dat, inits = list(beta0 = 250, beta1 = 10, sigma = 25, Sigma = diag(c(500, 30))),
+    method = "ml")
+  expect_identical(fit$model$layers$pd_par, "Sigma")
+  ref <- lme4::lmer(Reaction ~ Days + (Days | Subject), lme4::sleepstudy, REML = FALSE)
+  expect_equal(as.numeric(logLik(fit)), as.numeric(logLik(ref)), tolerance = 1e-6)
+  expect_equal(unname(coef(fit)[c("beta0", "beta1")]), unname(lme4::fixef(ref)), tolerance = 1e-4)
+})
+
+test_that("ar1() with measurement error matches arima's ARMA(1, 1)", {
+  set.seed(3)
+  n_t <- 150
+  x <- as.numeric(arima.sim(list(ar = 0.7), n_t, sd = 1))
+  y <- 2 + x + rnorm(n_t, 0, 0.7)
+  model <- jaba_model({
+    mu <- normal(0, 10)
+    rho <- uniform(-1, 1)
+    sigma <- half_normal(5)
+    sigma_y <- half_normal(5)
+    x <- ar1(rho, sigma, dim = n_t) |> integrate("laplace")
+    y ~ normal(mu + x, sigma_y)
+  })
+  tr <- dsl_to_bugs(model, list(y = y, n_t = n_t))
+  expect_equal(deparse1(tr$code[[6]]), "x[1L] ~ dnorm(0, sd = sigma/sqrt(1 - rho^2))")
+  expect_equal(deparse1(tr$code[[7]]), "for (t in 2L:150L) x[t] ~ dnorm(rho * x[t - 1L], sd = sigma)")
+  fit <- jaba(model, data = list(y = y, n_t = n_t), inits = list(mu = 2, rho = 0.5, sigma = 1, sigma_y = 0.5),
+    method = "ml")
+  # AR(1) 加白雜訊就是 ARMA(1, 1)：高斯模式的 Laplace 是精確的，最大概似值相同
+  ref <- arima(y, order = c(1, 0, 1), method = "ML")
+  expect_equal(as.numeric(logLik(fit)), as.numeric(logLik(ref)), tolerance = 1e-6)
+})
+
+test_that("vector and matrix arguments give clear errors", {
+  dat <- list(y = matrix(0, 3, 2), g = c(1, 2, 2), n_g = 2, M = matrix(1, 2, 3))
+  expect_error(dsl_to_bugs(jaba_model({
+    u <- normal(0, 1, dim = c(n_g, 2))
+    v <- u + 1
+  }), dat), "`u` is a matrix; index it")
+  expect_error(dsl_to_bugs(jaba_model({
+    S <- inv_wishart(3, M)
+  }), dat), "must be a square matrix")
+  expect_error(dsl_to_bugs(jaba_model({
+    mu <- normal(0, 1, dim = 3)
+    y ~ multi_normal(mu, cov = diag(2))
+  }), dat), "different sizes \\(3, 2\\)")
+  expect_error(dsl_to_bugs(jaba_model({
+    x <- ar1(0.5, 1)
+  }), dat), "needs dim = the length of the series")
+  expect_error(dsl_to_bugs(jaba_model({
+    y ~ multi_normal(c(0, 0), cov = diag(2), prec = diag(2))
+  }), dat), "exactly one of cov = and prec =")
 })
