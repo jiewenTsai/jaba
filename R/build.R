@@ -518,7 +518,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   })
   check_start(par0, log_par)
   # sr_adaptive：先用 Laplace 錄帶，jaba_ml() 再換成適應性 Gauss–Hermite（見 adaptive_obj()）
-  if (!sr_adaptive) check_sr_support(m, sr, sr_grid)
+  check_latent_support(m, sr, random, sr_grid, sr_adaptive)
   if (is.null(integrate) && !sr_adaptive) check_sr_memory(m, sr, random, sr_grid)
   integ <- NULL
   if (length(sr) > 0 && !sr_adaptive) {
@@ -727,33 +727,92 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
       if (length(half) > 1) "are" else "is", if (length(half) > 1) "have" else "has",
       paste(unique(sub("\\[.*$", "", half)), collapse = ", ")), call. = FALSE)
   }
+  # 決定性變數也一樣：mu[1] <- a，但模型也用到 mu[2]。沒有定義的元素會是 0（實測：收斂碼 0、沒有警告）
+  determ_nodes <- m$getNodeNames(determOnly = TRUE)
+  determ_vars <- unique(sub("\\[.*$", "", determ_nodes))
+  determ_vars <- determ_vars[!startsWith(determ_vars, "lifted_")]
+  # 其餘元素是待估參數（a[1] <- 1 而 a[2:J] 在 fixed）的不算
+  half_d <- rhs_only[rhs_var %in% setdiff(determ_vars, c(names(data), placed))]
+  if (length(half_d) > 0) {
+    stop(sprintf(paste0("jaba: %s %s used in the model but never defined, while other elements of %s are ",
+      "defined with <-. Undefined elements would be 0. Define every element that is used (for example in a ",
+      "loop), or pass the known elements as data"), paste(head(half_d, 5), collapse = ", "),
+      if (length(half_d) > 1) "are" else "is", paste(unique(sub("\\[.*$", "", half_d)), collapse = ", ")),
+      call. = FALSE)
+  }
   invisible(TRUE)
 }
 
-# sr 變數的先驗有界時（dunif、dbeta、正值分配），格點要落在支撐內，否則目標函數是 NaN
-check_sr_support <- function(m, sr, sr_grid) {
-  positive <- positive_dists
+# 潛在變數節點的支撐：分配本身（正值分配、dbeta、dunif）與 T(L, U) 的界
+# T() 的界不是常數時 lo/hi 是 NA（有界，但不知道在哪）
+node_support <- function(m, nd) {
+  dist <- m$getDistribution(nd)
+  lo <- -Inf
+  hi <- Inf
+  if (dist %in% positive_dists) lo <- 0
+  if (dist == "dbeta") {
+    lo <- 0
+    hi <- 1
+  }
+  if (dist == "dunif") {
+    lo <- tryCatch(as.numeric(m$getParam(nd, "min")), error = function(e) NA_real_)
+    hi <- tryCatch(as.numeric(m$getParam(nd, "max")), error = function(e) NA_real_)
+  }
+  di <- tryCatch(m$getDeclInfo(nd)[[1]], error = function(e) NULL)
+  truncated <- !is.null(di) && isTRUE(di$truncated)
+  if (truncated) {
+    va <- as.list(di$valueExpr)
+    bound_of <- function(b) {
+      if (is.null(b)) return(NULL)
+      if (is.numeric(b)) return(as.numeric(b))
+      NA_real_
+    }
+    tl <- bound_of(va$lower_)
+    tu <- bound_of(va$upper_)
+    if (!is.null(tl)) lo <- if (is.na(tl)) NA_real_ else max(lo, tl)
+    if (!is.null(tu)) hi <- if (is.na(tu)) NA_real_ else min(hi, tu)
+  }
+  list(dist = dist, lo = lo, hi = hi, truncated = truncated)
+}
+
+# 潛在變數的支撐：
+# - 固定格點的 sr：格點要落在支撐內（含 T() 的界），否則格點加總在支撐外也加了密度
+#   （T(dnorm(0, 1), 0, ) 的密度式在負值也是正的：實測 -logLik 41.05，正確值 48.92）
+# - random（Laplace）與適應性求積：在整條實數線上積分。T() 截斷與 dunif 的密度式在支撐外不是 0，
+#   積出來是錯的：拒絕
+check_latent_support <- function(m, sr, random, sr_grid, sr_adaptive) {
+  stoch_nodes <- function(v) {
+    nodes <- m$expandNodeNames(v)
+    nodes[m$isStoch(nodes) & !m$isData(nodes)]
+  }
+  whole_line <- c(random, if (sr_adaptive) sr)
+  for (v in whole_line) {
+    for (nd in stoch_nodes(v)) {
+      sp <- node_support(m, nd)
+      if (sp$truncated || sp$dist == "dunif") {
+        how <- if (v %in% random) "the Laplace approximation" else "adaptive quadrature"
+        what <- if (sp$truncated) sprintf("a truncated %s prior, T()", sp$dist) else "a dunif() prior"
+        stop(sprintf(paste0("jaba: `%s` has %s; %s integrates over the whole real line, where this density is ",
+          "not zero outside its range, so the likelihood would be wrong. Put `%s` in `sr` with a fixed grid ",
+          "inside its range (latent = list(sr = \"%s\"), sr_grid = ...), or write it as a transformation of an ",
+          "unbounded variable"), v, what, how, v, v), call. = FALSE)
+      }
+    }
+  }
+  if (sr_adaptive) return(invisible(TRUE))
   for (v in sr) {
     grid <- sr_grid_of(sr_grid, v)
     if (is.null(grid)) next
-    nodes <- m$expandNodeNames(v)
-    nodes <- nodes[m$isStoch(nodes)]
-    for (nd in nodes) {
-      dist <- m$getDistribution(nd)
-      lo <- -Inf
-      hi <- Inf
-      if (dist %in% positive) lo <- 0
-      if (dist == "dbeta") {
-        lo <- 0
-        hi <- 1
+    for (nd in stoch_nodes(v)) {
+      sp <- node_support(m, nd)
+      if (is.na(sp$lo) || is.na(sp$hi)) {
+        stop(sprintf(paste0("jaba: `%s` has a truncation T() whose bounds are not constants; the sr grid cannot ",
+          "be checked against them. Give the bounds as numbers"), v), call. = FALSE)
       }
-      if (dist == "dunif") {
-        lo <- tryCatch(as.numeric(m$getParam(nd, "min")), error = function(e) -Inf)
-        hi <- tryCatch(as.numeric(m$getParam(nd, "max")), error = function(e) Inf)
-      }
-      if (min(grid) < lo || max(grid) > hi) {
+      if (min(grid) < sp$lo || max(grid) > sp$hi) {
         stop(sprintf(paste0("jaba: the sr grid [%g, %g] for `%s` goes outside the support [%g, %g] of its ",
-          "%s prior; give `sr_grid` inside the support"), min(grid), max(grid), v, lo, hi, dist), call. = FALSE)
+          "%s prior%s; give `sr_grid` inside the support"), min(grid), max(grid), v, sp$lo, sp$hi, sp$dist,
+          if (sp$truncated) " with T()" else ""), call. = FALSE)
       }
     }
   }
@@ -1010,6 +1069,14 @@ marg_mask <- function(m, mp, mz, data) {
   if (is.null(zv_all) || all(is.na(zv_all))) return(NULL)
   nodes <- mp$graphID_2_nodeName[mz$z_gid]
   zv <- as.vector(zv_all)[node_index(m, mz$z, nodes)]
+  # 觀測值不在可能的類別裡（例如 dcat 的 0）：每一類都被遮掉，目標函數是 5e12 而收斂碼是 0。直接停
+  ok_vals <- if (isTRUE(mz$multi)) c(0, 1) else seq_len(mz$n_class)
+  bad_obs <- !is.na(zv) & !zv %in% ok_vals
+  if (any(bad_obs)) {
+    stop(sprintf(paste0("jaba: observed values of `%s` must be %s; found %s"), mz$z,
+      if (isTRUE(mz$multi)) "0 or 1" else sprintf("class numbers 1 to %d", mz$n_class),
+      paste(head(unique(zv[bad_obs]), 5), collapse = ", ")), call. = FALSE)
+  }
   mask <- matrix(0, mz$n_grp, mz$n_class)
   grp <- mz$label[mz$z_gid]
   for (j in which(!is.na(zv))) {

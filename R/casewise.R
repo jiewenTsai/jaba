@@ -51,8 +51,20 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
 
-  h <- outer_hessian(model$obj, fit$par)
-  ipc <- t(fit$par + n_unit * solve(h, t(scores)))
+  # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
+  # 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
+  cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
+  cov <- unname(cov)
+  ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
+  ipc <- matrix(NA_real_, nrow(scores), length(fit$par))
+  if (length(ok) > 0) {
+    ipc[, ok] <- t(as.numeric(fit$par)[ok] + n_unit * cov[ok, ok, drop = FALSE] %*% t(scores[, ok, drop = FALSE]))
+  }
+  if (length(ok) < length(fit$par)) {
+    warning(sprintf("jaba_casewise: %s %s no standard error (see summary()), so %s IPC column is NA",
+      paste(labels[-ok], collapse = ", "), if (length(fit$par) - length(ok) == 1) "has" else "have",
+      if (length(fit$par) - length(ok) == 1) "its" else "their"), call. = FALSE)
+  }
   colnames(ipc) <- labels
 
   post <- pt$post
@@ -108,8 +120,7 @@ unit_grid <- function(model, par, q, max_points, caller) {
   if (q^max(dims) > max_points) {
     hint <- if (caller == "jaba_ml") {
       paste0("With `weights` each unit is integrated by its own grid over all its latent variables, so units with ",
-        "many latent variables (such as schools with many students) are not supported. sr_adaptive = 1 would ",
-        "replace the whole unit integral by a Laplace approximation, which can be inaccurate")
+        "many latent variables (such as schools with many students) are not supported")
     } else {
       "Use a smaller `q` (q = 1 is the Laplace approximation) or raise `max_points`"
     }
@@ -201,6 +212,10 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   if (is.null(model$nimble)) stop("jaba_ml: `weights` needs a model built from BUGS code", call. = FALSE)
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
   if (is.null(q)) q <- if (is.null(model$sr_adaptive)) 7 else model$sr_adaptive
+  if (q < 2) {
+    stop(paste0("jaba_ml: `weights` need at least 2 quadrature points per dimension (`sr_adaptive`); with one point ",
+      "and centers fixed within a round the estimate is not the Laplace MLE"), call. = FALSE)
+  }
   par <- if (is.null(start)) model$obj$par else start
   names(par) <- names(model$obj$par)
   ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
@@ -220,8 +235,13 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
     }
     par <- stats::setNames(opt$par, names(model$obj$par))
     path[paste0("round", r)] <- -opt$objective
-    if (abs(opt$objective - prev) < tol) break
+    if (abs(opt$objective - prev) < max(tol, 1e-9 * abs(opt$objective))) break
     prev <- opt$objective
+    if (r == max_rounds) {
+      warning(sprintf(paste0("jaba_ml: the quadrature centers did not settle in %d rounds (the weighted -logLik ",
+        "changed by %.3g in the last round); use more points (`sr_adaptive`)"), max_rounds,
+        abs(diff(utils::tail(path, 2)))), call. = FALSE)
+    }
   }
   # 最後一輪：中心放在估計值，在這組格點上再最佳化一次，擬概似、梯度、Hessian 與 score 都用同一組格點
   # （換了格點而不重新最佳化，梯度就不是 0）
@@ -688,8 +708,17 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
   fit <- list(par = if (is.null(start)) base$obj$par else start)
 
+  # 每個單位一個點、中心在一輪內固定時，估計的是聯合眾數的固定點，不是 Laplace 的 MLE
+  # （150 群的 logistic 模式實測 tau 12.3，glmer 的 Laplace 1.80）：q = 1 直接用 Laplace
+  if (model$sr_adaptive == 1) {
+    message("jaba_ml: one quadrature point per dimension is the Laplace approximation; fitting with Laplace")
+    fit <- jaba_ml(base, start = start, control = control)
+    fit$model$sr_laplace <- TRUE
+    return(fit)
+  }
   ll_path <- numeric()
   prev <- -Inf
+  rounds_done <- FALSE
   choice <- quad_tape_choice(model, model$sr_adaptive)
   model$quad_tape <- choice$tape
   mem_gb <- choice$gb
@@ -721,11 +750,20 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       }
       break
     }
-    fit <- jaba_ml(m_r, start = fit$par, control = control)
+    # 中間輪的格點中心還沒到位，-logLik 可能暫時是負的（實測第 4 輪 -39.5，最後一輪 206.79 和 glmer 相同）：
+    # 這一輪的警告不轉給使用者，最後的結果再檢查一次
+    fit <- withCallingHandlers(jaba_ml(m_r, start = fit$par, control = control), warning = function(w) {
+      if (grepl("cannot be negative", conditionMessage(w))) invokeRestart("muffleWarning")
+    })
     ll_path[paste0("round", r)] <- -fit$nll
-    if (!is.finite(fit$nll) || abs(-fit$nll - prev) < tol) break
+    if (abs(-fit$nll - prev) < max(tol, 1e-9 * abs(fit$nll))) {
+      rounds_done <- TRUE
+      break
+    }
     prev <- -fit$nll
   }
+  warn_negative_nll(model, fit$nll)
+  unsettled <- !rounds_done && length(ll_path) == max_rounds
   # 求積點夠不夠：在估計值用兩倍點數重算一次。差超過 0.01 時（每單位資料少、變異大，例如每人 4 個二元反應、
   # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
   if (check_q && is.finite(fit$nll)) {
@@ -765,6 +803,13 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = NA_real_)
     }
   }
+  # 輪數用完：只對回傳的配適警告（點數加倍重估時由那一次自己判斷）
+  if (unsettled) {
+    warning(sprintf(paste0("jaba_ml: the quadrature centers did not settle in %d rounds (-logLik changed by %.3g in ",
+      "the last round). Common causes: too few points (`sr_adaptive`), or a variance running to 0 (see summary())"),
+      max_rounds, abs(diff(utils::tail(ll_path, 2)))), call. = FALSE)
+  }
+  fit$rounds_settled <- !unsettled
   fit$model$sr_adaptive <- model$sr_adaptive
   fit$model$input$integrate <- model$input$integrate
   fit$model$laplace_obj <- model$obj

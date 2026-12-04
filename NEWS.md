@@ -1,5 +1,54 @@
 # jaba (development version)
 
+Fixes from a review of the whole package (2026-12-04). Each of these gave a
+wrong number without a warning before:
+
+- A truncated latent variable (`u[i] ~ T(dnorm(0, 1), 0, )`) was integrated
+  over the whole grid or real line (-logLik 41.05 against the exact 48.92).
+  The fixed `sr` grid must now lie inside the `T()` bounds; Laplace and
+  adaptive quadrature refuse `T()` and `dunif` latent variables.
+- A deterministic variable defined only in part (`mu[1] <- a` while the code
+  uses `mu[2]`) set the undefined elements to 0; now an error.
+- The simple interface made `pi` in `cos(2 * pi * t / 12)` an estimated
+  parameter; an unindexed R constant is now a constant.
+- A named `lower`/`upper` such as `c(b1 = 0)` was applied to every
+  parameter; it now bounds only the named variable.
+- An estimate stopped by the range of a prior (`b1 ~ dunif(-1, 1)` with true
+  value 2) printed as an ordinary converged fit; `print()` now names the
+  bound and the prior.
+- A standard deviation whose MLE is 0 stopped at log(SD) = -5 with SE 3.7
+  and no warning. Log-scale parameters whose -logLik is flat towards the edge
+  now get an NA SE and a warning in `summary()`.
+- Collinear but identified regressions (uncentered quadratic, r = 0.9987)
+  had all SEs set to NA. The ridge rule now walks along the direction and
+  keeps the SEs (equal to `lm()`) when the likelihood rises as a quadratic
+  would; it only warns.
+- Mixtures started at the default values (every class the same) stopped at
+  the one-class saddle with convergence 0. `jaba_ml()` now warns when all
+  units have the same class posterior, and `jaba_ml(n_starts = )` runs
+  several starts and keeps the best (`$starts` lists them).
+- Observed values of a `marginalize` variable outside 1..K masked every
+  class (objective 5e12, convergence 0); now an error.
+- `sr_adaptive = 1` with centers fixed within a round estimated a
+  random-effect SD of 12.3 against 1.80 from `glmer`'s Laplace; one point now
+  fits the Laplace approximation. Weights need at least 2 points.
+
+Stability:
+
+- `jaba_elgm()` failed and `jaba_mcmc(method = "mh")` returned frozen chains
+  when the posterior mode was on a bound.
+- `jaba_casewise()` returned an all-NaN `ipc` when an estimate was on a
+  bound; it now uses the same covariance as `vcov()`.
+- The numerical Hessian under a Laplace layer gave NA SEs for data on a tiny
+  scale (step 1e-3 for an SD of 5e-5); the first step now shrinks until the
+  difference is finite.
+- Adaptive quadrature: a negative -logLik in an intermediate round no longer
+  warns "Do not use this fit" when the returned fit is fine; a warning says
+  when the centers have not settled after 10 rounds (relative tolerance).
+- Default PC priors on link scales use U = 3 instead of 1 (P(SD > 3) = 0.01):
+  with 150 clusters the old prior pulled a logit random-effect SD from 1.93
+  (ML) to a posterior median of 1.73.
+
 - `vcov(fit)` returns the covariance matrix of the outer estimates (the
   inverse Hessian; `NA` rows for parameters without an SE), and
   `summary(fit)` attaches it as `attr(, "cov")`.

@@ -11,7 +11,8 @@ jaba_ml(
   start = NULL,
   control = list(),
   check_grid = NULL,
-  weights = NULL
+  weights = NULL,
+  n_starts = 1
 )
 }
 \arguments{
@@ -45,6 +46,13 @@ the sandwich \verb{H^\{-1\} (sum_b w_b^2 s_b s_b') H^\{-1\}} (\code{vcov()}; the
 model-based \code{H^{-1}} is in \verb{$cov_model}). Data that belong to no unit enter
 with weight 1. Level-1 weights (inside the integral) are written in the
 BUGS code with the zeros trick.}
+
+\item{n_starts}{Number of starting points. The first is \code{start} (or the
+model's starting values); the others perturb it at random (a fixed seed,
+so the result is reproducible). The fit with the smallest -logLik is
+returned, with all runs in \verb{$starts}. Mixtures need this: the default
+starting values give every class the same parameters, a saddle point
+where the optimizer stops at the one-class solution.}
 }
 \value{
 An object of class \code{jaba_fit}.

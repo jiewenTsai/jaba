@@ -281,6 +281,8 @@ describe_layers <- function(model) {
   line(est_label, lay$fixed)
   sr_label <- if (!is.null(model$sr_adaptive)) {
     sprintf("integrated out (quadrature, %d pts):", model$sr_adaptive)
+  } else if (isTRUE(model$sr_laplace)) {
+    "integrated out (Laplace, 1 point):"
   } else if (!is.null(model$sr_frozen)) {
     sprintf("integrated out (quadrature, %d pts at the mode):", model$sr_frozen)
   } else {
@@ -291,7 +293,7 @@ describe_layers <- function(model) {
   line("summed over classes:", lay$marginalize)
   if (length(model$auto$priors) > 0) {
     cat(if (isTRUE(model$bayes)) "  priors added (none written in the code):\n" else
-      "  priors added (none written in the code; used only for their range under ML):\n")
+      "  priors added (none written in the code; under ML only their range is used, as bounds):\n")
     for (p in model$auto$priors) cat("    ", p, "\n", sep = "")
   }
   auto_latent <- setdiff(names(why), unlist(model$input$latent, use.names = FALSE))

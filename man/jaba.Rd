@@ -39,10 +39,14 @@ and WinBUGS \code{I(0, )} are rewritten to nimble's \code{T(dt(0, 1, 3), 0, )}.}
 
 \item{fixed, random, sr, marginalize, pd_par, log_par}{Variable names per layer.}
 
-\item{lower, upper}{Bounds for the outer parameters, on the scale of
-\code{model$obj$par} (so on the log scale for \code{log_par}). \code{NULL} derives them from
-the prior support (positive priors get a lower bound of 1e-8, \code{dbeta} gets
-(1e-8, 1 - 1e-8)).}
+\item{lower, upper}{Bounds for the outer parameters, on the estimation scale
+(the log scale for \code{log_par}). One unnamed number applies to every
+parameter; a vector as long as \code{model$obj$par} gives one bound each; a
+named vector such as \code{c(b1 = 0)} bounds only the named variables (all
+elements of each) and keeps the default bounds of the others. \code{NULL}
+derives them from the prior support (positive priors get a lower bound of
+1e-8, \code{dbeta} gets (1e-8, 1 - 1e-8), \code{dunif(a, b)} gets (a, b)). Under ML
+these bounds constrain the estimate.}
 
 \item{sr_grid}{Grid for \code{sr} variables (one vector, or a named list).}
 
@@ -92,16 +96,18 @@ scale when the distribution is positive and by log-Cholesky for
 \item integrates continuous latent variables by adaptive quadrature
 (\code{sr_adaptive = 10}) when the independent units have one or two
 dimensions, and by Laplace (\code{random}) otherwise; discrete ones are
-summed exactly (\code{marginalize}). With \code{bayes = TRUE}, a fixed \code{sr_grid}
-is used for latent variables with a known prior scale and Laplace for
-the rest;
+summed exactly (\code{marginalize}). With \code{bayes = TRUE}, \code{\link[=jaba_elgm]{jaba_elgm()}}
+and \code{\link[=jaba_mcmc]{jaba_mcmc()}} keep the adaptive grid centered at the posterior
+mode (the nodes are not moved for each value of the outer parameters);
 \item picks starting values from the priors when \code{inits} are missing;
 \item adds default priors for unknowns that have none in the code: a PC prior
 (Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
 (\code{dpc_sd}) and precisions (\code{dpc_prec}), N(0, sd = 10 U) for other
 parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
 proportions. U is the SD of the data the parameter affects when those are
-normal, and 1 otherwise. Under ML only their range matters.
+normal, and 3 otherwise (the scale of a logit or log link). Under ML
+their range bounds the estimate, and their type sets the estimation
+scale (log for SDs) and the starting values.
 A named list such as \code{list(sr = "theta", random = "item")} chooses the
 method yourself. \code{print()} of the model or fit shows what was chosen.
 }}

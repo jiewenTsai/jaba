@@ -17,11 +17,14 @@ outer_transform <- function(lower, upper) {
     x[both] <- lower[both] + width[both] * stats::plogis(u[both])
     x
   }
+  # 眾數剛好在界限上（例如 tau 的 MAP 是下界）時 log(0) = -Inf：先往內移一點，u 才是有限的
+  # （之前 jaba_elgm() 報 "infinite or missing values"，MH 的鏈完全不動）
   to_u <- function(x) {
     u <- x
-    u[lo_only] <- log(x[lo_only] - lower[lo_only])
-    u[up_only] <- log(upper[up_only] - x[up_only])
-    u[both] <- stats::qlogis((x[both] - lower[both]) / width[both])
+    u[lo_only] <- log(pmax(x[lo_only] - lower[lo_only], 1e-8 * pmax(1, abs(lower[lo_only]))))
+    u[up_only] <- log(pmax(upper[up_only] - x[up_only], 1e-8 * pmax(1, abs(upper[up_only]))))
+    pr <- (x[both] - lower[both]) / width[both]
+    u[both] <- stats::qlogis(pmin(pmax(pr, 1e-10), 1 - 1e-10))
     u
   }
   dx_du <- function(u) {

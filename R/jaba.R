@@ -61,10 +61,14 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   and WinBUGS `I(0, )` are rewritten to nimble's `T(dt(0, 1, 3), 0, )`.
 #' @param data,constants,inits Lists as in `nimble::nimbleModel()`.
 #' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
-#' @param lower,upper Bounds for the outer parameters, on the scale of
-#'   `model$obj$par` (so on the log scale for `log_par`). `NULL` derives them from
-#'   the prior support (positive priors get a lower bound of 1e-8, `dbeta` gets
-#'   (1e-8, 1 - 1e-8)).
+#' @param lower,upper Bounds for the outer parameters, on the estimation scale
+#'   (the log scale for `log_par`). One unnamed number applies to every
+#'   parameter; a vector as long as `model$obj$par` gives one bound each; a
+#'   named vector such as `c(b1 = 0)` bounds only the named variables (all
+#'   elements of each) and keeps the default bounds of the others. `NULL`
+#'   derives them from the prior support (positive priors get a lower bound of
+#'   1e-8, `dbeta` gets (1e-8, 1 - 1e-8), `dunif(a, b)` gets (a, b)). Under ML
+#'   these bounds constrain the estimate.
 #' @param sr_grid Grid for `sr` variables (one vector, or a named list).
 #' @param integrate Optional `integrate` list passed to `MakeADFun()`.
 #' @param sr_adaptive Optional number of points q per dimension. The `sr`
@@ -91,16 +95,18 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   * integrates continuous latent variables by adaptive quadrature
 #'     (`sr_adaptive = 10`) when the independent units have one or two
 #'     dimensions, and by Laplace (`random`) otherwise; discrete ones are
-#'     summed exactly (`marginalize`). With `bayes = TRUE`, a fixed `sr_grid`
-#'     is used for latent variables with a known prior scale and Laplace for
-#'     the rest;
+#'     summed exactly (`marginalize`). With `bayes = TRUE`, [jaba_elgm()]
+#'     and [jaba_mcmc()] keep the adaptive grid centered at the posterior
+#'     mode (the nodes are not moved for each value of the outer parameters);
 #'   * picks starting values from the priors when `inits` are missing;
 #'   * adds default priors for unknowns that have none in the code: a PC prior
 #'     (Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
 #'     (`dpc_sd`) and precisions (`dpc_prec`), N(0, sd = 10 U) for other
 #'     parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
 #'     proportions. U is the SD of the data the parameter affects when those are
-#'     normal, and 1 otherwise. Under ML only their range matters.
+#'     normal, and 3 otherwise (the scale of a logit or log link). Under ML
+#'     their range bounds the estimate, and their type sets the estimation
+#'     scale (log for SDs) and the starting values.
 #'   A named list such as `list(sr = "theta", random = "item")` chooses the
 #'   method yourself. `print()` of the model or fit shows what was chosen.
 #' @param map Optional `map` list passed to `MakeADFun()`.
@@ -224,8 +230,20 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   for (b in c("lower", "upper")) {
     val <- get(b)
     if (is.null(val)) next
+    # 有名稱：只改那些變數的界（之前名稱被忽略，c(b1 = 0) 變成所有參數的下界都是 0）
+    if (!is.null(names(val))) {
+      par_vars <- names(br$obj$par)
+      unknown <- setdiff(names(val), par_vars)
+      if (any(names(val) == "") || length(unknown) > 0) {
+        stop(sprintf("jaba: every name in `%s` must be an outer parameter (%s); unknown: %s", b,
+          paste(unique(par_vars), collapse = ", "), paste(c(unknown, if (any(names(val) == "")) "\"\""),
+            collapse = ", ")), call. = FALSE)
+      }
+      for (nm in names(val)) bounds[[b]][par_vars == nm] <- val[[nm]]
+      next
+    }
     if (!length(val) %in% c(1, n_par)) {
-      stop(sprintf("jaba: `%s` has length %d; give one value or %d (one per element of model$obj$par)",
+      stop(sprintf("jaba: `%s` has length %d; give one value, %d (one per element of model$obj$par), or a vector named by variable",
         b, length(val), n_par), call. = FALSE)
     }
     bounds[[b]] <- rep_len(val, n_par)
@@ -343,9 +361,16 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   model-based `H^{-1}` is in `$cov_model`). Data that belong to no unit enter
 #'   with weight 1. Level-1 weights (inside the integral) are written in the
 #'   BUGS code with the zeros trick.
+#' @param n_starts Number of starting points. The first is `start` (or the
+#'   model's starting values); the others perturb it at random (a fixed seed,
+#'   so the result is reproducible). The fit with the smallest -logLik is
+#'   returned, with all runs in `$starts`. Mixtures need this: the default
+#'   starting values give every class the same parameters, a saddle point
+#'   where the optimizer stops at the one-class solution.
 #' @return An object of class `jaba_fit`.
 #' @export
-jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL) {
+jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL,
+                    n_starts = 1) {
   model <- model_or_build(model, data, list(...), "jaba_ml")
   if (!is.null(start)) {
     n_par <- length(model$obj$par)
@@ -354,6 +379,68 @@ jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), che
     }
     start <- stats::setNames(as.numeric(start), names(model$obj$par))
   }
+  if (!is.numeric(n_starts) || length(n_starts) != 1 || n_starts < 1) {
+    stop("jaba_ml: `n_starts` must be one number, 1 or more", call. = FALSE)
+  }
+  if (n_starts > 1) return(multi_start_ml(model, start, control, check_grid, weights, n_starts))
+  fit <- ml_one(model, start, control, check_grid, weights)
+  warn_identical_classes(fit)
+  fit
+}
+
+# 多個起始值：第一個是 start（或模式的起始值），其餘隨機擾動；回傳 -logLik 最小的
+multi_start_ml <- function(model, start, control, check_grid, weights, n_starts, seed = 1) {
+  local_seed(seed)
+  base <- if (is.null(start)) model$obj$par else start
+  lower <- model$lower
+  upper <- model$upper
+  jitter_start <- function() {
+    x <- base + stats::rnorm(length(base), 0, 0.5 * pmax(1, abs(base)))
+    both <- is.finite(lower) & is.finite(upper)
+    x[both] <- lower[both] + (upper[both] - lower[both]) * stats::runif(sum(both), 0.1, 0.9)
+    lo <- is.finite(lower) & !both
+    x[lo] <- pmax(x[lo], lower[lo] + 0.1 * pmax(1, abs(lower[lo])))
+    up <- is.finite(upper) & !both
+    x[up] <- pmin(x[up], upper[up] - 0.1 * pmax(1, abs(upper[up])))
+    stats::setNames(x, names(base))
+  }
+  starts <- c(list(base), lapply(seq_len(n_starts - 1), \(k) jitter_start()))
+  fits <- lapply(starts, \(st) {
+    tryCatch(suppressWarnings(ml_one(model, st, control, check_grid = FALSE, weights)), error = function(e) NULL)
+  })
+  nll <- vapply(fits, \(f) if (is.null(f)) NA_real_ else f$nll, numeric(1))
+  if (all(is.na(nll))) stop("jaba_ml: every start failed", call. = FALSE)
+  best <- which.min(nll)
+  # 最好的那個重新估一次（保留它的警告與格點檢查）
+  fit <- ml_one(model, starts[[best]], control, check_grid, weights)
+  conv <- vapply(fits, \(f) if (is.null(f)) NA_integer_ else as.integer(f$convergence), integer(1))
+  fit$starts <- data.frame(start = seq_along(starts), nll = nll, convergence = conv)
+  n_best <- sum(abs(nll - min(nll, na.rm = TRUE)) < 1e-4, na.rm = TRUE)
+  message(sprintf("jaba_ml: the smallest -logLik %.4f was reached from %d of %d starts%s", min(nll, na.rm = TRUE),
+    n_best, n_starts, if (sum(is.na(nll)) > 0) sprintf(" (%d failed)", sum(is.na(nll))) else ""))
+  if (n_best == 1 && n_starts > 2) {
+    warning("jaba_ml: only one start reached the smallest -logLik; try more `n_starts`", call. = FALSE)
+  }
+  warn_identical_classes(fit)
+  fit
+}
+
+# 混合模式：每個單位的類別後驗都一樣時，類別沒有分開（對稱起始值的鞍點，回報的是一類的解）
+warn_identical_classes <- function(fit) {
+  if (length(fit$model$layers$marginalize) == 0 || isTRUE(fit$model$bayes)) return(invisible())
+  pc <- tryCatch(post_class(fit), error = function(e) NULL)
+  if (is.null(pc) || !is.matrix(pc) || nrow(pc) < 2 || ncol(pc) < 2) return(invisible())
+  spread <- max(apply(pc, 2, \(col) diff(range(col, na.rm = TRUE))))
+  if (is.finite(spread) && spread < 1e-4) {
+    warning(paste0("jaba_ml: every unit has the same posterior class probabilities, so the classes are not ",
+      "separated: this is the one-class solution, often a saddle point reached from starting values that give every ",
+      "class the same parameters. Give `inits` that differ between classes, or use n_starts = 20"), call. = FALSE)
+  }
+  invisible()
+}
+
+# 一次估計（jaba_ml 的本體）
+ml_one <- function(model, start, control, check_grid, weights) {
   if (!is.null(weights)) return(weighted_ml(model, weights, start = start, control = control))
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
@@ -467,17 +554,23 @@ nan_message <- function(caller, e) {
     if (big) paste0(cause_mem, " Or:", cause_par) else cause_par)
 }
 
+# 離散資料的 -logLik 不會是負的：是負的就是積分壞了
+warn_negative_nll <- function(model, nll) {
+  if (!isTRUE(model$bayes) && is.finite(nll) && nll < -1e-6 && all_discrete_data(model)) {
+    warning(sprintf(paste0("jaba_ml: -logLik is %.4g, but with discrete data it cannot be negative: the ",
+      "integral over the latent variables failed at the estimate (for example a grid that is too coarse, or a ",
+      "correlation that ran to 1). Do not use this fit; give other `inits`, bounds, or a finer `sr_grid`."),
+      nll), call. = FALSE)
+  }
+  invisible()
+}
+
 new_fit <- function(model, opt, sec, extra = list()) {
   grad <- as.numeric(model$obj$gr(opt$par))
   # 停在界限上的參數，梯度本來就不是 0（例如 LCA 的機率是 0 或 1）：不算進 max_grad
   free <- !at_bound(opt$par, model$lower, model$upper, tol = 1e-4)
   max_grad <- if (any(free)) max(abs(grad[free])) else 0
-  if (!isTRUE(model$bayes) && opt$objective < -1e-6 && all_discrete_data(model)) {
-    warning(sprintf(paste0("jaba_ml: -logLik is %.4g, but with discrete data it cannot be negative: the ",
-      "integral over the latent variables failed at the estimate (for example a grid that is too coarse, or a ",
-      "correlation that ran to 1). Do not use this fit; give other `inits`, bounds, or a finer `sr_grid`."),
-      opt$objective), call. = FALSE)
-  }
+  warn_negative_nll(model, opt$objective)
   structure(c(list(model = model, opt = opt, par = opt$par, nll = opt$objective, convergence = opt$convergence,
     max_grad = max_grad, sec_fit = sec), extra), class = "jaba_fit")
 }
@@ -676,12 +769,18 @@ summary.jaba_fit <- function(object, ...) {
   labels_orig <- ifelse(is_log, sub("^log\\((.*)\\)$", "\\1", labels), labels)
   out <- data.frame(par = labels, est = est, se = unname(se), par_orig = labels_orig, est_orig = est_orig,
     se_orig = unname(se_orig), row.names = NULL)
-  if (length(at_bound) > 0) {
-    warning(sprintf(paste0("summary.jaba_fit: %s stopped at the edge of its allowed range (for example a ",
-      "standard deviation of 0, or a probability of 0 or 1). Its SE cannot be computed there, so it is NA; the other ",
-      "SEs treat it as fixed. (A test of the edge value needs a boundary-aware reference such as a chi-bar-square ",
-      "mixture.)"),
-      paste(labels[at_bound], collapse = ", ")), call. = FALSE)
+  if (length(c(at_bound, fc$edge)) > 0) {
+    warning(paste0("summary.jaba_fit: ", paste(bound_notes(object, at_bound, fc$edge), collapse = "; "),
+      ". The SE is NA there and the other SEs treat it as fixed. (A test of the edge value needs a boundary-aware ",
+      "reference such as a chi-bar-square mixture.)"), call. = FALSE)
+  }
+  if (length(fc$collinear) > 0) {
+    ev_c <- tryCatch(min(base::eigen(stats::cov2cor(fc$cov[fc$collinear, fc$collinear, drop = FALSE]),
+      symmetric = TRUE, only.values = TRUE)$values), error = function(e) NA_real_)
+    warning(sprintf(paste0("summary.jaba_fit: the estimates of %s are almost perfectly correlated (smallest ",
+      "eigenvalue of their correlation matrix %.2g). The model is identified and the SEs are valid, but large; ",
+      "centering covariates usually removes this."), paste(labels[fc$collinear], collapse = ", "), ev_c),
+      call. = FALSE)
   }
   if (length(ridge) > 0) {
     warning(sprintf(paste0("summary.jaba_fit: %s are not identified by the data, or nearly so (their estimates are ",
@@ -697,7 +796,7 @@ summary.jaba_fit <- function(object, ...) {
       "parameters to a constant (give it in `data`), or use priors with jaba_elgm()."), paste(labels[boundary], collapse = ", ")),
       call. = FALSE)
   }
-  if (length(c(at_bound, ridge, boundary)) == 0 && !fc$bad_hessian && !fc$pd_hess) {
+  if (length(c(at_bound, fc$edge, ridge, boundary)) == 0 && !fc$bad_hessian && !fc$pd_hess) {
     warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
   }
   attr(out, "cov") <- fc$cov
@@ -716,13 +815,17 @@ fit_cov <- function(object) {
     cov <- object$cov
     dimnames(cov) <- list(labels, labels)
     at_b <- which(at_bound(object$par, model$lower, model$upper))
-    return(list(cov = cov, se = suppressWarnings(sqrt(diag(cov))), at_bound = at_b, boundary = none, ridge = none,
-      bad_hessian = FALSE, pd_hess = TRUE))
+    return(list(cov = cov, se = suppressWarnings(sqrt(diag(cov))), at_bound = at_b, edge = none, boundary = none,
+      ridge = none, collinear = none, bad_hessian = FALSE, pd_hess = TRUE))
   }
   # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
   at_b <- which(at_bound(object$par, model$lower, model$upper))
+  # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
+  edge <- setdiff(log_edge(model, object$par), at_b)
+  at_b <- sort(c(at_b, edge))
   boundary <- none
   ridge <- none
+  collinear <- none
   h <- NULL
   sdr <- NULL
   if (length(at_b) == 0) {
@@ -741,10 +844,35 @@ fit_cov <- function(object) {
     cov <- fb$cov
     boundary <- fb$boundary
     ridge <- fb$ridge
+    collinear <- fb$collinear
   }
   dimnames(cov) <- list(labels, labels)
-  list(cov = cov, se = se, at_bound = at_b, boundary = boundary, ridge = ridge, bad_hessian = bad_hessian,
-    pd_hess = isTRUE(sdr$pdHess))
+  list(cov = cov, se = se, at_bound = setdiff(at_b, edge), edge = edge, boundary = boundary, ridge = ridge,
+    collinear = collinear, bad_hessian = bad_hessian, pd_hess = isTRUE(sdr$pdHess))
+}
+
+# 對數尺度的參數（log_par）跑到邊界：SD 或變異數的 MLE 是 0、精準度的 MLE 是無限大等。
+# 往兩端各走 15（約 3e6 倍）而 -logLik 幾乎不變（下降，或上升不到 0.01）：估計值實際上在邊界上
+# （隨機截距模式、組平均數已減掉：停在 log(tau) = -5.28，SE 3.69，之前沒有警告）
+log_edge <- function(model, par, step = 15, tol = 0.01) {
+  if (isTRUE(model$bayes)) return(integer())
+  idx <- which(names(model$obj$par) %in% model$layers$log_par)
+  if (length(idx) == 0) return(integer())
+  # 適應性求積的格點固定在估計值的尺度上，SD 變成 1e-9 時格點對不上，目標函數爆掉：改用 Laplace 的目標函數
+  obj <- if (!is.null(model$laplace_obj)) model$laplace_obj else model$obj
+  f0 <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NA_real_)
+  if (!is.finite(f0)) return(integer())
+  flat <- vapply(idx, \(k) {
+    rise <- vapply(c(-step, step), \(sg) {
+      x <- par
+      x[k] <- x[k] + sg
+      f <- tryCatch(suppressWarnings(as.numeric(obj$fn(x))), error = function(e) Inf)
+      if (is.finite(f)) f - f0 else Inf
+    }, numeric(1))
+    min(rise) < tol
+  }, logical(1))
+  invisible(obj$fn(par))
+  idx[flat]
 }
 
 # 外層共變異 = Hessian 的反矩陣，和 sdreport(hessian.fixed = h)$cov.fixed 相同。
@@ -785,10 +913,10 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   free <- setdiff(seq_len(n_par), fixed_idx)
   se <- rep(NA_real_, n_par)
   cov <- matrix(NA_real_, n_par, n_par)
-  if (length(free) == 0) return(list(se = se, cov = cov, boundary = integer(), ridge = integer()))
+  if (length(free) == 0) return(list(se = se, cov = cov, boundary = integer(), ridge = integer(), collinear = integer()))
   # 停在界限上的參數不微分（避免跨出界限）；h_full 是 summary 已經算好的完整 Hessian
   h <- if (!is.null(h_full)) h_full[free, free, drop = FALSE] else outer_hessian(obj, par, free)
-  if (any(!is.finite(h))) return(list(se = se, cov = cov, boundary = integer(), ridge = integer()))
+  if (any(!is.finite(h))) return(list(se = se, cov = cov, boundary = integer(), ridge = integer(), collinear = integer()))
   flag_dirs <- function(mat, cut, keep_dir = function(vec, val) TRUE) {
     eg <- base::eigen(mat, symmetric = TRUE)
     small <- which(eg$values < cut)
@@ -807,13 +935,23 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
   boundary <- flag_dirs(h, tol * max(abs(base::eigen(h, symmetric = TRUE, only.values = TRUE)$values)), runaway)
   invisible(obj$fn(par))
   ridge <- integer()
+  collinear <- integer()
   rest <- setdiff(seq_along(free), boundary)
   if (length(rest) > 1) {
     h_rest <- h[rest, rest, drop = FALSE]
     d <- diag(h_rest)
     if (all(d > 0)) {
       scaled <- h_rest / sqrt(outer(d, d))
-      ridge <- rest[flag_dirs(scaled, tol_ridge)]
+      # 縮放後的特徵值小，可能是概似真的平（不可識別），也可能只是共變量高度相關（未中心化的二次項，
+      # r = 0.9987：特徵值 2.3e-5，和不可識別的 1.5e-5 分不開）。沿著那個方向走兩個聯合 SD，
+      # -logLik 照二次式上升就是可識別的：SE 照常給，只提醒
+      flat_dir <- function(vec, val) {
+        dir <- numeric(length(free))
+        dir[rest] <- vec / sqrt(d)
+        ridge_is_flat(obj, par, free, dir, h)
+      }
+      ridge <- rest[flag_dirs(scaled, tol_ridge, flat_dir)]
+      collinear <- setdiff(rest[flag_dirs(scaled, tol_ridge)], ridge)
     }
   }
   keep <- setdiff(seq_along(free), c(boundary, ridge))
@@ -824,7 +962,33 @@ boundary_se <- function(obj, par, fixed_idx = integer(), tol = 1e-7, tol_ridge =
       cov[free[keep], free[keep]] <- cov_keep
     }
   }
-  list(se = se, cov = cov, boundary = free[boundary], ridge = free[ridge])
+  list(se = se, cov = cov, boundary = free[boundary], ridge = free[ridge], collinear = free[collinear])
+}
+
+# 沿方向 dir（free 參數的座標）走到二次式預測 -logLik 上升 2 的地方；實際上升不到四分之一就算平的。
+# 每個參數最多移動 max(1, |x|) 的一半：不可識別時曲率只是數值雜訊，步長會大到離開彎曲的山脊。
+# 移動這麼多預測的上升仍不到 0.1，就是實際上不可識別
+ridge_is_flat <- function(obj, par, free, dir, h, rise = 2, min_ratio = 0.25) {
+  dir <- dir / sqrt(sum(dir^2))
+  val <- as.numeric(crossprod(dir, h %*% dir))
+  if (!is.finite(val) || val <= 0) return(TRUE)
+  step <- sqrt(2 * rise / val)
+  cap <- min(0.5 * pmax(1, abs(par[free])) / pmax(abs(dir), 1e-300))
+  step <- min(step, cap)
+  expected <- 0.5 * val * step^2
+  if (expected < 0.1) return(TRUE)
+  rise <- expected
+  f0 <- as.numeric(obj$fn(par))
+  rise_at <- function(sg) {
+    x <- par
+    x[free] <- x[free] + sg * step * dir
+    f <- tryCatch(suppressWarnings(as.numeric(obj$fn(x))), error = function(e) Inf)
+    if (!is.finite(f)) return(Inf)
+    f - f0
+  }
+  rises <- c(rise_at(1), rise_at(-1))
+  invisible(obj$fn(par))
+  min(rises) < min_ratio * rise
 }
 
 # 數值 Hessian（對梯度做中心差分），每個參數的步長跟著它自己的尺度走。
@@ -847,6 +1011,13 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
   for (k in seq_len(n)) {
     s <- start * max(abs(x[k]), 1)
     first <- diff_col(k, s)
+    # 第一步就跨出定義域（例如 SD 是 5e-5 而步長 1e-3）：先縮小到有限為止
+    tries <- 0
+    while (!is.finite(first$curv) && tries < max_shrink) {
+      s <- s / 10
+      first <- diff_col(k, s)
+      tries <- tries + 1
+    }
     prev <- first
     chosen <- first
     for (i in seq_len(max_shrink)) {
@@ -1055,9 +1226,63 @@ print.jaba_fit <- function(x, ...) {
     cat("  note: the gradient is not near 0, so this may not be the maximum. Common causes: a probability\n",
       "  estimated at 0 or 1, or a parameter running off to infinity. Check summary() and jaba_values().\n", sep = "")
   }
-  if (x$convergence != 0) cat("  note: the optimizer did not report convergence; try other `inits`\n")
+  if (x$convergence != 0) {
+    msg <- x$opt$message
+    if (!is.null(msg) && grepl("limit", msg)) {
+      cat(sprintf("  note: the optimizer stopped: %s; give control = list(iter.max = , eval.max = ) larger values\n",
+        msg))
+    } else {
+      cat(sprintf("  note: the optimizer did not report convergence%s; try other `inits`\n",
+        if (is.null(msg)) "" else paste0(" (", msg, ")")))
+    }
+  }
+  if (!isTRUE(x$model$bayes)) {
+    ab <- which(at_bound(x$par, x$model$lower, x$model$upper))
+    if (length(ab) > 0) {
+      cat(paste0("  note: ", bound_notes(x, ab, integer()), "\n"), sep = "")
+      cat("  (under ML the range of a prior is a constraint on the estimate; widen the prior or give `lower`/`upper`\n",
+        "  if it is not meant as one)\n", sep = "")
+    }
+  }
   cat("  summary() for estimates and standard errors\n")
   invisible(x)
+}
+
+# 停在界限上的參數：哪一端、值、界限從哪個先驗來
+bound_notes <- function(fit, at_b, edge) {
+  model <- fit$model
+  labels <- outer_labels(model)
+  nm <- names(model$obj$par)
+  par <- as.numeric(fit$par)
+  m <- model$nimble
+  prior_text <- function(k) {
+    if (is.null(m)) return("")
+    node <- sub("^log\\((.*)\\)$", "\\1", labels[k])
+    txt <- tryCatch({
+      cd <- m$getDeclInfo(node)[[1]]$code
+      rhs <- cd[[3]]
+      # nimble 加上的內部引數（lower_、upper_、.mean、.sd）不顯示
+      if (is.call(rhs) && !is.null(names(rhs))) {
+        keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs), "."))
+        rhs <- rhs[keep]
+      }
+      cd[[3]] <- rhs
+      paste(deparse(cd), collapse = " ")
+    }, error = function(e) "")
+    if (nzchar(txt)) sprintf(" (prior `%s`)", gsub("\\s+", " ", txt)) else ""
+  }
+  out <- vapply(at_b, \(k) {
+    lo_side <- is.finite(model$lower[k]) && abs(par[k] - model$lower[k]) <= abs(model$upper[k] - par[k])
+    side <- if (lo_side) "lower" else "upper"
+    bound <- if (lo_side) model$lower[k] else model$upper[k]
+    sprintf("%s = %s is at its %s bound %s%s", labels[k], format(signif(par[k], 4)), side,
+      format(signif(bound, 4)), prior_text(k))
+  }, character(1))
+  edge_txt <- vapply(edge, \(k) {
+    sprintf(paste0("%s = %s is at the edge of its range: moving it by 15 either way changes -logLik by less than ",
+      "0.01 (for a standard deviation or variance: an estimate of 0)"), labels[k], format(signif(par[k], 4)))
+  }, character(1))
+  c(out, edge_txt)
 }
 
 # BUGS/JAGS 模式文字（或檔案路徑）→ nimbleCode 的 { ... } 呼叫

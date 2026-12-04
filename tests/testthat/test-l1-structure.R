@@ -193,7 +193,7 @@ test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error"
     inits = list(beta0 = 0, sigma = 1, u = rep(0, 30)), fixed = c("beta0", "sigma"), random = "u")
   fit <- jaba_ml(md)
   expect_equal(fit$convergence, 0)
-  expect_warning(sm <- summary(fit), "sigma stopped at the edge")
+  expect_warning(sm <- summary(fit), "sigma = .* is at its lower bound")
   expect_true(is.na(sm$se[2]))
   # 群間沒有變異時，beta0 的 SE 就是 600 筆、p = 0.5 的 logit SE
   expect_equal(sm$se[1], 1 / sqrt(600 * 0.25), tolerance = 1e-5)

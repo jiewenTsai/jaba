@@ -18,7 +18,8 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
   u_new <- u + step * as.vector(z %*% chol_prop)
   lp_new <- log_post(u_new)
   log_r <- lp_new - lp
-  accept <- is.finite(log_r) && log(stats::runif(1)) < log_r
+  # 目前的值是 -Inf 時任何有限的提案都接受（之前 log_r = Inf 不是有限值，鏈永遠不動）
+  accept <- is.finite(lp_new) && (!is.finite(lp) || log(stats::runif(1)) < log_r)
   if (accept) return(list(u = u_new, lp = lp_new, accept = TRUE))
   list(u = u, lp = lp, accept = FALSE)
 }
@@ -133,6 +134,13 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   if (jitter > 0) u <- u + jitter * as.vector(stats::rnorm(d) %*% chol_prop)
   step <- 2.38 / sqrt(d)
   lp <- log_post(u)
+  if (!is.finite(lp)) {
+    lp <- log_post(tr$to_u(st$par))
+    if (!is.finite(lp)) {
+      stop("jaba_mcmc: the log posterior is not finite at the starting values; give other `start`", call. = FALSE)
+    }
+    u <- tr$to_u(st$par)
+  }
   n_keep <- floor(n_iter / thin)
   draws <- matrix(NA_real_, n_keep, d)
   n_acc <- 0

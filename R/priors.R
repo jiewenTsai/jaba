@@ -3,7 +3,7 @@
 # - 精準度（dnorm 的第二個位置或 tau =）：同一個 PC prior 換算到精準度（INLA 的 pc.prec）
 # - 係數、平均：N(0, sd = 10 U)
 # - 機率（dbern、dbin 的 prob）：Uniform(0, 1)；類別比例（dcat 的 prob）：Dirichlet(1, ..., 1)
-# U：這個參數影響到的資料若是常態（dnorm、dt），取那些資料的 SD；否則 1（logit、log 等連結的線性預測量尺度）
+# U：這個參數影響到的資料若是常態（dnorm、dt），取那些資料的 SD；否則 3（logit、log 等連結的線性預測量尺度）
 # ML 只用到先驗的範圍（例如標準差是正的），數值要到 jaba_elgm()／jaba_mcmc() 才用到
 
 # 宣告過的變數（`~` 或 `<-` 的左邊）與迴圈索引
@@ -78,22 +78,42 @@ prior_roles <- function(code, vars) {
   roles
 }
 
-# 參數 v 影響到的資料是常態時，用資料的 SD 當尺度 U，否則 1
-prior_scale <- function(m, v, data) {
+# 參數 v 影響到的資料是常態時，用資料的 SD 當尺度 U，否則 `link`（連結函數的尺度，例如 logit）
+# 先驗用 link = 3：P(SD > 1) = 0.01 在 logit 尺度上太強（150 群的 logistic 模式實測，tau 的後驗中位數
+# 1.73，ML 1.93，half-normal(0, 5) 1.99）。起始值仍用 1
+prior_scale <- function(m, v, data, link = 1) {
   deps <- tryCatch(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE), error = function(e) character())
-  if (length(deps) == 0) return(1)
+  if (length(deps) == 0) return(link)
   dists <- unique(vapply(deps, m$getDistribution, character(1)))
-  if (!all(dists %in% c("dnorm", "dt"))) return(1)
+  if (!all(dists %in% c("dnorm", "dt"))) return(link)
   dvars <- unique(sub("\\[.*$", "", deps))
   vals <- unlist(lapply(data[intersect(dvars, names(data))], as.numeric))
   s <- stats::sd(vals, na.rm = TRUE)
-  if (is.finite(s) && s > 0) signif(s, 3) else 1
+  if (is.finite(s) && s > 0) signif(s, 3) else link
 }
 
 # 沒有先驗的未知數（不在資料、常數、迴圈裡，也沒有宣告）
+# R 的數值常數（pi）沒有加索引時是常數，不是參數（cos(2 * pi * t / 12)）；加了索引（pi[k]）才是變數
 undeclared_unknowns <- function(code, data, constants) {
   given <- c(names(data), names(constants), loop_size_names(code))
-  setdiff(all.vars(code), c(declared_names(code), given))
+  out <- setdiff(all.vars(code), c(declared_names(code), given))
+  base_const <- vapply(out, \(v) {
+    val <- get0(v, envir = baseenv(), inherits = FALSE)
+    is.numeric(val) && length(val) == 1
+  }, logical(1))
+  out[!base_const | out %in% indexed_names(code)]
+}
+
+# 在程式裡以 x[...] 出現的名稱
+indexed_names <- function(code) {
+  out <- character()
+  walk <- function(e) {
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("[")) && is.name(e[[2]])) out <<- c(out, as.character(e[[2]]))
+    for (a in call_args(e)) walk(a)
+  }
+  walk(code)
+  unique(out)
 }
 
 # 補上的先驗：BUGS 文字（向量用迴圈）、要加的常數、給使用者看的說明
@@ -110,7 +130,7 @@ default_priors <- function(code, m, data, vars) {
   for (v in vars) {
     val <- m[[v]]
     dims <- if (is.null(dim(val))) length(val) else dim(val)
-    u <- prior_scale(m, v, data)
+    u <- prior_scale(m, v, data, link = 3)
     role <- roles[[v]]
     rhs <- switch(role,
       sd = sprintf("dpc_sd(%s, 0.01)", format(u)),
