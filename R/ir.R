@@ -13,7 +13,7 @@
 # 整個模式：decls、vars（變數表：dims、data、defined）、order（宣告的計算順序）、
 #   列層級的圖（gid0、def、reads、edges，見 ir_assemble()）
 #
-# bugs_ir() 還沒處理（明確報錯）：多變量分配。這些走 nimble_ir()。
+# 多變量分配（dmnorm、dwish、dinvwish）和 nimble 一樣標準化成 Cholesky 參數（見 ir_lift_mv()）。
 
 # base R 4.4 才有 %||%；DESCRIPTION 要求 R >= 4.1
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -32,7 +32,7 @@ ir_link_inverse <- c(logit = "ilogit", log = "exp", probit = "iprobit", cloglog 
 bugs_ir <- function(code, data, inits = list()) {
   if (is.call(code) && identical(code[[1]], as.name("model"))) code <- code[[2]]
   env <- list2env(data, parent = baseenv())
-  flat <- ir_flatten(code)
+  flat <- ir_lift_mv(ir_flatten(code))
   targets <- unique(vapply(flat, \(item) ir_lhs_var(item$stmt), character(1)))
   decls <- lapply(seq_along(flat), \(k) ir_read_decl(flat[[k]], k, env, targets))
   vars <- ir_var_table(decls, data, inits)
@@ -255,6 +255,105 @@ ir_flatten <- function(code, loops = list()) {
     return(ir_flatten(code[[4]], c(loops, list(loop))))
   }
   list(list(stmt = code, loops = loops))
+}
+
+# ---- 多變量分配：和 nimble 相同的標準化 ----
+# dmnorm(mean, prec)／dmnorm(mean, cov = )／dmnorm(mean, cholesky = , prec_param = )
+#   → dmnorm(mean = , cholesky = , prec_param = )，prec 時 prec_param = 1，cov 時 0
+# dwish(R, df)／dwish(S = , df)、dinvwish(S, df)／dinvwish(R = , df)
+#   → dwish(cholesky = , df = , scale_param = )，R 時 scale_param = 0，S 時 1
+# 給的是矩陣（不是 Cholesky）時，加一筆提升的決定性宣告 lifted_chol_<k>[...] <- chol(矩陣)，
+# 參數改讀它（build.R 的 lifted_chol_map() 再把它換回原矩陣，不在帶子上做分解）。
+# 矩陣用到迴圈變數（例如 V[g[i], 1:2, 1:2]）時，提升的宣告逐列，左邊是 [i, 1:2, 1:2]；
+# 沒用到時只有一筆，同一個矩陣式子共用
+ir_mv_forms <- list(
+  dmnorm = list(pos = c("mean", "prec"), mat = c(prec = 1, cov = 0), param = "prec_param"),
+  dwish = list(pos = c("R", "df"), mat = c(R = 0, S = 1), param = "scale_param"),
+  dinvwish = list(pos = c("S", "df"), mat = c(S = 1, R = 0), param = "scale_param")
+)
+
+ir_lift_mv <- function(flat) {
+  out <- list()
+  lifted <- list()
+  for (item in flat) {
+    st <- item$stmt
+    rhs <- if (is.call(st) && identical(st[[1]], as.name("~"))) st[[3]] else NULL
+    dist <- if (is.call(rhs)) as.character(rhs[[1]]) else ""
+    form <- ir_mv_forms[[dist]]
+    if (is.null(form)) {
+      out <- c(out, list(item))
+      next
+    }
+    args <- as.list(rhs)[-1]
+    nm <- names(args) %||% rep("", length(args))
+    free_pos <- setdiff(form$pos, nm)
+    unnamed <- which(nm == "")
+    if (length(unnamed) > length(free_pos)) stop(sprintf("jaba: too many arguments in %s", deparse1(rhs)), call. = FALSE)
+    nm[unnamed] <- free_pos[seq_along(unnamed)]
+    names(args) <- nm
+    other <- setdiff(form$pos, names(form$mat))
+    given <- intersect(names(form$mat), nm)
+    if ("cholesky" %in% nm) {
+      if (length(given) > 0 || !form$param %in% nm) {
+        stop(sprintf("jaba: give `cholesky` with `%s` and no other matrix: %s", form$param, deparse1(rhs)), call. = FALSE)
+      }
+      chol_arg <- args$cholesky
+      param <- args[[form$param]]
+    } else {
+      if (length(given) != 1) {
+        stop(sprintf("jaba: %s() needs exactly one of %s: %s", dist, paste(names(form$mat), collapse = ", "),
+          deparse1(rhs)), call. = FALSE)
+      }
+      mat <- args[[given]]
+      if (!is.call(mat) || !identical(mat[[1]], as.name("["))) {
+        stop(sprintf("jaba: write the matrix with its ranges, for example %s[1:2, 1:2]: %s", deparse1(mat),
+          deparse1(st)), call. = FALSE)
+      }
+      param <- form$mat[[given]]
+      lift <- ir_lift_chol(mat, item$loops, lifted)
+      lifted <- lift$lifted
+      if (!is.null(lift$item)) out <- c(out, list(lift$item))
+      chol_arg <- lift$ref
+    }
+    unknown <- setdiff(nm, c(form$pos, names(form$mat), "cholesky", form$param))
+    if (length(unknown) > 0) stop(sprintf("jaba: %s() has no parameter `%s`", dist, unknown[1]), call. = FALSE)
+    new_args <- if (dist == "dmnorm") {
+      list(mean = args$mean, cholesky = chol_arg, prec_param = param)
+    } else {
+      list(cholesky = chol_arg, df = args$df, scale_param = param)
+    }
+    if (any(vapply(new_args, is.null, logical(1)))) stop(sprintf("jaba: %s is missing an argument", deparse1(rhs)), call. = FALSE)
+    st[[3]] <- as.call(c(list(as.name(dist)), new_args))
+    out <- c(out, list(list(stmt = st, loops = item$loops)))
+  }
+  out
+}
+
+# 一個矩陣式子 mat（v[...]）的提升 chol 宣告。用到的迴圈（含它們範圍依賴的外層迴圈）留下，
+# 左邊的索引：留下的迴圈變數，接著 mat 裡的範圍軸。lifted：已提升的（鍵 → 名稱），相同的共用
+ir_lift_chol <- function(mat, loops, lifted) {
+  loop_vars <- vapply(loops, `[[`, character(1), "var")
+  keep <- loop_vars %in% all.vars(mat)
+  # 留下的迴圈範圍用到的外層迴圈也要留下
+  repeat {
+    need <- loop_vars %in% unlist(lapply(loops[keep], \(lp) all.vars(lp$range)))
+    if (all(!need | keep)) break
+    keep <- keep | need
+  }
+  kept <- loops[keep]
+  key <- paste(c(deparse1(mat), vapply(kept, \(lp) paste(lp$var, deparse1(lp$range)), character(1))), collapse = "|")
+  ranges <- Filter(\(ix) is.call(ix) && identical(ix[[1]], as.name(":")), as.list(mat)[-(1:2)])
+  idx <- c(lapply(loop_vars[keep], as.name), ranges)
+  name <- lifted[[key]]
+  item <- NULL
+  if (is.null(name)) {
+    name <- sprintf("lifted_chol_%d", length(lifted) + 1)
+    lifted[[key]] <- name
+    target <- if (length(idx) == 0) as.name(name) else as.call(c(list(as.name("["), as.name(name)), idx))
+    item <- list(stmt = call("<-", target, call("chol", mat)), loops = kept)
+  }
+  ref <- if (length(idx) == 0) as.name(name) else as.call(c(list(as.name("["), as.name(name)), idx))
+  list(ref = ref, item = item, lifted = lifted)
 }
 
 # 迴圈格點：每一列是一組迴圈變數的值；內層範圍依賴外層變數時逐列求值

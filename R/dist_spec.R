@@ -40,6 +40,10 @@ dist_spec <- list(
   dflat = list(pos = character(), canon = character(), alt = list()),
   dhalfflat = list(pos = character(), canon = character(), alt = list()),
   ddirch = list(pos = "alpha", canon = "alpha", alt = list()),
+  # 多變量：ir_lift_mv() 已經把 BUGS 的寫法換成這裡的標準參數
+  dmnorm = list(pos = c("mean", "cholesky", "prec_param"), canon = c("mean", "cholesky", "prec_param"), alt = list()),
+  dwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
+  dinvwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
   # 設限資料：c ~ dinterval(t, cut)。不是密度，由 censor_lines()（build.R）換成區間機率
   dinterval = list(pos = c("t", "c"), canon = c("t", "c"), alt = list()),
   # jaba 自己的分配（見 densities.R 的 jaba_only_dists）

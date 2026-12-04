@@ -227,6 +227,34 @@ test_that("unsupported constructs give clear errors", {
   }), list()), "more than once")
 })
 
+test_that("multivariate distributions are standardized to Cholesky form as in nimble", {
+  ir <- bugs_ir(quote({
+    for (j in 1:J) b[j, 1:2] ~ dmnorm(mu[1:2], prec = Om[1:2, 1:2])
+    Om[1:2, 1:2] ~ dwish(R[1:2, 1:2], 3)
+    mu[1:2] ~ dmnorm(z0[1:2], cov = S[1:2, 1:2])
+    for (i in 1:N) x[i, 1:2] ~ dmnorm(m[g[i], 1:2], cov = V[g[i], 1:2, 1:2])
+    for (k in 1:K) V[k, 1:2, 1:2] ~ dinvwish(S = S[1:2, 1:2], df = 4)
+    for (k in 1:K) m[k, 1:2] ~ dmnorm(z0[1:2], cholesky = U[1:2, 1:2], prec_param = 0)
+  }), list(J = 3, N = 4, K = 2, g = c(1, 2, 1, 2), R = diag(2), S = diag(2), z0 = c(0, 0), U = diag(2)))
+  txt <- vapply(ir$decls, \(d) paste(deparse1(d$targetExpr), deparse1(d$valueExpr)), character(1))
+  expect_true("lifted_chol_1[1:2, 1:2] chol(Om[1:2, 1:2])" %in% txt)
+  expect_true("b[j, 1:2] dmnorm(mean = mu[1:2], cholesky = lifted_chol_1[1:2, 1:2], prec_param = 1)" %in% txt)
+  expect_true("Om[1:2, 1:2] dwish(cholesky = lifted_chol_2[1:2, 1:2], df = 3, scale_param = 0)" %in% txt)
+  # 矩陣用到迴圈變數：提升的宣告逐列
+  expect_true("lifted_chol_4[i, 1:2, 1:2] chol(V[g[i], 1:2, 1:2])" %in% txt)
+  # 同一個矩陣式子共用一筆提升的宣告
+  expect_true("V[k, 1:2, 1:2] dinvwish(cholesky = lifted_chol_3[1:2, 1:2], df = 4, scale_param = 1)" %in% txt)
+  expect_equal(sum(startsWith(txt, "lifted_chol_3")), 1)
+  expect_true("m[k, 1:2] dmnorm(mean = z0[1:2], cholesky = U[1:2, 1:2], prec_param = 0)" %in% txt)
+  expect_equal(ir$vars$lifted_chol_4$dims, c(4L, 2L, 2L))
+  expect_error(bugs_ir(quote({
+    mu[1:2] ~ dmnorm(z0[1:2], cov = S)
+  }), list(z0 = c(0, 0), S = diag(2))), "with its ranges")
+  expect_error(bugs_ir(quote({
+    mu[1:2] ~ dmnorm(z0[1:2], cov = S[1:2, 1:2], prec = S[1:2, 1:2])
+  }), list(z0 = c(0, 0), S = diag(2))), "exactly one of")
+})
+
 test_that("T() and dinterval() are standardized as in nimble", {
   ir <- bugs_ir(quote({
     for (i in 1:N) y[i] ~ T(dnorm(mu, sd = s), 0, )
