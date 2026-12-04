@@ -49,6 +49,35 @@ Stability:
   with 150 clusters the old prior pulled a logit random-effect SD from 1.93
   (ML) to a posterior median of 1.73.
 
+Workflow additions (nothing renamed; old calls work as before):
+
+- `jaba_elgm()` and `jaba_mcmc()` accept a `jaba_ml()` fit and start from
+  its estimates; a `start` of the wrong length is an error.
+- `summary(fit, scale = "original")`: one row per estimated element as
+  written in the BUGS code, including deterministic variables computed from
+  the estimates, with delta-method SE, z, p and Wald intervals (log-scale
+  intervals and no test against 0 for positive parameters; symmetric
+  matrices list their lower triangle).
+- `nobs()` (independent units, used by `BIC()` and `jaba_fit_indices()`),
+  `anova()` for likelihood-ratio tests of nested fits (refuses Bayesian and
+  weighted fits; warns when the fits integrate differently).
+- `summary()` and `vcov()` for `jaba_elgm()`/`jaba_mcmc()` results;
+  `jaba_moment()` also works on MCMC draws and `k = 1`, and with
+  `values = TRUE` passes `f` the original-scale values.
+- `fitted()`, `residuals()` and `simulate()` stop with a pointer to
+  `jaba_casewise()`, `post_class()` and `jaba_delta()` instead of returning
+  `NULL`; `jaba_draws()`, `jaba_moment()` and `post_class()` say what to do
+  when given the wrong kind of result.
+- Explicit layers (`fixed = `): loop sizes may be in `data`, and missing
+  starting values are taken from the priors in the code.
+- `latent = list(quadrature = , grid = , laplace = , sum = )`: the method
+  names that `print()` shows.
+- Messages: `sr_grid` ignored under adaptive quadrature; `inits` names not in
+  the code; a data name the code does not use; a misspelled name in
+  `jaba_delta()`; `jaba_fit_indices(y = )` for discrete data (the
+  chi-square needs normal outcomes); a posterior-mode search that stopped
+  with a small gradient no longer warns.
+
 Internal clean-up (same results; the full test suite is unchanged):
 
 - One per-unit Gauss–Hermite grid (`unit_quadrature()`) for case-wise

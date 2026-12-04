@@ -155,9 +155,11 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   u0 <- tr$to_u(st$par)
   opt <- stats::nlminb(u0, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u),
     control = utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-12), control))
-  if (opt$convergence != 0) {
-    warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s); the summaries may be off",
-      opt$message), call. = FALSE)
+  # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
+  grad_mode <- max(abs(prep$ff$gr(opt$par)))
+  if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {
+    warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s, max |gradient| %.2g); the summaries may be off",
+      opt$message, grad_mode), call. = FALSE)
   }
   hess <- prep$ff$he(opt$par)
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
@@ -200,36 +202,67 @@ sparse_count <- function(d, extra) {
   poly[extra + 1]
 }
 
-#' Posterior expectation by quadrature
+#' Posterior expectation
 #'
-#' Computes `E[f(par) | y]` with the quadrature of a `jaba_elgm()` fit (product
-#' or sparse grid), where `par` is the outer parameter vector on the scale of
-#' `model$obj$par`, named by the summary labels (for example `b[2]`,
-#' `log(a[1])`). `f` may return a vector.
+#' Computes `E[f(par) | y]`: with the quadrature of a `jaba_elgm()` fit with
+#' `k > 1` (product or sparse grid), as the mean over the draws of a
+#' `jaba_mcmc()` result, and over Gaussian draws for `jaba_elgm(k = 1)`.
+#' `f` may return a vector.
 #'
-#' The scale is that of `model$obj$par`: a `log_par` parameter `v` arrives as
-#' log(v), under the name `log(v)`. So the posterior mean of `a[1]` is
+#' By default `f` gets the outer parameter vector on the estimation scale,
+#' named by the summary labels (for example `b[2]`, `log(a[1])`): a `log_par`
+#' parameter `v` arrives as log(v). So the posterior mean of `a[1]` is
 #' `jaba_moment(fit, \(p) exp(p[["log(a[1])"]]))`, not `exp()` of the mean of
-#' `log(a[1])`.
+#' `log(a[1])`. With `values = TRUE`, `f` gets the list of values on the
+#' original scale instead, as in [jaba_delta()]: `\(v) v$a[1]`.
 #'
-#' @param x A `jaba_bayes` object from `jaba_elgm()` with `k > 1`.
-#' @param f A function of the named parameter vector.
+#' @param x A `jaba_bayes` object from `jaba_elgm()` or `jaba_mcmc()`.
+#' @param f A function of the named parameter vector (or, with
+#'   `values = TRUE`, of the list of values).
+#' @param values Pass `f` the original-scale list of [jaba_values()] instead
+#'   of the parameter vector.
 #' @return The expectation (a vector of the length of `f()`'s value).
 #' @export
-jaba_moment <- function(x, f) {
-  if (is.null(x$quad) || x$k == 1) stop("jaba_moment: needs a jaba_elgm() fit with k > 1; for k = 1 use jaba_draws()")
-  tr <- outer_transform(x$model$lower, x$model$upper)
-  # f 拿到的向量用摘要的標籤命名（例如 log(a[1])、b[2]），每個元素一個名稱
+jaba_moment <- function(x, f, values = FALSE) {
+  check_bayes_result(x, "jaba_moment")
   par_names <- outer_labels(x$model)
+  # values = TRUE：f 拿到 jaba_values() 那樣的原尺度清單（和 jaba_delta() 相同），否則是估計尺度的具名向量
+  g <- if (isTRUE(values)) {
+    vf <- values_function(structure(list(model = x$model, par = stats::setNames(numeric(length(par_names)),
+      names(x$model$obj$par))), class = "jaba_fit"))
+    function(p) f(vf(as.numeric(p)))
+  } else {
+    function(p) f(stats::setNames(as.numeric(p), par_names))
+  }
+  # MCMC 的抽樣、或 k = 1（高斯近似）：對抽樣取平均
+  if (!is.null(x$draws) || is.null(x$quad) || x$k == 1) {
+    dr <- if (!is.null(x$draws)) x$draws else jaba_draws(x, method = "gaussian")
+    vals <- apply(dr, 1, g)
+    if (is.null(dim(vals))) return(mean(vals))
+    return(rowMeans(vals))
+  }
+  tr <- outer_transform(x$model$lower, x$model$upper)
   # 自己逐節點加權：aghq::compute_moment() 在 f 回傳純量時會把整張節點表一次傳給 f
   nodes <- aghq::get_nodesandweights(x$quad)
   d <- length(par_names)
   node_mat <- as.matrix(nodes[, seq_len(d), drop = FALSE])
   node_w <- exp(nodes$logpost_normalized) * nodes$weights
-  f_node <- function(u) f(stats::setNames(tr$to_x(as.numeric(u)), par_names))
+  f_node <- function(u) g(tr$to_x(as.numeric(u)))
   values <- apply(node_mat, 1, f_node)
   if (is.null(dim(values))) return(sum(values * node_w))
   as.vector(values %*% node_w)
+}
+
+# 貝氏結果才有後驗；傳錯物件時說清楚
+check_bayes_result <- function(x, caller) {
+  if (inherits(x, "jaba_bayes")) return(invisible(TRUE))
+  hint <- if (inherits(x, "jaba_fit")) {
+    "; this is a jaba_ml() fit: pass it to jaba_elgm() or jaba_mcmc() first, or use jaba_delta() for ML"
+  } else {
+    ""
+  }
+  stop(sprintf("%s: needs a result of jaba_elgm() or jaba_mcmc(), not a %s%s", caller, class(x)[1], hint),
+    call. = FALSE)
 }
 
 # 外層參數的顯示名稱：log_par 標成 log(v)，pd_par 標成 chol(v)，ddirch 標成 alr(v)，和 obj$par 的尺度一致
@@ -406,6 +439,7 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #' @return A matrix, one row per draw.
 #' @export
 jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1) {
+  check_bayes_result(x, "jaba_draws")
   if (!is.null(x$draws)) {
     if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for jaba_mcmc() results")
     return(x$draws)

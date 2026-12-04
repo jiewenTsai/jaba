@@ -4,21 +4,33 @@
 \alias{summary.jaba_fit}
 \title{Standard errors for an ML fit}
 \usage{
-\method{summary}{jaba_fit}(object, ...)
+\method{summary}{jaba_fit}(object, scale = c("estimation", "original"), level = 0.95, ...)
 }
 \arguments{
 \item{object}{A \code{jaba_fit}.}
 
+\item{scale}{\code{"estimation"} (default): one row per outer parameter on the
+estimation scale. \code{"original"}: one row per estimated element as written
+in the BUGS code (\code{a[1]}, \code{Om[1, 2]}, \code{pi[1]}, and deterministic
+variables computed from the estimates, such as \code{sigma <- 1 / sqrt(tau)}),
+with delta-method SEs, z, p and Wald intervals (\code{\link[=jaba_delta]{jaba_delta()}}).
+Positive parameters (\code{log_par}) get intervals computed on the log scale
+and no test against 0, which is on the edge of their range; covariance
+matrices list their lower triangle.}
+
+\item{level}{Confidence level of the intervals for \code{scale = "original"}.}
+
 \item{...}{Unused.}
 }
 \value{
-A data frame with columns \code{par}, \code{est}, \code{se} (on the scale of
-\code{model$obj$par}, so \code{log_par} variables are labelled \code{log(v)}) and
-\code{par_orig}, \code{est_orig}, \code{se_orig} (on the original scale, labelled \code{v};
-\code{NA} for \code{pd_par} elements). The covariance matrix of the estimates (on
-the scale of \code{model$obj$par}) is attached as \code{attr(, "cov")}; \code{\link[stats:vcov]{stats::vcov()}}
-returns the same matrix. Rows and columns of parameters without a standard
-error are \code{NA}.
+A data frame. With \code{scale = "estimation"}: columns \code{par}, \code{est},
+\code{se} (on the estimation scale, so \code{log_par} variables are labelled
+\code{log(v)}) and \code{par_orig}, \code{est_orig}, \code{se_orig} (on the original scale,
+labelled \code{v}; \code{NA} for \code{pd_par} elements). The covariance matrix of the
+estimates (estimation scale) is attached as \code{attr(, "cov")};
+\code{\link[stats:vcov]{stats::vcov()}} returns the same matrix. Rows and columns of parameters
+without a standard error are \code{NA}. With \code{scale = "original"}: columns
+\code{par}, \code{est}, \code{se}, \code{z}, \code{p}, \code{lower}, \code{upper}.
 }
 \description{
 Inverts the outer Hessian at the estimate (exact AD without a Laplace

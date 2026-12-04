@@ -55,9 +55,25 @@ starting values give every class the same parameters, a saddle point
 where the optimizer stops at the one-class solution.}
 }
 \value{
-An object of class \code{jaba_fit}.
+An object of class \code{jaba_fit}, a list with, among others: \code{par}
+(estimates on the estimation scale; \code{coef()} labels them), \code{nll}
+(-logLik at the estimate), \code{convergence} (0 when \code{nlminb()} reported
+convergence) and \code{opt$message}, \code{max_grad} (largest absolute gradient,
+parameters at a bound left out), \code{n_nan_eval} (non-finite evaluations
+that the optimizer stepped back from), and for adaptive quadrature
+\code{adaptive_path} (log-likelihood per round), \code{rounds_settled},
+\code{quad_check} (the -logLik with other numbers of points) and \code{quad_tape};
+for weights \code{cov} (sandwich) and \code{cov_model}; with \code{n_starts} the table
+\code{starts}.
 }
 \description{
 Two rounds of \code{nlminb()} (relative tolerance 1e-10, then 1e-14), within the
 model's bounds. No Hessian is computed.
+}
+\details{
+Adaptive quadrature records every grid point in the tape. When
+that would not fit in memory and the model has no Laplace layer, a
+memory-saving tape (one model evaluation recorded once and called at every
+point) is used instead; \code{options(jaba.quad_tape = "expand")} or
+\code{"atomic"} chooses it yourself (default \code{"auto"}).
 }

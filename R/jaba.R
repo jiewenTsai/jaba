@@ -190,14 +190,24 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     m <- nimble_model$m
     if (is.list(latent)) {
       ok <- c("sr", "random", "marginalize")
+      # 別名：印出來的方法名稱也可以用（laplace、sum、grid、quadrature）
+      alias <- c(laplace = "random", sum = "marginalize", grid = "sr", quadrature = "sr")
+      if (!is.null(names(latent)) && "quadrature" %in% names(latent) && any(c("sr", "grid") %in% names(latent))) {
+        stop("jaba: give `quadrature` (adaptive) or `sr`/`grid` (fixed grid) in `latent`, not both", call. = FALSE)
+      }
+      want_quad <- !is.null(names(latent)) && "quadrature" %in% names(latent)
+      if (!is.null(names(latent))) {
+        hit <- names(latent) %in% names(alias)
+        names(latent)[hit] <- alias[names(latent)[hit]]
+      }
       if (is.null(names(latent)) || !all(names(latent) %in% ok)) {
-        stop("jaba: a list `latent` must be named by method: list(sr = ..., random = ..., marginalize = ...)",
-          call. = FALSE)
+        stop(paste0("jaba: a list `latent` must be named by method: list(quadrature = ..., grid = ..., ",
+          "laplace = ..., sum = ...) (or sr = fixed grid, random = Laplace, marginalize = sum)"), call. = FALSE)
       }
       auto <- auto_layers(m, names(data), unlist(latent, use.names = FALSE), bayes)
       user_all <- unlist(latent, use.names = FALSE)
       auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
-      auto$sr_adaptive <- NULL
+      if (!want_quad) auto$sr_adaptive <- NULL
     } else {
       auto <- auto_layers(m, names(data), as.character(latent), bayes)
     }
@@ -215,7 +225,57 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     fill_inits(m, fixed, mult = product_factors(code, given), roles = roles, scale = scale)
     warn_many_fixed(m, fixed, names(data))
   }
-  if (length(fixed) == 0) stop("jaba: name at least one variable in `fixed`")
+  if (length(fixed) == 0) {
+    lhs <- lhs_names(code)
+    not_given <- setdiff(lhs, c(names(data), names(constants)))
+    unused <- setdiff(c(names(data), names(constants)), all.vars(code))
+    hint <- if (length(unused) > 0 && length(not_given) > 0) {
+      sprintf(paste0(" `data` has %s, which the code does not use, and the code's variables %s are not in `data`: ",
+        "a misspelled name?"), paste(unused, collapse = ", "), paste(not_given, collapse = ", "))
+    } else if (length(c(random, sr, marginalize)) > 0) {
+      paste0(" To choose only how latent variables are integrated, use for example latent = list(laplace = \"u\") ",
+        "and leave the other layers to jaba")
+    } else {
+      ""
+    }
+    stop("jaba: there is nothing to estimate: name at least one variable in `fixed`.", hint, call. = FALSE)
+  }
+  if (!is.null(sr_adaptive) && !identical(sr_grid, seq(-7, 7, 0.2))) {
+    message(sprintf(paste0("jaba: `sr_grid` is not used: the sr variables are integrated by adaptive quadrature ",
+      "(%d points per dimension). For a fixed grid use latent = list(grid = ...)"), sr_adaptive))
+  }
+  if (length(inits) > 0 && !is.null(names(inits))) {
+    unknown_inits <- setdiff(names(inits), all.vars(code))
+    if (length(unknown_inits) > 0) {
+      warning(sprintf("jaba: `inits` names %s, which %s not in the code; ignored", paste(unknown_inits, collapse = ", "),
+        if (length(unknown_inits) == 1) "is" else "are"), call. = FALSE)
+    }
+  }
+  if (is.null(auto)) {
+    # 完整介面：迴圈大小放在 data 也可以（簡易介面教的寫法）；fixed 沒給起始值時從先驗補（之前直接報錯）
+    if (is.data.frame(data)) data <- as.list(data)
+    sizes <- intersect(loop_size_names(code), names(data))
+    if (length(sizes) > 0) {
+      constants <- utils::modifyList(data[sizes], constants)
+      data <- data[setdiff(names(data), sizes)]
+    }
+    nimble_model <- make_nimble_model(code, constants, data, inits)
+    m <- nimble_model$m
+    no_start <- fixed[vapply(fixed, \(v) {
+      nodes <- stoch_unobserved(m, v)
+      length(nodes) > 0 && anyNA(unlist(lapply(nodes, \(nd) m[[nd]])))
+    }, logical(1))]
+    if (length(no_start) > 0) {
+      given <- c(names(data), names(constants))
+      roles <- prior_roles(code, no_start)
+      scale <- lapply(setNames(no_start, no_start), \(v) {
+        if (roles[[v]] %in% c("sd", "prec", "var")) prior_scale(m, v, data)
+      })
+      fill_inits(m, no_start, mult = product_factors(code, given), roles = roles, scale = scale)
+      message(sprintf("jaba: starting values for %s were taken from the priors (give `inits` to choose them)",
+        paste(no_start, collapse = ", ")))
+    }
+  }
   if (!is.null(sr_adaptive)) {
     if (length(sr) == 0) stop("jaba: `sr_adaptive` needs variables in `sr`", call. = FALSE)
     if (!is.null(integrate)) stop("jaba: give `sr_adaptive` or `integrate`, not both", call. = FALSE)
@@ -367,7 +427,21 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   returned, with all runs in `$starts`. Mixtures need this: the default
 #'   starting values give every class the same parameters, a saddle point
 #'   where the optimizer stops at the one-class solution.
-#' @return An object of class `jaba_fit`.
+#' @details Adaptive quadrature records every grid point in the tape. When
+#'   that would not fit in memory and the model has no Laplace layer, a
+#'   memory-saving tape (one model evaluation recorded once and called at every
+#'   point) is used instead; `options(jaba.quad_tape = "expand")` or
+#'   `"atomic"` chooses it yourself (default `"auto"`).
+#' @return An object of class `jaba_fit`, a list with, among others: `par`
+#'   (estimates on the estimation scale; `coef()` labels them), `nll`
+#'   (-logLik at the estimate), `convergence` (0 when `nlminb()` reported
+#'   convergence) and `opt$message`, `max_grad` (largest absolute gradient,
+#'   parameters at a bound left out), `n_nan_eval` (non-finite evaluations
+#'   that the optimizer stepped back from), and for adaptive quadrature
+#'   `adaptive_path` (log-likelihood per round), `rounds_settled`,
+#'   `quad_check` (the -logLik with other numbers of points) and `quad_tape`;
+#'   for weights `cov` (sandwich) and `cov_model`; with `n_starts` the table
+#'   `starts`.
 #' @export
 jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL,
                     n_starts = 1) {
@@ -707,7 +781,8 @@ logLik.jaba_fit <- function(object, ...) {
     warning("logLik: a weighted fit gives a pseudo-log-likelihood; do not use it for likelihood-ratio tests or AIC",
       call. = FALSE)
   }
-  structure(-object$nll, df = length(object$par), class = "logLik")
+  n_obs <- tryCatch(nobs(object), error = function(e) NA_integer_)
+  structure(-object$nll, df = length(object$par), nobs = n_obs, class = "logLik")
 }
 
 #' Estimates of the outer parameters
@@ -750,16 +825,28 @@ coef.jaba_bayes <- function(object, ...) {
 #' warning names them.
 #'
 #' @param object A `jaba_fit`.
+#' @param scale `"estimation"` (default): one row per outer parameter on the
+#'   estimation scale. `"original"`: one row per estimated element as written
+#'   in the BUGS code (`a[1]`, `Om[1, 2]`, `pi[1]`, and deterministic
+#'   variables computed from the estimates, such as `sigma <- 1 / sqrt(tau)`),
+#'   with delta-method SEs, z, p and Wald intervals ([jaba_delta()]).
+#'   Positive parameters (`log_par`) get intervals computed on the log scale
+#'   and no test against 0, which is on the edge of their range; covariance
+#'   matrices list their lower triangle.
+#' @param level Confidence level of the intervals for `scale = "original"`.
 #' @param ... Unused.
-#' @return A data frame with columns `par`, `est`, `se` (on the scale of
-#'   `model$obj$par`, so `log_par` variables are labelled `log(v)`) and
-#'   `par_orig`, `est_orig`, `se_orig` (on the original scale, labelled `v`;
-#'   `NA` for `pd_par` elements). The covariance matrix of the estimates (on
-#'   the scale of `model$obj$par`) is attached as `attr(, "cov")`; [stats::vcov()]
-#'   returns the same matrix. Rows and columns of parameters without a standard
-#'   error are `NA`.
+#' @return A data frame. With `scale = "estimation"`: columns `par`, `est`,
+#'   `se` (on the estimation scale, so `log_par` variables are labelled
+#'   `log(v)`) and `par_orig`, `est_orig`, `se_orig` (on the original scale,
+#'   labelled `v`; `NA` for `pd_par` elements). The covariance matrix of the
+#'   estimates (estimation scale) is attached as `attr(, "cov")`;
+#'   [stats::vcov()] returns the same matrix. Rows and columns of parameters
+#'   without a standard error are `NA`. With `scale = "original"`: columns
+#'   `par`, `est`, `se`, `z`, `p`, `lower`, `upper`.
 #' @export
-summary.jaba_fit <- function(object, ...) {
+summary.jaba_fit <- function(object, scale = c("estimation", "original"), level = 0.95, ...) {
+  scale <- match.arg(scale)
+  if (scale == "original") return(original_table(object, level))
   model <- object$model
   est <- as.numeric(object$par)
   fc <- fit_cov(object)
@@ -1187,6 +1274,10 @@ report_sr_resolution <- function(res, check_range = TRUE) {
 #'   (the first attribute changes fastest).
 #' @export
 post_class <- function(fit) {
+  if (!inherits(fit, c("jaba_fit", "jaba_bayes"))) {
+    stop(sprintf("post_class: needs a fit from jaba_ml(), jaba_elgm() or jaba_mcmc(), not a %s", class(fit)[1]),
+      call. = FALSE)
+  }
   if (length(fit$model$layers$marginalize) == 0) stop("post_class: the model has no marginalized node")
   par <- if (inherits(fit, "jaba_bayes")) fit$mode else fit$par
   if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")

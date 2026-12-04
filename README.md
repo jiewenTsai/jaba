@@ -71,7 +71,7 @@ BUGS code ──nimble parsing (no compilation)──> declarations (declInfo)
                            jaba_mcmc()  sampling (method = "mh", "stan", "gibbs")
 ```
 
-Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `vcov()`, `jaba_values()`, `jaba_delta()` and `jaba_wald()` (delta-method SEs and Wald tests of functions of the estimates), `jaba_draws()`, `jaba_moment()`, `post_class()`. `jaba_ml(..., weights = w)` fits with unit (cluster) weights, such as level-2 sampling weights, and gives sandwich SEs.
+Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `vcov()`, `jaba_values()`, `jaba_delta()` and `jaba_wald()` (delta-method SEs and Wald tests of functions of the estimates), `jaba_draws()`, `jaba_moment()`, `post_class()`. `summary(fit, scale = "original")` lists every estimated element as written in the BUGS code (`a[1]`, `Om[2, 1]`, and deterministic variables such as `sigma <- 1 / sqrt(tau)`) with delta-method SEs, z, p and intervals. `anova(fit0, fit1)` gives likelihood-ratio tests, `nobs()` the number of independent units (used by `BIC()`). A `jaba_ml()` fit can be passed directly to `jaba_elgm()` or `jaba_mcmc()`, which then start from its estimates; `summary()` and `vcov()` also work on their results. `jaba_ml(..., weights = w)` fits with unit (cluster) weights, such as level-2 sampling weights, and gives sandwich SEs.
 
 `jaba(..., bayes = TRUE)` adds the priors of the `fixed` variables, and the Jacobians of the `log_par` and `pd_par` transformations, to the objective function. Then −`obj$fn` is the log posterior of the outer-layer parameters (up to a constant); `random`, `sr` and `marginalize` are already integrated out inside it.
 
@@ -215,7 +215,8 @@ For the same reason, `exp` is also computed on the log scale (for |eta| > 709, e
 |---|---|
 | `jaba_values(fit)` | Original scale (a, not log a) |
 | `coef(fit)`, `est`/`se` in `summary(fit)`, `fit$par` | The scale of `model$obj$par`, with names labeled `log(a)`; `summary()` also gives `par_orig`/`est_orig`/`se_orig` on the original scale (labeled `a`, SE by the delta method) |
-| Summaries of `jaba_elgm()`/`jaba_mcmc()`, `jaba_draws()`, values received by `f` in `jaba_moment()` | The scale of `model$obj$par`: `log_par` variables are log values. Inside the `f` of `jaba_moment()` the name is still `a`, but the value is log a |
+| `summary(fit, scale = "original")` | Original scale, one row per element of the BUGS code |
+| Summaries of `jaba_elgm()`/`jaba_mcmc()`, `jaba_draws()`, values received by `f` in `jaba_moment()` | The scale of `model$obj$par`: `log_par` variables are log values, labelled `log(a)`. `summary(x, scale = "original")` and `jaba_moment(x, f, values = TRUE)` use the original scale |
 | `lower`, `upper` | The scale of `model$obj$par` |
 
 For positive priors (`dgamma` and so on) without `log_par`, the outer-layer lower bound is 1e−8; the bounds of `dunif(min, max)` are taken from min and max. A prior like `dgamma(0.001, 0.001)` has 97.6% of its mass below 1e−8, so in this case the posterior and log p(y) amount to using a truncated prior. The likelihood over that region is usually negligible, but be aware of it. Using `log_par` removes the truncation. Under improper priors such as `dflat` and `dhalfflat`, log p(y) has no meaning.
@@ -420,7 +421,6 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 ## Possible future work
 
 - Posterior of the random effects (deferred, decided on 2026-12-03): at each outer grid point of AGHQ, store the inner mode and Hessian (for SR, store the grid weights), and sum them with the outer weights into a Gaussian mixture, as in INLA/ELGM. For now, for the posterior of the random effects, use `jaba_mcmc(method = "stan", laplace = FALSE)`.
-- Individual posteriors for the `sr` layer (EAP and posterior SD of θ), the counterpart of `post_class()` for the `marginalize` layer.
 
 ## License
 

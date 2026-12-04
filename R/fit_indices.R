@@ -32,6 +32,11 @@
 jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
   ll <- as.numeric(logLik(fit))
   k <- length(fit$par)
+  if (!is.null(y) && all_discrete_data(fit$model)) {
+    stop(paste0("jaba_fit_indices: the chi-square, CFI, TLI and RMSEA compare with a saturated multivariate normal ",
+      "model, so they need continuous (normal) outcomes; this model's data are discrete. Leave out `y` for AIC and BIC"),
+      call. = FALSE)
+  }
   if (!is.null(y)) {
     y <- as.matrix(y)
     x <- if (is.null(x)) matrix(0, nrow(y), 0) else as.matrix(x)
@@ -43,6 +48,7 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
     x <- x[keep, , drop = FALSE]
     if (is.null(n)) n <- nrow(y)
   }
+  if (is.null(n)) n <- tryCatch(nobs(fit), error = function(e) NULL)
   out <- c(logLik = ll, npar = k, AIC = -2 * ll + 2 * k)
   if (!is.null(n)) {
     out <- c(out, BIC = -2 * ll + log(n) * k, aBIC = -2 * ll + log((n + 2) / 24) * k)

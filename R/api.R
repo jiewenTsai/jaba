@@ -15,6 +15,27 @@ model_or_build <- function(model, data, args, caller, bayes = FALSE) {
   do.call(jaba, c(list(code = model, data = data), args), quote = TRUE)
 }
 
+# jaba_ml() 的結果也可以直接交給 jaba_elgm()、jaba_mcmc()：用它的模式，起始值用它的估計值
+from_fit <- function(model, start, caller) {
+  if (!inherits(model, "jaba_fit")) return(list(model = model, start = start))
+  if (!is.null(model$weights)) {
+    stop(caller, ": weights are not available for the Bayesian estimators; use jaba_ml(weights = )", call. = FALSE)
+  }
+  list(model = model$model, start = if (is.null(start)) model$par else start)
+}
+
+# 使用者給的 start：長度要對，名稱照 obj$par
+check_outer_start <- function(model, start, caller) {
+  if (is.null(start)) return(NULL)
+  n_par <- length(model$obj$par)
+  if (inherits(start, "jaba_fit")) start <- start$par
+  if (!is.numeric(start) || length(start) != n_par) {
+    stop(sprintf("%s: `start` must have %d numbers, one per outer parameter (as coef(fit) gives them)", caller,
+      n_par), call. = FALSE)
+  }
+  stats::setNames(as.numeric(start), names(model$obj$par))
+}
+
 # 需要先驗的估計器：模式不是 bayes = TRUE 時，用同樣的設定重建
 as_bayes <- function(model, caller) {
   if (!inherits(model, "jaba_model")) stop(caller, ": `model` must come from jaba()", call. = FALSE)
@@ -27,7 +48,8 @@ as_bayes <- function(model, caller) {
     stop(caller, ": rebuild the model with jaba(..., bayes = TRUE) so the objective includes the priors",
       call. = FALSE)
   }
-  message(caller, ": rebuilding the model with bayes = TRUE (adds the priors of `fixed`)")
+  message(caller, ": rebuilding the model with bayes = TRUE (adds the priors of `fixed`); to avoid this, ",
+    "build it once with jaba(..., bayes = TRUE)")
   do.call(jaba, c(model$input, list(bayes = TRUE)), quote = TRUE)
 }
 
@@ -95,8 +117,10 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
                       control = list(), max_points = 1e5) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
-  model <- model_or_build(model, data, list(...), "jaba_elgm", bayes = TRUE)
+  ff <- from_fit(model, start, "jaba_elgm")
+  model <- model_or_build(ff$model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
+  start <- check_outer_start(model, ff$start, "jaba_elgm")
   fz <- freeze_adaptive(model, start, control)
   model <- fz$model
   start <- fz$start
@@ -219,6 +243,9 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
                       mh_steps = 1, max_models = 500) {
   if (missing(method) && !is.null(gibbs)) method <- "gibbs"
   method <- match.arg(method)
+  ff <- from_fit(model, start, "jaba_mcmc")
+  model <- ff$model
+  start <- ff$start
   # 模式已建好時，... 是給 tmbstan() 的；否則是給 jaba() 的
   stan_args <- list()
   if (inherits(model, "jaba_model")) {
@@ -241,6 +268,7 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
   if (is.null(warmup)) warmup <- 1000
   if (method == "mh") {
     model <- as_bayes(model, "jaba_mcmc")
+    start <- check_outer_start(model, start, "jaba_mcmc")
     fz <- freeze_adaptive(model, start, control)
     model <- fz$model
     st <- outer_start(model, fz$start, control)$par

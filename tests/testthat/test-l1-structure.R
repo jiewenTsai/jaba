@@ -75,7 +75,8 @@ test_that("unplaced, duplicated, misspelled and unstarted variables are refused 
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "A"), "`log_par` names A")
   expect_error(build(inits = inits, fixed = c("a", "bb"), sr = "theta"), "`fixed` names bb")
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = c("a", "theta")), "subset of `fixed`")
-  expect_error(build(fixed = c("a", "b"), sr = "theta", log_par = "a"), "`a` has missing starting values")
+  # 沒給 inits：從先驗補起始值（之前是錯誤）
+  expect_message(build(fixed = c("a", "b"), sr = "theta", log_par = "a"), "taken from the priors")
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", lower = c(0, 0)), "`lower` has length 2")
   mod <- build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "a")
   expect_true(all(is.finite(mod$obj$fn(mod$obj$par))))

@@ -868,7 +868,8 @@ check_start <- function(par0, log_par) {
   for (v in names(par0)) {
     x <- par0[[v]]
     if (any(is.na(x))) {
-      stop(sprintf("jaba: `%s` has missing starting values; give them in `inits`%s", v,
+      stop(sprintf(paste0("jaba: `%s` has missing starting values; give them in `inits`%s, or write a prior ",
+        "for it in the code (starting values are then taken from the prior)"), v,
         if (v %in% log_par) " (positive, because it is in `log_par`)" else ""), call. = FALSE)
     }
     if (any(!is.finite(x))) {

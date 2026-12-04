@@ -38,6 +38,11 @@ vcov.jaba_fit <- function(object, ...) {
 #' @seealso [jaba_wald()] for a joint test.
 #' @export
 jaba_delta <- function(fit, fun, level = 0.95) {
+  delta_core(fit, fun, level, strict = TRUE)
+}
+
+# strict = FALSE（summary(scale = "original") 用）：依賴沒有 SE 的參數的列，SE 等欄是 NA，而不是停下
+delta_core <- function(fit, fun, level = 0.95, strict = TRUE) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_delta: needs a jaba_fit from jaba_ml()", call. = FALSE)
   if (!is.function(fun)) stop("jaba_delta: `fun` must be a function of the list of estimates", call. = FALSE)
   if (!is.numeric(level) || length(level) != 1 || !is.finite(level) || level <= 0 || level >= 1) {
@@ -52,7 +57,9 @@ jaba_delta <- function(fit, fun, level = 0.95) {
   est <- fun(values_at(fit$par))
   if (is.null(est)) stop("jaba_delta: `fun` returned NULL (a misspelled name, such as v$bb1?)", call. = FALSE)
   if (!is.numeric(est)) stop("jaba_delta: `fun` must return a numeric vector", call. = FALSE)
-  if (length(est) == 0) stop("jaba_delta: `fun` returned no values", call. = FALSE)
+  if (length(est) == 0) {
+    stop("jaba_delta: `fun` returned no values (a misspelled name, such as v$bb1?)", call. = FALSE)
+  }
   if (any(!is.finite(est))) {
     stop("jaba_delta: `fun` is not finite at the estimates (", paste(format(est[!is.finite(est)]), collapse = ", "),
       ")", call. = FALSE)
@@ -68,16 +75,23 @@ jaba_delta <- function(fit, fun, level = 0.95) {
   # 用到的參數（導數不是 0）才需要有共變異；其他參數的 NA 不影響
   used <- which(colSums(abs(jac)) > 0)
   bad <- used[!vapply(used, \(k) all(is.finite(v[k, used])), logical(1))]
-  if (length(bad) > 0) {
+  if (length(bad) > 0 && strict) {
     stop(sprintf(paste0("jaba_delta: `fun` depends on %s, which %s no standard error (see the warnings of ",
       "summary(fit))"), paste(labels[bad], collapse = ", "), if (length(bad) == 1) "has" else "have"), call. = FALSE)
   }
-  cov_g <- jac[, used, drop = FALSE] %*% v[used, used, drop = FALSE] %*% t(jac[, used, drop = FALSE])
+  ok_par <- setdiff(used, bad)
+  cov_g <- jac[, ok_par, drop = FALSE] %*% v[ok_par, ok_par, drop = FALSE] %*% t(jac[, ok_par, drop = FALSE])
+  if (length(bad) > 0) {
+    bad_rows <- rowSums(abs(jac[, bad, drop = FALSE])) > 0
+    cov_g[bad_rows, ] <- NA
+    cov_g[, bad_rows] <- NA
+  }
   dimnames(cov_g) <- list(terms, terms)
   se <- sqrt(pmax(diag(cov_g), 0))
+  se[is.na(diag(cov_g))] <- NA_real_
   crit <- stats::qnorm(1 - (1 - level) / 2)
   # se = 0（fun 不依賴任何估計值）時沒有檢定可做
-  z <- ifelse(se > 0, est / se, NA_real_)
+  z <- ifelse(!is.na(se) & se > 0, est / se, NA_real_)
   out <- data.frame(term = terms, est = est, se = se, z = z, p = 2 * stats::pnorm(-abs(z)),
     lower = est - crit * se, upper = est + crit * se, row.names = NULL)
   attr(out, "cov") <- cov_g
@@ -168,4 +182,55 @@ richardson_jacobian <- function(g, x, labels, h = 1e-4) {
     jac[, k] <- val
   }
   jac
+}
+
+# summary(fit, scale = "original")：BUGS 碼裡每個估計的元素一列（a[1]、Om[1, 2]、pi[1]、只由參數算出的
+# 確定性變數），delta 法 SE、z、p、Wald 區間。正值參數（log_par）的區間在 log 尺度上算再取 exp，
+# 不對 0 做檢定（0 在邊界上）；共變異矩陣只列下三角
+original_table <- function(fit, level = 0.95) {
+  model <- fit$model
+  vals0 <- values_function(fit)(as.numeric(fit$par))
+  vals0 <- vals0[vapply(vals0, is.numeric, logical(1))]
+  # 對稱矩陣（pd_par，或由它算出的 Sig <- inverse(Om)）只列下三角
+  keep <- lapply(names(vals0), \(nm) {
+    x <- vals0[[nm]]
+    k <- !is.na(as.vector(x))
+    is_sym <- length(dim(x)) == 2 && nrow(x) == ncol(x) && nrow(x) > 1 && !anyNA(x) &&
+      (nm %in% model$layers$pd_par || isTRUE(all.equal(x, t(x), tolerance = 1e-10, check.attributes = FALSE)))
+    if (is_sym) k <- k & as.vector(row(x) >= col(x))
+    k
+  })
+  names(keep) <- names(vals0)
+  labels <- unlist(lapply(names(vals0), \(nm) {
+    x <- vals0[[nm]]
+    lab <- if (length(x) == 1 && is.null(dim(x))) {
+      nm
+    } else if (is.null(dim(x)) || length(dim(x)) == 1) {
+      sprintf("%s[%d]", nm, seq_along(x))
+    } else {
+      ix <- arrayInd(seq_along(x), dim(x))
+      sprintf("%s[%s]", nm, apply(ix, 1, paste, collapse = ", "))
+    }
+    lab[keep[[nm]]]
+  }))
+  flat <- function(v) {
+    out <- unlist(lapply(names(vals0), \(nm) as.vector(v[[nm]])[keep[[nm]]]))
+    stats::setNames(out, labels)
+  }
+  d <- delta_core(fit, flat, level, strict = FALSE)
+  jac <- attr(d, "jacobian")
+  # 常數（例如 lam[1, 2] <- 0）不列
+  d <- d[rowSums(abs(jac)) > 0, , drop = FALSE]
+  var_of <- sub("\\[.*$", "", d$term)
+  pos <- var_of %in% model$layers$log_par & d$est > 0 & !is.na(d$se)
+  crit <- stats::qnorm(1 - (1 - level) / 2)
+  d$lower[pos] <- d$est[pos] * exp(-crit * d$se[pos] / d$est[pos])
+  d$upper[pos] <- d$est[pos] * exp(crit * d$se[pos] / d$est[pos])
+  d$z[var_of %in% model$layers$log_par] <- NA_real_
+  d$p[var_of %in% model$layers$log_par] <- NA_real_
+  names(d)[names(d) == "term"] <- "par"
+  rownames(d) <- NULL
+  attr(d, "jacobian") <- NULL
+  attr(d, "cov") <- NULL
+  d
 }
