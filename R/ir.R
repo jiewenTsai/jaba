@@ -13,7 +13,7 @@
 # 整個模式：decls、vars（變數表：dims、data、defined）、order（宣告的計算順序）、
 #   列層級的圖（gid0、def、reads、edges，見 ir_assemble()）
 #
-# bugs_ir() 還沒處理（明確報錯）：多變量分配、T() 截斷、dinterval。這些走 nimble_ir()。
+# bugs_ir() 還沒處理（明確報錯）：多變量分配。這些走 nimble_ir()。
 
 # base R 4.4 才有 %||%；DESCRIPTION 要求 R >= 4.1
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -312,18 +312,28 @@ ir_read_decl <- function(item, k, env, targets) {
     rhs <- call(ir_link_inverse[[as.character(lhs[[1]])]], rhs)
     lhs <- lhs[[2]]
   }
-  if (op == "~" && is.call(rhs) && as.character(rhs[[1]]) %in% c("T", "I", "dinterval")) {
-    stop(sprintf("jaba: %s() is not handled by the jaba front end yet", as.character(rhs[[1]])), call. = FALSE)
+  # 截斷 T(分配, 下界, 上界)：和 nimble 一樣標準化成分配加 lower_、upper_ 兩個引數，缺的界是 -Inf、Inf
+  truncated <- op == "~" && is.call(rhs) && identical(rhs[[1]], as.name("T"))
+  bounds <- NULL
+  if (truncated) {
+    if (length(rhs) != 4) stop(sprintf("jaba: T() needs a distribution and two bounds: %s", deparse1(st)), call. = FALSE)
+    missing_bound <- \(b) identical(b, quote(expr = ))
+    bounds <- list(lower_ = if (missing_bound(rhs[[3]])) -Inf else rhs[[3]],
+      upper_ = if (missing_bound(rhs[[4]])) Inf else rhs[[4]])
+    rhs <- rhs[[2]]
+  }
+  if (op == "~" && is.call(rhs) && identical(rhs[[1]], as.name("I"))) {
+    stop(sprintf("jaba: write the bounds as T(): %s", deparse1(st)), call. = FALSE)
   }
   type <- if (op == "~") "stoch" else "determ"
   dist <- NA_character_
   if (type == "stoch") {
     sd <- standardize_dist(rhs)
     dist <- sd$dist
-    rhs <- as.call(c(list(as.name(dist)), sd$args))
+    rhs <- as.call(c(list(as.name(dist)), sd$args, bounds))
   }
   grid <- ir_loop_grid(item$loops, env)
-  ir_decl(k, type, lhs, rhs, dist, FALSE, st, grid, env, targets)
+  ir_decl(k, type, lhs, rhs, dist, truncated, st, grid, env, targets)
 }
 
 # 變數表：資料（data 裡有）或未知數。未知數的維度：inits 有就照它，否則取各軸用到的最大索引

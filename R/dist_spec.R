@@ -40,6 +40,8 @@ dist_spec <- list(
   dflat = list(pos = character(), canon = character(), alt = list()),
   dhalfflat = list(pos = character(), canon = character(), alt = list()),
   ddirch = list(pos = "alpha", canon = "alpha", alt = list()),
+  # 設限資料：c ~ dinterval(t, cut)。不是密度，由 censor_lines()（build.R）換成區間機率
+  dinterval = list(pos = c("t", "c"), canon = c("t", "c"), alt = list()),
   # jaba 自己的分配（見 densities.R 的 jaba_only_dists）
   dordlogit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
   dordprobit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),

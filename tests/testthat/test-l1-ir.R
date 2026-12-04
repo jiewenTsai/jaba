@@ -225,9 +225,25 @@ test_that("unsupported constructs give clear errors", {
       x ~ dnorm(0, 1)
     }
   }), list()), "more than once")
-  expect_error(bugs_ir(quote({
-    x ~ T(dnorm(0, 1), 0, )
-  }), list()), "T\\(\\) is not handled")
+})
+
+test_that("T() and dinterval() are standardized as in nimble", {
+  ir <- bugs_ir(quote({
+    for (i in 1:N) y[i] ~ T(dnorm(mu, sd = s), 0, )
+    for (i in 1:N) w[i] ~ T(dgamma(2, rate = r), lo[i], hi)
+    for (i in 1:N) {
+      cc[i] ~ dinterval(t[i], cut[i, 1:2])
+      t[i] ~ dweib(2, lambda)
+    }
+  }), list(N = 3, lo = c(0, 1, 2), hi = 9, cut = matrix(1:6, 3), y = c(1, 2, 3), cc = c(0, 1, 2)))
+  value_of <- \(v) ir$decls[[match(v, vapply(ir$decls, `[[`, character(1), "target"))]]
+  expect_true(value_of("y")$truncated)
+  expect_identical(value_of("y")$valueExpr, quote(dnorm(mean = mu, sd = s, lower_ = 0, upper_ = Inf)))
+  expect_identical(value_of("w")$valueExpr, quote(dgamma(shape = 2, scale = 1 / r, lower_ = lo[i], upper_ = hi)))
+  expect_false(value_of("cc")$truncated)
+  expect_identical(value_of("cc")$valueExpr, quote(dinterval(t = t[i], c = cut[i, 1:2])))
+  # 截斷界裡的 lo[i] 是 w 的讀取：界是資料也要記在參考裡
+  expect_true("lo" %in% vapply(value_of("w")$refs, `[[`, character(1), "var"))
 })
 
 test_that("a parameter without a prior gets its dimensions from inits", {
