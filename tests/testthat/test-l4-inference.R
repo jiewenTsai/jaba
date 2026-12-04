@@ -111,3 +111,63 @@ test_that("the quadrature memory estimate counts grid evaluations and warns when
   local_mocked_bindings(available_memory_gb = function() 1e-6)
   expect_warning(quad_memory_check(model, 10), "may need about")
 })
+
+fit_both_tapes <- function(code, dat, ...) {
+  model <- jaba(code, dat, ...)
+  withr::local_options(jaba.quad_tape = "expand")
+  fit_e <- jaba_ml(model)
+  withr::local_options(jaba.quad_tape = "atomic")
+  fit_a <- jaba_ml(model)
+  list(expand = fit_e, atomic = fit_a)
+}
+
+test_that("the memory-saving (atomic) quadrature tape gives the expanded tape's fit", {
+  skip_if_not_installed("withr")
+  set.seed(8)
+  n <- 120
+  th <- matrix(rnorm(n * 2), n, 2)
+  load <- c(1, 1, 1, 0, 0, 0)
+  eta <- outer(th[, 1], load) + outer(th[, 2], 1 - load)
+  y <- matrix(findInterval(eta + rlogis(n * 6), c(-0.5, 0.5)) + 1, n, 6)
+  code <- nimble::nimbleCode({
+    for (i in 1:N) {
+      z1[i] ~ dnorm(0, sd = 1)
+      z2[i] ~ dnorm(r * z1[i], sd = 1)
+      for (j in 1:3) {
+        y[i, j] ~ dordlogit(a[j] * z1[i], cut[j, 1:2])
+      }
+      for (j in 4:6) {
+        y[i, j] ~ dordlogit(a[j] * z2[i], cut[j, 1:2])
+      }
+    }
+  })
+  fits <- fit_both_tapes(code, list(y = y, N = n), latent = list(sr = c("z1", "z2")), sr_adaptive = 5)
+  expect_equal(fits$atomic$quad_tape, "atomic")
+  expect_equal(fits$atomic$nll, fits$expand$nll, tolerance = 1e-6)
+  expect_equal(unname(fits$atomic$par), unname(fits$expand$par), tolerance = 1e-4)
+})
+
+test_that("the atomic tape is not used under a Laplace layer", {
+  skip_if_not_installed("withr")
+  set.seed(9)
+  n_s <- 10
+  n <- 60
+  school <- rep(seq_len(n_s), length.out = n)
+  y <- matrix(rbinom(n * 4, 1, 0.5), n, 4)
+  code <- nimble::nimbleCode({
+    for (k in 1:S) {
+      v[k] ~ dnorm(0, sd = sv)
+    }
+    for (i in 1:N) {
+      theta[i] ~ dnorm(v[school[i]], sd = 1)
+      for (j in 1:J) {
+        y[i, j] ~ dbern(ilogit(theta[i] - b[j]))
+      }
+    }
+  })
+  model <- jaba(code, list(y = y, N = n, J = 4, S = n_s, school = school),
+    latent = list(sr = "theta", random = "v"), sr_adaptive = 5)
+  withr::local_options(jaba.quad_tape = "atomic")
+  expect_warning(fit <- jaba_ml(model), "Laplace layer")
+  expect_equal(fit$quad_tape, "expand")
+})

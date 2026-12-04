@@ -403,6 +403,9 @@ adaptive_obj <- function(model, par, q) {
   # 資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
   # 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
   m <- model$nimble
+  if (identical(model$quad_tape, "atomic")) {
+    return(adaptive_obj_atomic(model, par, q, lap, lp, rnd, hess, start, pos, mode))
+  }
   n_dep <- vapply(sr, \(v) {
     nodes <- m$expandNodeNames(v)
     length(m$getDependencies(nodes[m$isStoch(nodes)][1], dataOnly = TRUE))
@@ -457,13 +460,20 @@ quad_memory_evals <- function(model, q) {
 # 估計前先粗估求積要多少記憶體，超過可用記憶體的一半就警告（TMB 記憶體不夠時不報錯，只回 NaN）。
 # 每次格點計算的位元組數是實測的：沒有 Laplace 層時約 1.3 KB（二維 dordlogit），每多一個 Laplace 變數
 # 約加 7 到 10 KB（外面那層 Laplace 要對隨機效果錄 Hessian），取 9 KB。d07（3 個 Laplace 變數，10 點）估 7.6 GB，實測 8 GB
-quad_memory_check <- function(model, q) {
+quad_memory_estimate <- function(model, q) {
   evals <- tryCatch(quad_memory_evals(model, q), error = function(e) NA_real_)
-  if (!is.finite(evals)) return(NA_real_)
   per_eval <- 1500 + 9000 * length(model$layers$random)
-  gb <- evals * per_eval / 2^30
   avail <- available_memory_gb()
-  limit <- if (is.finite(avail)) 0.5 * avail else 8
+  list(gb = evals * per_eval / 2^30, per_eval = per_eval, avail = avail, limit = if (is.finite(avail)) 0.5 * avail else 8)
+}
+
+quad_memory_check <- function(model, q) {
+  est <- quad_memory_estimate(model, q)
+  gb <- est$gb
+  if (!is.finite(gb)) return(NA_real_)
+  per_eval <- est$per_eval
+  avail <- est$avail
+  limit <- est$limit
   if (gb > limit) {
     q_ok <- q
     while (q_ok > 2 && tryCatch(quad_memory_evals(model, q_ok - 1), error = function(e) Inf) * per_eval / 2^30 > limit) {
@@ -492,6 +502,136 @@ available_memory_gb <- function() {
   if (length(vals) == 0) Inf else min(vals)
 }
 
+# 適應性求積的 atomic 版：把「整個模式在一個格點上的逐單位對數概似」錄成一個 atomic（只錄一次），
+# 每個格點呼叫一次。磁帶裡只有一份模式加上每個格點的輸入輸出，不再是 q^d 份展開的運算，
+# 記憶體因此和點數幾乎無關（代價：每筆資料在單位的完整 q^d 格點上計算，沒有依資料排序省下的部分）。
+# sr 值在每一輪固定（中心 + L x_t 是常數），所以 sr 不再是參數；random 仍用 Laplace。
+# TMB 把 atomic 當成稠密的：有 random（Laplace）時太慢，只在沒有 Laplace 層時使用（atomic_ok()）
+adaptive_obj_atomic <- function(model, par, q, lap, lp, rnd, hess, start, pos, mode) {
+  lay <- model$layers
+  sr <- lay$sr
+  m <- model$nimble
+  ul <- unit_labels(m, sr, character(), model$idx)
+  n_unit <- ul$n_unit
+  k_sr <- length(ul$elem_unit)
+  h_sr <- hess[pos, pos]
+  gh <- gh_rule(q)
+  dims <- tabulate(ul$elem_unit, n_unit)
+  grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
+    d <- as.integer(d)
+    x <- as.matrix(expand.grid(rep(list(gh$nodes), d)))
+    lw <- rowSums(matrix(log(gh$weights)[as.matrix(expand.grid(rep(list(seq_len(q)), d)))], ncol = d))
+    list(x = x, lc = lw - rowSums(stats::dnorm(x, log = TRUE)), ref = which.max(lw))
+  })
+  n_t <- max(vapply(grids, \(g) nrow(g$x), integer(1)))
+  u_mat <- matrix(mode, k_sr, n_t)
+  log_c <- matrix(-Inf, n_unit, n_t)
+  ref <- integer(n_unit)
+  log_det <- numeric(n_unit)
+  elems <- split(seq_len(k_sr), factor(ul$elem_unit, levels = seq_len(n_unit)))
+  for (b in seq_len(n_unit)) {
+    g <- grids[[as.character(dims[b])]]
+    n_b <- nrow(g$x)
+    log_c[b, seq_len(n_b)] <- g$lc
+    ref[b] <- g$ref
+    e <- elems[[b]]
+    h_b <- as.matrix(h_sr[e, e])
+    l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
+    log_det[b] <- sum(log(diag(l_b)))
+    u_mat[e, seq_len(n_b)] <- mode[e] + l_b %*% t(g$x)
+  }
+  # atomic 的輸入：非 sr 參數（外層 + random，攤平成向量）接上 sr 的值
+  nm_other <- setdiff(names(start), sr)
+  len_other <- lengths(start[nm_other])
+  off_other <- cumsum(c(0, len_other))
+  sr_len <- lengths(start[sr])
+  sr_off <- cumsum(c(0, sr_len))
+  n_other <- sum(len_other)
+  f_unit <- model$make_unit_f(ul$unit_gid, n_unit)
+  unpack <- function(v) {
+    "[<-" <- RTMB::ADoverload("[<-")
+    pl <- start
+    for (j in seq_along(nm_other)) {
+      val <- RTMB::AD(start[[nm_other[j]]])
+      val[] <- v[off_other[j] + seq_len(len_other[j])]
+      pl[[nm_other[j]]] <- val
+    }
+    for (j in seq_along(sr)) {
+      val <- RTMB::AD(start[[sr[j]]])
+      val[] <- v[n_other + sr_off[j] + seq_len(sr_len[j])]
+      pl[[sr[j]]] <- val
+    }
+    pl
+  }
+  # 目前的外層值與 random 的眾數
+  cur <- lap$env$parList(par, lp)
+  v_other <- unlist(lapply(nm_other, \(k) as.vector(cur[[k]])), use.names = FALSE)
+  tape <- RTMB::MakeTape(function(v) f_unit(unpack(v)), c(v_other, u_mat[, 1]))
+  # a_ref：目前值下每個單位最大的一項，只是避免 exp 溢位的常數
+  ll_now <- vapply(seq_len(n_t), \(t) tape(c(v_other, u_mat[, t]))[seq_len(n_unit)], numeric(n_unit))
+  a_now <- log_c + matrix(ll_now, n_unit, n_t)
+  a_ref <- a_now[cbind(seq_len(n_unit), ref)]
+  at <- tape$atomic()
+  inc <- is.finite(log_c)
+  lc0 <- ifelse(inc, log_c, 0)
+  f_atomic <- function(pars) {
+    v <- do.call(c, lapply(nm_other, \(k) as.vector(pars[[k]])))
+    acc <- 0
+    other <- 0
+    for (t in seq_len(n_t)) {
+      ll_t <- at(c(v, u_mat[, t]))
+      acc <- acc + inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
+      if (t == 1) other <- ll_t[n_unit + 1]
+    }
+    -(sum(log_det + a_ref + log(acc)) + other)
+  }
+  start_other <- start[nm_other]
+  for (k in intersect(lay$random, nm_other)) start_other[[k]][] <- cur[[k]]
+  map <- lap$env$map
+  map <- map[setdiff(names(map), sr)]
+  random <- intersect(lay$random, nm_other)
+  RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
+    silent = TRUE)
+}
+
+# 適應性求積錄成哪一種磁帶：展開（快、記憶體和點數成正比）或 atomic（記憶體小、較慢）。
+# options(jaba.quad_tape = "expand" / "atomic") 可以指定；預設 "auto"：展開的預估超過可用記憶體的一半，
+# 而且模式適合 atomic（沒有 marginalize、沒有 Laplace 層）時才用 atomic
+quad_tape_choice <- function(model, q) {
+  opt <- getOption("jaba.quad_tape", "auto")
+  ok <- atomic_ok(model)
+  if (identical(opt, "atomic")) {
+    if (!ok$ok) {
+      warning("jaba_ml: options(jaba.quad_tape = \"atomic\") is not available for this model (", ok$why,
+        "); using the expanded tape", call. = FALSE)
+      return(list(tape = "expand", gb = NA_real_))
+    }
+    return(list(tape = "atomic", gb = NA_real_))
+  }
+  if (identical(opt, "expand")) return(list(tape = "expand", gb = quad_memory_check(model, q)))
+  est <- quad_memory_estimate(model, q)
+  if (is.finite(est$gb) && est$gb > est$limit && ok$ok) {
+    message(sprintf(paste0("jaba_ml: the expanded quadrature tape (%d points per dimension) may need about %.1f GB; ",
+      "using the memory-saving tape instead (slower; options(jaba.quad_tape = \"expand\") to override)"), q, est$gb))
+    return(list(tape = "atomic", gb = est$gb))
+  }
+  list(tape = "expand", gb = quad_memory_check(model, q))
+}
+
+atomic_ok <- function(model) {
+  lay <- model$layers
+  if (length(lay$marginalize) > 0) return(list(ok = FALSE, why = "it has `marginalize` variables"))
+  if (isTRUE(model$bayes)) return(list(ok = FALSE, why = "it was built with bayes = TRUE"))
+  if (is.null(model$make_unit_f)) return(list(ok = FALSE, why = "it was not built from BUGS code"))
+  if (any(lay$sr %in% names(model$obj$env$map))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
+  # 有 Laplace 層時不用：TMB 把 atomic 當成稠密的，內層 Newton 每一步都要穿過整個模式。
+  # 實測（2 維 dordlogit、300 人、30 校的 Laplace）每次 fn + gr 41.9 秒（展開 0.85 秒），記憶體也沒有比較少
+  if (length(lay$random) > 0) {
+    return(list(ok = FALSE, why = "it has a Laplace layer (`random`), where the memory-saving tape is about 50 times slower"))
+  }
+  list(ok = TRUE, why = "")
+}
+
 # jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
 adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6, check_q = TRUE) {
   t0 <- proc.time()[["elapsed"]]
@@ -509,7 +649,9 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
 
   ll_path <- numeric()
   prev <- -Inf
-  mem_gb <- quad_memory_check(model, model$sr_adaptive)
+  choice <- quad_tape_choice(model, model$sr_adaptive)
+  model$quad_tape <- choice$tape
+  mem_gb <- choice$gb
   for (r in seq_len(max_rounds)) {
     m_r <- base
     m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
@@ -587,6 +729,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   fit$model$laplace_obj <- model$obj
   fit$adaptive_path <- ll_path
   fit$quad_memory_gb <- mem_gb
+  fit$quad_tape <- model$quad_tape
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
 }

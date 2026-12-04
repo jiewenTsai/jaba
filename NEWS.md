@@ -12,6 +12,15 @@
   weight (pseudo-ML, adaptive Gauss–Hermite per unit), with sandwich SEs in
   `summary()` and `vcov()`. Weights of 1 give the ML fit (`lmer` to 1e-6);
   integer weights give the same fit as duplicated clusters.
+- Memory-saving quadrature tape: when the expanded adaptive-quadrature tape
+  would not fit in memory and the model has no Laplace layer, jaba records
+  the whole model at one grid point once (an RTMB atomic) and calls it at
+  every grid point, instead of expanding every point into the tape. Same
+  −logLik and estimates; for a 2-D ordinal CFA with 3000 persons and 15
+  points the peak memory drops from 2.9 to 0.4 GB. Choose with
+  `options(jaba.quad_tape = "auto" | "expand" | "atomic")`. Under a Laplace
+  layer it is not used: TMB treats the atomic as dense, which made each
+  evaluation about 50 times slower in a test.
 - Adaptive quadrature estimates its memory before fitting and warns when the
   estimate exceeds half the available memory (`MemAvailable`, `ulimit -v`),
   naming a number of points that fits. The estimate counts the data
