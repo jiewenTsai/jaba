@@ -1,4 +1,4 @@
-# jaba (development version)
+# jaba 0.4.0 (2026-12-04)
 
 New estimator (2026-12-04):
 

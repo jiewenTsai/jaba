@@ -723,7 +723,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   if (length(half) > 0) {
     stop(sprintf(paste0("jaba: %s %s used in the model but %s no prior, while other elements of %s do. ",
       "Without a prior it would be held at its inits value. Give every element a prior (for example in a loop), ",
-      "or pass the known elements as data"), paste(head(half, 5), collapse = ", "),
+      "or pass the known elements as data"), paste(utils::head(half, 5), collapse = ", "),
       if (length(half) > 1) "are" else "is", if (length(half) > 1) "have" else "has",
       paste(unique(sub("\\[.*$", "", half)), collapse = ", ")), call. = FALSE)
   }
@@ -736,7 +736,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   if (length(half_d) > 0) {
     stop(sprintf(paste0("jaba: %s %s used in the model but never defined, while other elements of %s are ",
       "defined with <-. Undefined elements would be 0. Define every element that is used (for example in a ",
-      "loop), or pass the known elements as data"), paste(head(half_d, 5), collapse = ", "),
+      "loop), or pass the known elements as data"), paste(utils::head(half_d, 5), collapse = ", "),
       if (length(half_d) > 1) "are" else "is", paste(unique(sub("\\[.*$", "", half_d)), collapse = ", ")),
       call. = FALSE)
   }
@@ -1069,7 +1069,7 @@ marg_mask <- function(m, mp, mz, data) {
   if (any(bad_obs)) {
     stop(sprintf(paste0("jaba: observed values of `%s` must be %s; found %s"), mz$z,
       if (isTRUE(mz$multi)) "0 or 1" else sprintf("class numbers 1 to %d", mz$n_class),
-      paste(head(unique(zv[bad_obs]), 5), collapse = ", ")), call. = FALSE)
+      paste(utils::head(unique(zv[bad_obs]), 5), collapse = ", ")), call. = FALSE)
   }
   mask <- matrix(0, mz$n_grp, mz$n_class)
   grp <- mz$label[mz$z_gid]
