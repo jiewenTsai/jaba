@@ -6,7 +6,7 @@
 #
 # 目前處理：巢狀迴圈（內層範圍可依賴外層變數）、多重與巢狀索引（a[item[k]]）、
 # 左邊的連結函數、dist_spec.R 的參數化。
-# 還沒處理（明確報錯）：遞迴宣告、索引裡的範圍（x[1:3]）、多變量分配、T() 截斷、dinterval。
+# 還沒處理（明確報錯）：索引裡的範圍（x[1:3]）、多變量分配、T() 截斷、dinterval。
 # 階段計畫見 research/frontend 分支的 design/frontend/README.md。
 
 # base R 4.4 才有 %||%；DESCRIPTION 要求 R >= 4.1
@@ -19,21 +19,67 @@ ir_link_inverse <- c(logit = "ilogit", log = "exp", probit = "iprobit", cloglog 
 #'
 #' @param code A `nimbleCode()` / `quote()` object (a `{` call).
 #' @param data Named list of data and constants (both are read the same way).
-#' @return list(decls, vars, order).
+#' @return list(decls, vars, order, gid0, def, edges). See ir_row_graph().
 #' @noRd
 bugs_ir <- function(code, data) {
   if (is.call(code) && identical(code[[1]], as.name("model"))) code <- code[[2]]
   env <- list2env(data, parent = baseenv())
   flat <- ir_flatten(code)
   decls <- lapply(seq_along(flat), \(k) ir_read_decl(flat[[k]], k, env))
-  targets <- vapply(decls, `[[`, character(1), "target")
   vars <- ir_var_table(decls, data)
   decls <- lapply(decls, \(d) {
     d$kind <- if (d$op == "<-") "det" else if (vars[[d$target]]$data) "lik" else "prior"
     d
   })
-  ir_check_single_definition(decls, vars)
-  list(decls = decls, vars = vars, order = ir_decl_order(decls), targets = targets)
+  graph <- ir_row_graph(decls, vars)
+  c(list(decls = decls, vars = vars, order = ir_decl_order(decls)), graph)
+}
+
+# 列層級的圖：每個宣告的第 r 列是一個「列」，全域編號 gid = gid0[k] + r。
+# 不經 nimble 的逐節點展開，全部用索引欄向量化算：
+# - def[[v]]：變數 v 每個元素（行優先線性位置）由哪一列定義，資料或沒定義的元素是 NA
+# - edges：列 → 列的邊（from 的值被 to 用到），去掉重複；只連宣告的列，資料與常數不是列
+ir_row_graph <- function(decls, vars) {
+  n_rows <- vapply(decls, `[[`, integer(1), "n_rows")
+  gid0 <- c(0L, cumsum(n_rows))[seq_along(decls)]
+  def <- list()
+  for (k in seq_along(decls)) {
+    d <- decls[[k]]
+    v <- d$target
+    n_elem <- prod(vars[[v]]$dims)
+    if (is.null(def[[v]])) def[[v]] <- rep(NA_integer_, n_elem)
+    lin <- ir_linear_index(d$refs[[1]]$cols, vars[[v]]$dims) %||% rep(1L, d$n_rows)
+    if (anyDuplicated(lin) || any(!is.na(def[[v]][lin]))) {
+      stop(sprintf("jaba: some elements of `%s` are defined more than once", v), call. = FALSE)
+    }
+    def[[v]][lin] <- gid0[k] + seq_len(d$n_rows)
+  }
+  edge_list <- lapply(seq_along(decls), \(k) {
+    d <- decls[[k]]
+    to <- gid0[k] + seq_len(d$n_rows)
+    # 有索引的參考（第 1 個是左邊，跳過）
+    from_idx <- lapply(d$refs[-1], \(r) {
+      if (is.null(def[[r$var]])) return(NULL)
+      lin <- ir_linear_index(r$cols, vars[[r$var]]$dims)
+      cbind(def[[r$var]][lin], to)
+    })
+    # 沒有索引的名稱是純量（BUGS 的向量一定要寫索引）
+    from_bare <- lapply(intersect(ir_bare_names(d$args), names(def)), \(v) cbind(def[[v]][1], to))
+    do.call(rbind, c(from_idx, from_bare))
+  })
+  edges <- do.call(rbind, edge_list)
+  if (is.null(edges)) edges <- matrix(integer(0), 0, 2)
+  edges <- unique(edges[!is.na(edges[, 1]), , drop = FALSE])
+  list(gid0 = gid0, def = def, edges = data.frame(from = edges[, 1], to = edges[, 2]))
+}
+
+# 運算式裡不在 [ ] 前面的變數名稱（函數名稱不算）
+ir_bare_names <- function(e) {
+  if (is.list(e)) return(unique(unlist(lapply(e, ir_bare_names))))
+  if (is.name(e)) return(as.character(e))
+  if (!is.call(e)) return(character())
+  parts <- if (identical(e[[1]], as.name("["))) as.list(e)[-(1:2)] else as.list(e)[-1]
+  unique(unlist(lapply(parts, ir_bare_names)))
 }
 
 # { } 與 for 攤平：每個敘述帶著外層迴圈的 (變數, 範圍式) 清單
@@ -118,11 +164,8 @@ ir_read_decl <- function(item, k, env) {
     })
     r
   })
+  # 自我遞迴（x[t] ~ dnorm(x[t - 1], 1)）可以：同一宣告內的列之間有邊（見 ir_row_graph()）
   uses <- setdiff(unique(unlist(lapply(rhs_exprs, all.vars))), loop_vars)
-  if (target %in% uses) {
-    stop(sprintf("jaba: recursive declarations (%s) are not handled by the jaba front end yet", deparse1(st)),
-      call. = FALSE)
-  }
   list(id = k, op = op, target = target, link = link, dist = dist$dist, args = rhs_exprs,
     loop_vars = loop_vars, n_rows = n_rows, grid = grid, refs = refs, uses = uses, text = deparse1(st))
 }
@@ -149,18 +192,6 @@ ir_var_table <- function(decls, data) {
   stats::setNames(rows, all_vars)
 }
 
-# 每個元素只能定義一次（BUGS 是宣告式的）
-ir_check_single_definition <- function(decls, vars) {
-  for (v in unique(vapply(decls, `[[`, character(1), "target"))) {
-    ds <- Filter(\(d) d$target == v, decls)
-    lin <- unlist(lapply(ds, \(d) ir_linear_index(d$refs[[1]]$cols, vars[[v]]$dims) %||% rep(1L, d$n_rows)))
-    if (anyDuplicated(lin)) {
-      stop(sprintf("jaba: some elements of `%s` are defined more than once", v), call. = FALSE)
-    }
-  }
-  invisible(TRUE)
-}
-
 # 各軸的索引欄 → 行優先的線性位置（和 R 陣列一致）
 ir_linear_index <- function(cols, dims) {
   if (length(cols) == 0) return(NULL)
@@ -181,7 +212,7 @@ ir_decl_order <- function(decls) {
   ordered <- integer()
   remaining <- det
   while (length(remaining) > 0) {
-    ready <- vapply(remaining, \(d) all(!d$uses %in% setdiff(det_target, done)), logical(1))
+    ready <- vapply(remaining, \(d) all(!d$uses %in% setdiff(det_target, c(done, d$target))), logical(1))
     if (!any(ready)) stop("jaba: the deterministic declarations form a cycle", call. = FALSE)
     ordered <- c(ordered, vapply(remaining[ready], `[[`, integer(1), "id"))
     done <- c(done, vapply(remaining[ready], `[[`, character(1), "target"))

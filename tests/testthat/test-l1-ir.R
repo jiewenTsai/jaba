@@ -15,6 +15,34 @@ ir_param_value <- function(m, d, expr, r) {
   eval(expr, c(as.list(d$grid[r, , drop = FALSE]), vals), list2env(vec_fun, parent = baseenv()))
 }
 
+# nimble 的節點圖，收合成只連 IR 也有的節點：經過 lifted_* 等中間節點的邊接起來
+nimble_edges <- function(m, keep_names) {
+  mp <- m$modelDef$maps
+  nm <- mp$graphID_2_nodeName
+  vf <- mp$edgesFrom
+  vt <- mp$edgesTo
+  for (pass in 1:10) {
+    mid <- unique(vf[!nm[vf] %in% keep_names])
+    out <- vf %in% mid
+    if (!any(out)) break
+    into <- vt %in% mid
+    parents <- split(vf[into], vt[into])
+    new_from <- unlist(lapply(which(out), \(e) parents[[as.character(vf[e])]]))
+    new_to <- unlist(lapply(which(out), \(e) rep(vt[e], length(parents[[as.character(vf[e])]]))))
+    vf <- c(vf[!out], new_from)
+    vt <- c(vt[!out], new_to)
+  }
+  keep <- nm[vt] %in% keep_names
+  unique(paste(nm[vf[keep]], "->", nm[vt[keep]]))
+}
+
+expect_ir_edges_match_nimble <- function(ir, m) {
+  all_names <- as.character(unlist(lapply(ir$decls, ir_node_names)))
+  ours <- paste(all_names[ir$edges$from], "->", all_names[ir$edges$to])
+  expect_gt(length(ours), 0)
+  expect_setequal(ours, nimble_edges(m, all_names))
+}
+
 expect_ir_matches_nimble <- function(code, data, constants = list(), inits = list()) {
   m <- nimble_reference(code, data, constants, inits)
   ir <- bugs_ir(code, c(data, constants))
@@ -28,6 +56,7 @@ expect_ir_matches_nimble <- function(code, data, constants = list(), inits = lis
   expect_setequal(det_nodes, grep("^lifted_", nimble_det, value = TRUE, invert = TRUE))
   data_nodes <- as.character(unlist(lapply(Filter(\(d) d$kind == "lik", ir$decls), ir_node_names)))
   expect_setequal(data_nodes, as.character(m$getNodeNames(dataOnly = TRUE)))
+  expect_ir_edges_match_nimble(ir, m)
   for (d in stoch) {
     nodes <- ir_node_names(d)
     expect_equal(unique(m$getDistribution(nodes)), d$dist)
@@ -135,6 +164,29 @@ test_that("an inner loop range may depend on the outer loop variable", {
   expect_equal(ir$vars$L$dims, c(3L, 3L))
 })
 
+test_that("self-referencing declarations give edges between rows of one declaration", {
+  code <- nimble::nimbleCode({
+    x[1] ~ dnorm(0, sd = 1)
+    for (t in 2:T) {
+      x[t] ~ dnorm(rho * x[t - 1], sd = s)
+    }
+    eta[1] <- 0
+    for (k in 2:K) {
+      eta[k] <- eta[k - 1] + d[k]
+    }
+    for (k in 1:K) {
+      d[k] ~ dnorm(0, 1)
+      y[k] ~ dpois(exp(eta[k] + x[k]))
+    }
+    rho ~ dunif(-1, 1)
+    s ~ dexp(1)
+  })
+  ir <- expect_ir_matches_nimble(code, list(y = c(1, 0, 3, 2)), list(T = 4, K = 4),
+    list(x = c(0.1, -0.2, 0.3, 0), d = c(0, 0.2, -0.1, 0.4), rho = 0.5, s = 0.8))
+  x_rows <- ir$gid0[2] + 1:3
+  expect_true(all(c(x_rows[1], x_rows[2]) %in% ir$edges$from[ir$edges$to %in% x_rows]))
+})
+
 test_that("statement order does not change the IR's computation order", {
   code <- quote({
     y ~ dnorm(mu, sd = 1)
@@ -167,12 +219,6 @@ test_that("unsupported constructs give clear errors", {
   expect_error(bugs_ir(quote({
     x ~ dnorm(0, prec = 1)
   }), list()), "no parameter `prec`")
-  expect_error(bugs_ir(quote({
-    x[1] ~ dnorm(0, 1)
-    for (t in 2:3) {
-      x[t] ~ dnorm(x[t - 1], 1)
-    }
-  }), list()), "recursive")
   expect_error(bugs_ir(quote({
     for (i in 1:2) {
       x ~ dnorm(0, 1)
