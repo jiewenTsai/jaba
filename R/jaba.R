@@ -695,7 +695,8 @@ summary.jaba_fit <- function(object, ...) {
 # 不呼叫 sdreport：它另外重錄帶子並算隨機效果的部分，summary 用不到（TPPCM 2400 人實測占 5 秒）
 cov_from_hessian <- function(h) {
   if (any(!is.finite(h))) return(list(cov.fixed = matrix(NaN, nrow(h), ncol(h)), pdHess = FALSE))
-  ev <- base::eigen(h, symmetric = TRUE, only.values = TRUE)$values
+  h <- real_matrix(h)
+  ev <- tryCatch(base::eigen(h, symmetric = TRUE, only.values = TRUE)$values, error = function(e) NaN)
   cov <- tryCatch(solve(h), error = function(e) matrix(NaN, nrow(h), ncol(h)))
   list(cov.fixed = cov, pdHess = all(is.finite(ev)) && min(ev) > 0)
 }
@@ -800,6 +801,7 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
     }
     h[, k] <- chosen$col
   }
+  h <- real_matrix(h)
   (h + t(h)) / 2
 }
 
@@ -809,6 +811,8 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
 ad_hessian <- function(obj, par) {
   h <- tryCatch(obj$he(par), error = function(e) NULL)
   if (is.null(h) || !all(is.finite(h))) return(NULL)
+  h <- real_matrix(h)
+  if (!all(is.finite(h))) return(NULL)
   (h + t(h)) / 2
 }
 
@@ -1014,4 +1018,16 @@ bugs_text_to_code <- function(text) {
     stop("jaba: the BUGS model text must be one block `model { ... }`", call. = FALSE)
   }
   parsed[[1]]
+}
+
+# Hessian 變成複數矩陣時（kp08、d07 的 summary 實測：base::eigen 改用複數的 zheev 而失敗；
+# 來源未查明，可能是 RTMB 的 AD 值以複數編碼外洩）。虛部全為 0 時取實部，否則當作算不出來
+real_matrix <- function(h) {
+  d <- dim(h)
+  if (is.complex(h)) {
+    # 虛部不是 0：不是數值，是錄帶中的編碼，不能當 Hessian 用
+    if (any(Im(h) != 0)) return(matrix(NaN, d[1], d[2]))
+    h <- Re(h)
+  }
+  matrix(as.numeric(h), d[1], d[2])
 }

@@ -30,15 +30,24 @@ test_that("the Gibbs prior of a discrete parameter is added (non-uniform dcat)",
   expect_equal(jaba:::gibbs_log_prior(md$nimble, "cp"), log(pi1[3]), tolerance = 1e-12)
 })
 
-test_that("marginalize refuses a variable that is also observed", {
+test_that("marginalize sums only the missing classes and refuses a fully observed variable", {
   code <- nimbleCode({
     for (i in 1:N) {
       z[i] ~ dcat(p[1:2])
       y[i] ~ dnorm(m[z[i]], sd = 1)
     }
   })
-  expect_error(jaba(code, data = list(y = rnorm(4), z = c(1, NA, 2, NA)), constants = list(N = 4, p = c(0.5, 0.5)),
-    inits = list(m = c(-1, 1)), fixed = "m", marginalize = "z"), "also in `data`")
+  y <- c(-0.8, 0.3, 1.2, -0.1)
+  z <- c(1, NA, 2, NA)
+  md <- jaba(code, data = list(y = y, z = z), constants = list(N = 4, p = c(0.3, 0.7)),
+    inits = list(m = c(-1, 1)), fixed = "m", marginalize = "z")
+  # 觀測到的人只用自己的類別；缺失的人對兩類加總
+  m_val <- c(-1, 1)
+  lik <- c(0.3 * dnorm(y[1], m_val[1]), 0.3 * dnorm(y[2], m_val[1]) + 0.7 * dnorm(y[2], m_val[2]),
+    0.7 * dnorm(y[3], m_val[2]), 0.3 * dnorm(y[4], m_val[1]) + 0.7 * dnorm(y[4], m_val[2]))
+  expect_equal(md$obj$fn(md$obj$par), -sum(log(lik)), tolerance = 1e-10)
+  expect_error(jaba(code, data = list(y = y, z = c(1, 2, 2, 1)), constants = list(N = 4, p = c(0.3, 0.7)),
+    inits = list(m = c(-1, 1)), fixed = "m", marginalize = "z"), "fully observed")
 })
 
 test_that("a random effect reaching a marginalized block through a deterministic node is refused", {

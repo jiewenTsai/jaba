@@ -220,7 +220,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       dcat_dens <- NULL
       if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
       # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
-      is_ord <- identical(d$distributionName, "dordlogit")
+      is_ord <- d$distributionName %in% c("dordlogit", "dordprobit")
       if (single && is_ord && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
       st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
       value_parts <- if (!is.null(dcat_dens)) {
@@ -366,6 +366,11 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
           ".pz_tot <- Reduce(`+`, .pz)")
         start_line <- "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)"
+      }
+      mask <- marg_mask(m, mp, mz, data)
+      if (!is.null(mask)) {
+        assign(".zmask", mask, envir = cenv)
+        start_line <- c(start_line, "  .lzk <- .lzk + .zmask[, .kz]")
       }
       marg_lines <- c(
         prior_lines,
@@ -668,11 +673,13 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
     }
   }
   # 邊際化的變數若有觀測值，那些人的類別已知，不能再對它加總（之前會靜靜地全部加總）
+  # 邊際化的變數可以部分觀測（缺失的類別預測變項）：觀測到的單位只取那一類（見 marg_mask()）。
+  # 全部觀測到時沒有東西可加總
   obs_marg <- intersect(marginalize, names(data))
-  if (length(obs_marg) > 0) {
-    stop(sprintf(paste0("jaba: `marginalize` variable %s is also in `data`. Observed classes cannot be summed ",
-      "over; remove it from `data`, or, for known classes (Mplus KNOWNCLASS), use a separate observed variable ",
-      "in the class probabilities"), paste(obs_marg, collapse = ", ")), call. = FALSE)
+  full_marg <- obs_marg[vapply(obs_marg, \(v) !anyNA(data[[v]]), logical(1))]
+  if (length(full_marg) > 0) {
+    stop(sprintf(paste0("jaba: `marginalize` variable %s is fully observed in `data`, so there is nothing to sum ",
+      "over; remove it from `marginalize`"), paste(full_marg, collapse = ", ")), call. = FALSE)
   }
   main <- layers[c("fixed", "random", "sr", "marginalize")]
   for (a in 1:3) {
@@ -706,6 +713,19 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
     stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",
       "at its inits value. Put it in `fixed`, `random`, `sr` or `marginalize`, or pass it in `constants` ",
       "if it is meant to be known"), paste(loose, collapse = ", ")), call. = FALSE)
+  }
+  # 只有部分元素有先驗的變數（b[1] ~ dnorm(...)，但模型也用到 b[2]）：沒有先驗的元素不是節點，
+  # 會靜靜地固定在 inits 的值，印出來卻還是「estimated」
+  rhs_only <- setdiff(m$getNodeNames(includeRHSonly = TRUE), m$getNodeNames())
+  rhs_only <- rhs_only[!m$isData(rhs_only)]
+  rhs_var <- sub("\\[.*$", "", rhs_only)
+  half <- rhs_only[rhs_var %in% intersect(placed, stoch_vars)]
+  if (length(half) > 0) {
+    stop(sprintf(paste0("jaba: %s %s used in the model but %s no prior, while other elements of %s do. ",
+      "Without a prior it would be held at its inits value. Give every element a prior (for example in a loop), ",
+      "or pass the known elements as data"), paste(head(half, 5), collapse = ", "),
+      if (length(half) > 1) "are" else "is", if (length(half) > 1) "have" else "has",
+      paste(unique(sub("\\[.*$", "", half)), collapse = ", ")), call. = FALSE)
   }
   invisible(TRUE)
 }
@@ -980,4 +1000,25 @@ call_args <- function(e) {
   args <- as.list(e)[-1]
   if (length(args) == 0) return(args)
   args[as.character(args) != ""]
+}
+
+# 部分觀測的邊際化變數：觀測到的單位只保留和觀測值相符的類別（聯合狀態）。
+# 回傳 n_grp × n_class 的 0／-1e12 矩陣，加在每一類的 log 項上；沒有觀測值時回傳 NULL。
+# 用很大的有限負數而不是 -Inf：兩個 -Inf 做 logspace_add 在帶子上是 NaN
+marg_mask <- function(m, mp, mz, data) {
+  zv_all <- data[[mz$z]]
+  if (is.null(zv_all) || all(is.na(zv_all))) return(NULL)
+  nodes <- mp$graphID_2_nodeName[mz$z_gid]
+  zv <- as.vector(zv_all)[node_index(m, mz$z, nodes)]
+  mask <- matrix(0, mz$n_grp, mz$n_class)
+  grp <- mz$label[mz$z_gid]
+  for (j in which(!is.na(zv))) {
+    if (isTRUE(mz$multi)) {
+      bad <- mz$state_tab[, mz$attr_of[j]] != zv[j]
+    } else {
+      bad <- seq_len(mz$n_class) != zv[j]
+    }
+    mask[grp[j], bad] <- -1e12
+  }
+  mask
 }

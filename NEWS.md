@@ -13,6 +13,24 @@
   parameters (such as `cut` built from gaps) and hides jaba's helper
   variables.
 - `bench/books/`: the 28 textbook and paper examples written in jaba.
+- `tutorials/blimp/`: chapters 4–7 of the Blimp 4 User's Guide (78
+  examples) rewritten in BUGS for jaba, as a Quarto book comparing jaba with
+  Blimp's posterior medians. Fixes from that work:
+  - `dordprobit(eta, cut[1:K])`: ordered probit (Blimp's ORDINAL), the same
+    way as `dordlogit`. Matches `ordinal::clm(link = "probit")`.
+  - A partly observed discrete variable (`d[i] ~ dbern(...)` or `dcat` with
+    `NA`s) used as a predictor is summed over its classes for the missing
+    units only. It used to stop with "also in `data`".
+  - A missing value nothing depends on (a missing `dbern` outcome, say) is
+    skipped instead of being made latent.
+  - A vector whose prior covers only some elements (`b[1] ~ dnorm(...)` with
+    `b[2]` also used) stops with a message; the other elements used to be
+    held at their starting values while printed as estimated.
+  - Automatic layers no longer split the latent variables of one unit between
+    quadrature and Laplace (Blimp 6.12 gave a wrong −logLik with gradient
+    1e11); Laplace on top of quadrature is kept for higher-level effects.
+  - A complex Hessian from RTMB is taken as real when its imaginary part is
+    0, and otherwise gives `NaN` standard errors instead of a LAPACK error.
 
 - Simple interface: `jaba_ml(code, data, latent = "theta")` builds and fits
   in one call (also `jaba_elgm()`, `jaba_mcmc()`). One list holds data and

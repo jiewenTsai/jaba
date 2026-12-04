@@ -87,6 +87,11 @@ vec_dist <- list(
   },
   # 向量化版：每個切點一個引數（長度 1 或和 x 一樣長，例如 cut[item, k]）
   dordlogit_cols = function(x, eta, ...) ordlogit_cols(x, eta, ...),
+  # 序位 probit（Blimp 的 ORDINAL）：F = pnorm
+  dordprobit = function(x, eta, cut) {
+    do.call(ordprobit_cols, c(list(x, eta), lapply(seq_along(cut), \(k) cut[k])))
+  },
+  dordprobit_cols = function(x, eta, ...) ordprobit_cols(x, eta, ...),
   # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
   dcat_sum_one = function(x, prob) {
     p <- prob[x]
@@ -185,6 +190,8 @@ vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
 jaba_only_dists <- list(
   dordlogit = list(BUGSdist = "dordlogit(eta, cut)", discrete = TRUE, range = c(1, Inf),
     types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
+  dordprobit = list(BUGSdist = "dordprobit(eta, cut)", discrete = TRUE, range = c(1, Inf),
+    types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
   dshash = list(BUGSdist = "dshash(mu, sigma, nu, tau)",
     types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "nu = double(0)", "tau = double(0)")),
   dald = list(BUGSdist = "dald(mu, sigma, tau)",
@@ -214,6 +221,31 @@ ensure_jaba_dists <- function(code) {
 
 # nimbleFunction 版本（nimble 剖析與 simulate 用；jaba 的目標函數用上面的 vec_dist）
 jaba_nimble_fns <- list(
+  dordprobit = function() list(
+    d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
+                                             log = integer(0, default = 0)) {
+      returnType(double(0))
+      k_max <- length(cut) + 1
+      if (x < 1 | x > k_max) {
+        if (log) return(-Inf)
+        return(0)
+      }
+      p_up <- 1
+      if (x < k_max) p_up <- pnorm(cut[x] - eta, 0, 1)
+      p_lo <- 0
+      if (x > 1) p_lo <- pnorm(cut[x - 1] - eta, 0, 1)
+      if (log) return(log(p_up - p_lo))
+      return(p_up - p_lo)
+    }),
+    r = nimble::nimbleFunction(run = function(n = integer(0), eta = double(0), cut = double(1)) {
+      returnType(double(0))
+      u <- runif(1, 0, 1)
+      k <- 1
+      for (j in 1:length(cut)) {
+        if (u > pnorm(cut[j] - eta, 0, 1)) k <- j + 1
+      }
+      return(k)
+    })),
   dordlogit = function() list(
     d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
                                              log = integer(0, default = 0)) {
@@ -326,6 +358,36 @@ ordlogit_cols <- function(x, eta, ...) {
       a <- at(cuts[[k]], sel) - e
       b <- at(cuts[[k - 1]], sel) - e
       val <- RTMB::logspace_sub(a, b) - RTMB::logspace_add(0 * a, a) - RTMB::logspace_add(0 * b, b)
+    }
+    out[sel] <- val
+  }
+  if (any(!x %in% seq_len(k_max))) out[!x %in% seq_len(k_max)] <- -Inf
+  out
+}
+
+# 序位 probit 的對數機率：log F 用 pnorm(log.p = TRUE)，中間類別 log(F(a) - F(b)) 用 logspace_sub
+ordprobit_cols <- function(x, eta, ...) {
+  "[<-" <- RTMB::ADoverload("[<-")
+  cuts <- list(...)
+  k_max <- length(cuts) + 1
+  n <- max(length(x), length(eta))
+  x <- rep_len(as.numeric(x), n)
+  at <- function(v, sel) if (length(v) == 1) v[rep(1, length(sel))] else v[sel]
+  out <- RTMB::AD(numeric(n))
+  for (k in seq_len(k_max)) {
+    sel <- which(x == k)
+    if (length(sel) == 0) next
+    e <- at(eta, sel)
+    if (k == 1) {
+      a <- at(cuts[[1]], sel) - e
+      val <- RTMB::pnorm(a, log.p = TRUE)
+    } else if (k == k_max) {
+      b <- at(cuts[[k_max - 1]], sel) - e
+      val <- RTMB::pnorm(-b, log.p = TRUE)
+    } else {
+      a <- at(cuts[[k]], sel) - e
+      b <- at(cuts[[k - 1]], sel) - e
+      val <- RTMB::logspace_sub(RTMB::pnorm(a, log.p = TRUE), RTMB::pnorm(b, log.p = TRUE))
     }
     out[sel] <- val
   }

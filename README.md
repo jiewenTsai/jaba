@@ -313,6 +313,7 @@ mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
 Densities that BUGS does not have are built in; jaba registers them with nimble the first time the code uses them:
 
 - `y ~ dordlogit(eta, cut[1:K])`: the ordered logit (see "Ordinal data" below).
+- `y ~ dordprobit(eta, cut[1:K])`: the ordered probit, P(y ≥ k + 1) = Φ(eta − cut[k]); otherwise the same as `dordlogit`.
 - `s ~ dpc_sd(u, alpha)`, `tau ~ dpc_prec(u, alpha)`: PC priors for a standard deviation or a precision with P(SD > u) = alpha (the defaults when no prior is written).
 
 - `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.

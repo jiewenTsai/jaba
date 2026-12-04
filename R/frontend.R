@@ -47,7 +47,16 @@ unknown_vars <- function(m, data_names) {
   vars <- vars[!startsWith(vars, "lifted_")]
   # downstream：經過其他未知量也算（例如 tau → u → y），超參數才不會漏掉
   affects <- vapply(vars, \(v) length(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE)) > 0, logical(1))
-  vars[affects]
+  vars <- vars[affects]
+  # 部分觀測的變數：只有缺失元素被其他資料依賴時（缺失的共變量、中介變項）才是潛在的。
+  # 沒有下游的缺失結果（y[i] 是 NA，沒有別的節點用到它）直接略過，它的密度積分為 1
+  partly <- intersect(vars, data_names)
+  leaf_only <- vapply(partly, \(v) {
+    miss <- stoch_unobserved(m, v)
+    length(miss) > 0 &&
+      length(m$getDependencies(miss, self = FALSE, dataOnly = TRUE, downstream = TRUE)) == 0
+  }, logical(1))
+  setdiff(vars, partly[leaf_only])
 }
 
 stoch_unobserved <- function(m, v) {
@@ -111,6 +120,27 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     }, numeric(1))
     for (v in cont[order(info)]) {
       if (unit_dim(c(sr, v)) <= 2) sr <- c(sr, v) else random <- c(random, v)
+    }
+    # Laplace 疊在求積上只適合上一層的效果：學校效果 u[j] 把同一校好幾個學生的 theta[i] 連進同一個單位。
+    # random 的變數 v 若連到求積變數 s，卻沒有讓 s 的多個元素落在同一單位，v 和 s 是同一層、同一單位裡的
+    # 潛在變數，被拆成兩種方法，求積的重新置中會失敗（Blimp 6.12：梯度 1e11、-logLik 錯）。
+    # 這時把 s 也交給 Laplace，重複到沒有變動
+    per_unit <- function(vars, s) {
+      ul <- unit_labels(m, vars, marginalize, idx[vars])
+      max(tabulate(ul$elem_unit[seq_along(idx[[s]])]))
+    }
+    n_unit_of <- function(vars) unit_labels(m, vars, marginalize, idx[vars])$n_unit
+    repeat {
+      moved <- character()
+      for (v in random) {
+        for (s in setdiff(sr, moved)) {
+          connected <- n_unit_of(c(s, v)) < n_unit_of(s) + n_unit_of(v)
+          if (connected && per_unit(c(s, v), s) <= per_unit(s, s)) moved <- c(moved, s)
+        }
+      }
+      if (length(moved) == 0) break
+      sr <- setdiff(sr, moved)
+      random <- c(random, moved)
     }
     if (length(sr) > 0) sr_adaptive <- sr_points
     # 每單位超過 2 維的變數（例如每人 4 個時間點的 AR(1) 效果）只能用 Laplace：提醒它可能不準

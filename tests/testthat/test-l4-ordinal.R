@@ -83,3 +83,28 @@ test_that("jaba(method = ) estimates in one step and checks its arguments", {
   b1_mean <- post$summary$mean[post$summary$par == "b1"]
   expect_equal(b1_mean, 2.50, tolerance = 0.05)
 })
+
+# dordprobit（序位 probit，Blimp 的 ORDINAL）：參考值是 ordinal::clm(link = "probit")
+test_that("dordprobit log probabilities sum to one and match pnorm differences", {
+  cut <- c(-1, 0.5, 2)
+  eta <- c(-3, 0, 0.7, 9)
+  lp <- sapply(1:4, \(k) ordprobit_cols(rep(k, 4), eta, cut[1], cut[2], cut[3]))
+  expect_equal(rowSums(exp(lp)), rep(1, 4))
+  cum <- cbind(0, pnorm(outer(eta, cut, \(e, c) c - e)), 1)
+  expect_equal(exp(lp[1:3, ]), (cum[, -1] - cum[, -5])[1:3, ], tolerance = 1e-10)
+  expect_true(all(is.finite(lp)))
+})
+
+test_that("dordprobit with fixed effects equals clm with a probit link", {
+  dat <- wine_dat()
+  code <- nimbleCode({
+    for (i in 1:N) {
+      y[i] ~ dordprobit(b1 * temp[i] + b2 * contact[i], cut[1:4])
+    }
+  })
+  fit <- suppressMessages(jaba_ml(code, dat))
+  expect_equal(-fit$nll, -85.7611483648, tolerance = 1e-6)
+  v <- jaba_values(fit)
+  expect_equal(c(v$b1, v$b2), c(1.4993745784, 0.8677435389), tolerance = 1e-4)
+  expect_equal(as.vector(v$cut), c(-0.7732627288, 0.7360214898, 2.0446804639, 2.9413449823), tolerance = 1e-4)
+})
