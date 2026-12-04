@@ -1,0 +1,3 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","model"
+"ml",3017.51070376717,2.48,0,0.000132,437,102,"7.2a"
+"ml",3013.50485820251,2.17,0,0.000297,437,102,"7.2b"

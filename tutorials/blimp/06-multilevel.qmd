@@ -1,0 +1,1280 @@
+# 6 Multilevel Model Examples
+
+```{r}
+#| label: setup-ch06
+#| include: false
+source("R/blimp_helpers.R")
+
+# Blimp script(s) of an example, printed as a fenced block (read from the .imp at render time)
+blimp_block <- function(ex, ks = 1) {
+  for (k in ks) {
+    cat("```\n", blimp_script(ex, k), "\n```\n\n", sep = "")
+  }
+}
+
+# Frozen comparison table and fit summary of an example
+show_tab <- function(tag) {
+  tab <- utils::read.csv(file.path("results", paste0(tag, ".csv")), check.names = FALSE)
+  knitr::kable(tab, digits = 3)
+}
+show_fit <- function(tag) {
+  fit <- utils::read.csv(file.path("results", paste0(tag, "_fit.csv")), check.names = FALSE)
+  knitr::kable(fit, digits = 4)
+}
+```
+
+This chapter rewrites the multilevel examples of the Blimp guide. Variables
+carry a suffix for their level: `_i` for level 1 (observations or repeated
+measures), `_j` for level 2 (clusters or persons) and `_k` for level 3. In
+the equations a superscript $c$ marks a variable centred at its grand mean and
+a superscript $w$ marks a level-1 variable centred at its *latent* cluster
+mean.
+
+Three facts shape every jaba version below.
+
+- **Random effects are latent variables of the cluster.** A random intercept
+  `u[j] ~ dnorm(0, sd = tau)` has an unknown SD, so jaba integrates it out.
+  When one cluster has one or two such effects and nothing else ties the
+  clusters together, jaba uses adaptive quadrature; with more effects per
+  cluster, or nested levels, it uses the Laplace approximation. For a linear
+  model with normal errors the Laplace approximation is exact.
+- **Incomplete predictors get a model.** As in Blimp's factored regression,
+  every incomplete predictor has its own `~` line; its missing values become
+  latent and are integrated out together with the random effects of their
+  cluster. jaba does not impute, so `NIMPS`, `SAVE` and `FCS` have no
+  counterpart: the same analysis model is fitted with the missing values
+  integrated out.
+- **Group-mean centring uses a latent mean.** Blimp's `CENTER: groupmean`
+  centres a level-1 predictor at its *latent* cluster mean. In BUGS this is a
+  random intercept in the predictor's own model, `x[i] ~ dnorm(m1[cl[i]], sd =
+  s_x)`, and the analysis model uses `x[i] - m1[cl[i]]`. Grand-mean centring
+  of an incomplete variable uses the mean parameter of its model.
+
+The comparisons are maximum likelihood (`jaba_ml()`) against Blimp's
+posterior median; `diff_sd` is the difference in units of Blimp's posterior
+SD. Variance components are compared on the variance scale. Their posteriors
+are right-skewed, so the posterior median usually lies above the ML estimate
+by a fraction of a posterior SD; this is the most common source of
+`|diff_sd| > 0.3` below. Where a Blimp output has no estimates (6.19, 6.23,
+6.24, 6.25) the table says so.
+
+Examples: 6.1 random intercepts · 6.2 FCS imputation · 6.3 random
+coefficients · 6.4 multilevel SEM · 6.5 priors for random-effect covariances ·
+6.6 residuals · 6.7 heterogeneous within-cluster variance · 6.8 location-scale
+model · 6.9 random effects predicting a level-2 outcome · 6.10 latent
+contextual effect · 6.11 cross-level interaction · 6.12–6.14 multilevel
+mediation · 6.15 two-level growth · 6.16–6.17 three-level growth · 6.18
+two-level MIMIC · 6.19 sampling weights · 6.20 partially nested design · 6.21
+discrete-time survival · 6.22–6.24 dynamic SEM · 6.25 meta-analysis.
+
+## 6.1 Two-Level Regression With Random Intercepts
+
+This example fits a random-intercept regression whose predictors sit at both
+levels; three of them are incomplete, one of them (`d1_i`) binary.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + \beta_1 x_{1ij}^c + \beta_2 x_{2ij}^c + \beta_3 d_{1ij}^c
++ \beta_4 x_{3j}^c + \beta_5 d_{2j} + \varepsilon_{ij},\qquad
+b_{0j} \sim N(0, \sigma^2_{b_0}),\; \varepsilon_{ij} \sim N(0, \sigma^2_\varepsilon)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.1")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_1.R
+```
+
+### How the pieces map
+
+- `CLUSTERID` → the index `cl[i]` and a random intercept `b0[j] ~ dnorm(0, sd = tau_y)`.
+- Incomplete `x3_j` (level 2) → `x3[j] ~ dnorm(...)` with one value per
+  cluster; its missing values are latent at the cluster level.
+- Incomplete `x1_i` → a normal model with its own random intercept `u_x1[j]`;
+  `mu_x1` is its grand mean, used for `CENTER: grandmean`.
+- `ORDINAL: d1_i` (binary, incomplete) → `dbern(phi(...))` with a random
+  intercept (probit). **jaba gap:** the missing values of a partly observed
+  discrete variable cannot be summed by `marginalize` (jaba refuses a
+  `marginalize` variable that is also data), and `marginalize` refuses blocks
+  that contain Laplace random effects. The rows with `d1_i` missing are
+  therefore written by hand as a two-component mixture over $d_1 \in \{0,1\}$,
+  passed to the likelihood through the "zeros trick" (`zeros[i] ~ dpois(C -
+  log L_i)`); when `x1_i` is also missing in such a row it is integrated
+  analytically (normal–normal).
+- `FIXED: x2_i d2_j` → complete covariates, no model.
+- Layers chosen by jaba: Laplace for `b0`, `u_x1`, `x3`; quadrature for the
+  missing `x1`, `y` and for `u_d1`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_1")
+show_fit("ex6_1")
+```
+
+All regression coefficients agree within 0.05 posterior SD. The
+random-intercept variance is lower under ML (3.27 against a median of 4.22);
+with only 29 clusters its posterior is long-tailed (95% interval 2.2–8.5), so
+this is the expected ML–median gap. `d1_i` is centred at its observed
+proportion, not at a model-based mean; this moves only the intercept.
+
+## 6.2 Two-Level Fully Conditional Specification Multiple Imputation
+
+Blimp's FCS imputes the incomplete variables without an analysis model; the
+analysis model of 6.1 is then fitted to each of 20 imputed data sets and the
+results are pooled.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.2")
+```
+
+### jaba version
+
+jaba has no imputation step. The model-based analysis of the same model is
+the fit of 6.1; the script below reads that fit and pools Blimp's saved
+imputations (`imps.dat`) with `lme4::lmer()` (REML) and Rubin's rules, as the
+guide's R script does with `mitml`.
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_2.R
+```
+
+### How the pieces map
+
+- `FCS`, `NIMPS`, `SAVE` → none. The missing values are integrated out in the
+  likelihood of the analysis model (6.1) instead of being imputed.
+- The pooled MI estimates serve as the reference; `blimp_sd` is the pooled
+  standard error (within + (1 + 1/m) between).
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_2")
+```
+
+The coefficients from jaba's single model-based fit agree with the pooled
+imputation estimates within 0.09 standard errors. Pooled variance components
+have no Rubin standard error; they are listed for size only.
+
+## 6.3 Two-Level Regression With Random Coefficients
+
+A random slope is added for `x1_i`, which is centred at its latent cluster
+mean.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + (\beta_1 + b_{1j}) x_{1ij}^w + \beta_2 x_{2ij}^c
++ \beta_3 x_{3j}^c + \beta_4 d_j + \varepsilon_{ij},\qquad
+(b_{0j}, b_{1j})' \sim N_2(\mathbf 0, \boldsymbol\Sigma_b)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.3", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_3.R
+```
+
+### How the pieces map
+
+- `| x1_i` → `b1[j]`. The correlated pair $(b_{0j}, b_{1j})$ is written as
+  `b0[j] ~ dnorm(0, sd = tau0)` and `b1[j] ~ dnorm(k10 * b0[j], sd = tau1c)`,
+  an unconstrained form of the bivariate normal; the script converts it back
+  to variances and the covariance.
+- `CENTER: groupmean = x1_i` → `m1[j] <- mu_x1 + ... + u_x1[j]`, the latent
+  cluster mean of `x1`, and `x1[i] - m1[cl[i]]` in the analysis model.
+- `CENTER: grandmean = x2_i x3_j` → `x2[i] - mu_x2`, `x3[j] - mu_x3`, with the
+  means taken from the predictor models. `x2_i` depends on the within and
+  between parts of `x1_i` and has its own random intercept.
+- `NIMPS`, `savelatent` (6.3b) → none; the table adds the estimates pooled
+  from Blimp's 6.3b imputations (`mi_pooled`).
+- Layers: each cluster carries `b0`, `b1`, `u_x1`, `u_x2`, a possibly missing
+  `x3` and the missing level-1 values, so the cluster effects go to Laplace.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_3")
+show_fit("ex6_3")
+```
+
+Fixed effects and means agree within 0.2 posterior SD, and with the pooled
+imputation estimates. The two random-effect variances are 0.34–0.44 SD below
+the posterior medians, as expected for skewed variance posteriors.
+
+## 6.4 Two-Level SEM With Random Coefficients
+
+The model of 6.3 is written as a multilevel SEM: the cluster intercept and
+slope are latent variables with their own level-2 regressions.
+
+$$
+y_{ij} = \beta_{0j} + \beta_{1j} x_{1ij}^w + \beta_2 x_{2ij}^c + \varepsilon_{ij},\quad
+\beta_{0j} = \gamma_{00} + \gamma_{01} x_{3j}^c + \gamma_{02} d_j + b_{0j},\quad
+\beta_{1j} = \gamma_{10} + b_{1j}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.4")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_4.R
+```
+
+### How the pieces map
+
+- `LATENT: level2id = beta0_j beta1_j` → `beta0[j]`, `beta1[j]` with
+  distributions whose means are the level-2 regressions.
+- `beta0_j ~~ beta1_j` → `beta1[j]` regressed on the residual of `beta0[j]`
+  (coefficient `k10`).
+- `y_i ~ 1@beta0_j x1_i@beta1_j` → `beta0[cl[i]] + beta1[cl[i]] * (x1[i] -
+  m1[cl[i]])`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_4")
+show_fit("ex6_4")
+```
+
+The −logLik equals that of 6.3 (11497.62), as it should for the same model in
+another parameterisation. Agreement with Blimp's SEM output is as in 6.3.
+
+## 6.5 Inspecting Priors
+
+Blimp offers several priors for random-effect covariance matrices (`prior1`,
+`prior2` default, `prior3`) and a "separation" form with phantom variables.
+The guide fits a random-slope model under each and compares.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + (\beta_1 + b_{1j}) x_{1ij}^w + \beta_2 x_{2ij}^c + \varepsilon_{ij}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.5", 1:4)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_5.R
+```
+
+### How the pieces map
+
+- `OPTIONS: prior1/prior2/prior3`, `use_phantom` → no counterpart under ML,
+  which uses no priors. jaba fits once; the table sets the one ML fit beside
+  each Blimp run. Under `jaba(..., method = "bayes")` the prior on each SD is
+  jaba's PC prior unless written in BUGS.
+- The unconstrained form `b1[j] ~ dnorm(k10 * b0[j], sd = tau1c)` plays the
+  role of Blimp's separation strategy: variances and the correlation are
+  separate parameters.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_5")
+show_fit("ex6_5")
+```
+
+The ML estimates are closest to the `prior3` run (all |diff_sd| ≤ 0.14).
+Under `prior1` the slope variance is 0.039 against 0.018 for ML, three
+posterior SDs apart: that prior adds a unit amount to the covariance matrix,
+which is large next to a slope variance of 0.02. This reproduces the point of
+the Blimp example: with a small variance component the prior matters.
+
+## 6.6 Inspecting Residuals
+
+Blimp saves imputed random effects and level-1 residuals so that their
+distributions can be checked.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.6")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_6.R
+```
+
+### How the pieces map
+
+- `savelatent`, `saveresidual` → jaba does not draw random effects. It keeps
+  the Laplace conditional modes (the empirical Bayes predictions) of `b0` and
+  `b1`, read from `fit$model$obj$env$parList()` after evaluating the objective
+  at the estimate. Level-1 residuals are computed for rows with `y`, `x1` and
+  `x2` observed.
+- The skewness and excess kurtosis are computed for these predictions and,
+  for Blimp, averaged over the 20 imputed data sets.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_6")
+```
+
+The two are not the same quantity: conditional modes are shrunken toward 0,
+imputed values are draws with full variance. Both show near-symmetric random
+intercepts and level-1 residuals with somewhat heavy tails; the slope modes
+have larger kurtosis than Blimp's draws, as shrinkage pulls most clusters to
+0.
+
+## 6.7 Heterogeneous Within-Cluster Variation
+
+The residual variance of the level-1 model differs across clusters. Following
+Kasim and Raudenbush, the log variance is normal across clusters.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + (\beta_1 + b_{1j}) x_{1ij}^w + \beta_2 x_{2ij}^c
++ \beta_3 x_{3j}^c + \beta_4 d_j + \varepsilon_{ij},\quad
+\varepsilon_{ij} \sim N(0, \sigma^2_j),\quad \ln \sigma^2_j = \omega_0 + w_j,\; w_j \sim N(0, \tau^2_w)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.7")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_7.R
+```
+
+### How the pieces map
+
+- `OPTIONS: hev` → a third cluster effect `w[j] ~ dnorm(0, sd = tau_w)` and
+  `sd = exp(0.5 * (omega0 + w[j]))` in the outcome line.
+- Blimp's summaries of the cluster variances (quartiles, mean) follow from the
+  log-normal: $Q_p = \exp(\omega_0 + z_p \tau_w)$, mean $= \exp(\omega_0 +
+  \tau_w^2/2)$. Blimp's "heterogeneity index" is not computed.
+- Layers: Laplace for all cluster effects.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_7")
+show_fit("ex6_7")
+```
+
+The coefficients agree within 0.1 SD. The spread of the cluster variances is
+smaller under ML ($\tau^2_w$ = 0.40; Blimp's quartiles imply about 0.49), so
+the lower quartile is higher and the upper quartile lower than Blimp's
+medians (0.5–0.7 SD). The random-slope variance, already small, is 0.9 SD
+below the posterior median. The final gradient (1.2e-3) is slightly above
+jaba's 1e-3 guideline.
+
+## 6.8 Location-Scale Model
+
+The log residual variance of each cluster is now a latent variable with its
+own predictor, correlated with the random intercept and slope, and the
+level-1 variance also depends on `x1_i`.
+
+$$
+\begin{aligned}
+y_{ij} &= \beta_{0j} + \beta_{1j} x_{1ij}^w + \beta_2 x_{2ij}^c + \varepsilon_{ij},\quad
+\ln \sigma^2_{\varepsilon_{ij}} = \gamma_{0j} + \lambda_1 x_{1ij}^w \\
+\beta_{0j} &= \beta_0 + \beta_3 x_{3j}^c + \beta_4 d_j + b_{0j},\quad
+\beta_{1j} = \beta_1 + b_{1j},\quad
+\gamma_{0j} = \gamma_0 + \gamma_2 d_j + g_{0j}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.8")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_8.R
+```
+
+### How the pieces map
+
+- `LATENT: level2id = beta0_j beta1_j logvar_j` and the three covariances →
+  a chain of conditional normals `b0`, `b1 | b0`, `w | b0, b1`; the script
+  rebuilds the 3 × 3 covariance matrix as $L D L'$.
+- `var(y_i) ~ 1@logvar_j x1_i` → `sd = exp(0.5 * (logvar[j] + lambda1 *
+  (x1[i] - m1[j])))`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_8")
+show_fit("ex6_8")
+```
+
+Coefficients and covariances agree within 0.25 SD. The three variances of
+the cluster effects are 0.6–0.8 SD below the posterior medians (for example
+0.41 against 0.47 for the log-variance), the ML–median pattern seen
+throughout this chapter, which is stronger here because each cluster has only
+about 20 observations to inform its variance.
+
+## 6.9 Random Effects Predicting a Level-2 Outcome
+
+The cluster intercepts and slopes of the 6.4 model predict a level-2 outcome.
+
+$$
+y_{2j} = \gamma_0 + \gamma_1 \beta_{0j} + \gamma_2 \beta_{1j} + \gamma_3 x_{3j}^c + r_j
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.9", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_9.R
+```
+
+### How the pieces map
+
+- `distal.outcome: y2_j ~ beta0_j beta1_j x3_j` → `y2[j] ~ dnorm(c0 + c1 *
+  beta0[j] + c2 * beta1[j] + c3 * (x3[j] - mu_x3), sd = s_y2)`.
+- `RANDOMEFFECT` (6.9a) uses the residuals $b_{0j}, b_{1j}$ instead of
+  $\beta_{0j}, \beta_{1j}$. The slopes are the same; the intercept and the
+  `x3_j` coefficient of 6.9a are computed from the 6.9b parameterisation
+  (`c0_a`, `c3_a`). This is exact apart from the `d_j` term in $\beta_{0j}$,
+  which 6.9a leaves out.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_9")
+show_fit("ex6_9")
+```
+
+The distal-outcome coefficients agree within 0.06 SD in both
+parameterisations; the rest of the model behaves as in 6.4.
+
+## 6.10 Latent Contextual Effect
+
+`x_i` is split into a within part (centred at the latent cluster mean) and a
+between part (the latent cluster mean itself); the contextual effect is the
+difference of the two slopes.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + (\beta_w + b_{1j})(x_{ij} - \mu_{x_j}) + \beta_b (\mu_{x_j} - \mu_x) + \varepsilon_{ij},
+\qquad \text{contextual} = \beta_b - \beta_w
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.10")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_10.R
+```
+
+### How the pieces map
+
+- `x_i.mean` → `mx[j] <- mu_x + u_x[j]`, a latent variable (not the observed
+  cluster mean), so the between slope is corrected for the unreliability of
+  small-cluster means.
+- `PARAMETERS: contextual = beta_b - beta_w` → a deterministic node
+  `contextual <- beta_b - beta_w`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_10")
+show_fit("ex6_10")
+```
+
+Fixed effects, the contextual effect and the predictor model agree within
+0.12 SD; the two random-effect variances are 0.19 and 0.36 SD below the
+posterior medians (skewness again).
+
+## 6.11 Cross-Level Interaction Effect
+
+The level-1 slope of `x_i` depends on the level-2 moderator `m_j`. The guide
+writes the model as a mixed model (6.11a) and as a multilevel SEM (6.11b).
+
+$$
+\begin{aligned}
+y_{ij} &= \beta_{0j} + \beta_{1j} x_{ij}^w + \varepsilon_{ij},\quad
+\beta_{0j} = \beta_0 + \beta_2 m_j^c + b_{0j},\quad
+\beta_{1j} = \beta_1 + \beta_3 m_j^c + b_{1j}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.11", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_11.R
+```
+
+### How the pieces map
+
+- `x_i*m_j` → the product `(x[i] - mx[j]) * (m[j] - mu_m)`; `m_j` is
+  incomplete, with its own model, and its missing values are integrated out.
+- `SIMPLE: x_i | m_j` → the slopes at $m_j = \mu_m \pm 1$ SD, computed from
+  the estimates with the model SD of `m_j`.
+- Layers: quadrature for `b0`, `b1`; Laplace for `u_x`, missing `x` and `m`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_11")
+show_fit("ex6_11")
+```
+
+Coefficients and simple slopes agree within 0.1 SD of both Blimp runs. The
+two random-effect variances are well below the posterior medians (−0.4 and
+−0.8 SD): with 105 clusters of six observations they are weakly identified
+and their posteriors are wide (the 95% interval for the intercept variance is
+0.15–2.46).
+
+## 6.12 1-1-1 Mediation With Random Slopes
+
+All three variables are measured at level 1 and each path varies over
+clusters; the average indirect effect includes the covariance of the $a$ and
+$b$ paths.
+
+$$
+\begin{aligned}
+x_{ij} &= \mu_{x_j} + \varepsilon_{x_{ij}},\quad
+m_{ij} = \mu_{m_j} + \alpha_j (x_{ij} - \mu_{x_j}) + \varepsilon_{m_{ij}},\\
+y_{ij} &= \mu_{y_j} + \beta_j (m_{ij} - \mu_{m_j}) + \tau'_j (x_{ij} - \mu_{x_j}) + \varepsilon_{y_{ij}},\qquad
+E(\alpha_j \beta_j) = \mu_\alpha \mu_\beta + \sigma_{\alpha\beta}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.12")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_12.R
+```
+
+### How the pieces map
+
+- `LATENT: level2id = xmean_j mmean_j ymean_j alpha_j beta_j tau_j` → six
+  cluster-level latent variables; `alpha_j ~~ beta_j` → `beta[j]` regressed on
+  `alpha[j]`.
+- `ab = alpha_mean * beta_mean + ab_cov` → computed from the estimates.
+- Layers: all latent variables in Laplace, set with `latent = list(random =
+  ...)`. **jaba issue:** the automatic choice put `ymean`, `tau` and `alpha`
+  in adaptive quadrature and the rest in Laplace; the quadrature could not be
+  re-centred and the fit stopped with convergence code 1 and a gradient of
+  1e11, at a −logLik (3906.11) that is not a valid likelihood value.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_12")
+show_fit("ex6_12")
+```
+
+All parameters, including the indirect effect (0.029 vs 0.030), agree within
+0.26 SD, except the slope variance of $\tau'$ (−0.48 SD), whose posterior is
+piled up near 0.
+
+## 6.13 1-1-1 Mediation With Moderated Paths
+
+A level-2 moderator `w_j` predicts the cluster mean of the mediator and the
+$a$ path; indirect effects are evaluated at $w$ = mean and ± 1 SD.
+
+$$
+\mu_{m_j} = \mu_m + \gamma_1 w_j^c + u_{m_j},\qquad
+\alpha_j = \mu_\alpha + \gamma_2 w_j^c + u_{\alpha_j}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.13")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_13.R
+```
+
+### How the pieces map
+
+- `1 -> ... w_j` and `CENTER: grandmean = w_j` → `w[j] ~ dnorm(mu_w, sd =
+  s_w)`; incomplete `w_j` is integrated out.
+- `alpha_j ~ 1@alpha_mean w_j@product` → `alpha[j] ~ dnorm(mu_alpha + product
+  * (w[j] - mu_w), ...)`.
+- `ab_low`, `ab_med`, `ab_high` → computed with `s_w` (the model SD of `w`).
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_13")
+show_fit("ex6_13")
+```
+
+The three conditional indirect effects agree within 0.1 SD. The moderator
+itself does not: Blimp's posterior of the variance of `w_j` has median 37 and
+SD 111, while jaba's ML variance is 16.5, close to the 16.3 that Blimp
+reports for the same variable in 6.11. Blimp's larger `w_j` scale shrinks the
+two slopes on `w_j` (`g_mw` 0.12 vs 0.22, `product` 0.030 vs 0.044). This
+looks like a poorly mixing chain for `w_j` in this Blimp run (its N_Eff is
+moderate but the SD is far larger than in 6.11), not a difference in the
+model.
+
+## 6.14 Within- and Between-Level Mediation
+
+The within-cluster mediation of 6.12 is combined with a between-cluster
+mediation among the latent cluster means.
+
+$$
+\mu_{m_j} = I_m + \alpha_b \mu_{x_j} + u_{m_j},\qquad
+\mu_{y_j} = I_y + \beta_b \mu_{m_j} + \tau'_b \mu_{x_j} + u_{y_j},\qquad
+ab_b = \alpha_b \beta_b
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.14")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_14.R
+```
+
+### How the pieces map
+
+- `level2.mediation` → the means of `mmean[j]` and `ymean[j]` are regressions
+  on the other latent means.
+- The rest is as in 6.12 (all latent variables in Laplace).
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_14")
+show_fit("ex6_14")
+```
+
+Every parameter agrees within 0.32 SD. The between-level paths have wide,
+skewed posteriors (105 clusters), which accounts for the larger values of
+`diff_sd` there.
+
+## 6.15 Two-Level Linear Growth Model
+
+Repeated measures are nested in persons; the person-level group indicator
+moderates the intercept and the growth rate.
+
+$$
+y_{ij} = (\beta_0 + b_{0j}) + (\beta_1 + b_{1j}) \text{time}_{ij} + \beta_2 d_j + \beta_3 \text{time}_{ij} d_j + \varepsilon_{ij}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.15")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_15.R
+```
+
+### How the pieces map
+
+- `NOMINAL: d_j` (two categories) → a 0/1 dummy.
+- `| time_i` → correlated `b0[j]`, `b1[j]`; two effects per person, so jaba
+  uses adaptive quadrature (10 points per dimension).
+- `SIMPLE: time_i | d_j` → intercept and slope for `d_j = 1` from the
+  estimates.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_15")
+show_fit("ex6_15")
+```
+
+Agreement is within 0.05 SD for all coefficients and simple effects, and
+within 0.36 SD for the variance components.
+
+## 6.16 Three-Level Growth Model
+
+Repeated measures are nested in persons, who are nested in level-3 clusters.
+6.16a has a random intercept and slope at both levels; 6.16b keeps only the
+intercept at level 3.
+
+$$
+y_{ijk} = (\beta_0 + b_{0jk} + b_{0k}) + (\beta_1 + b_{1jk} + b_{1k})\text{time}_{ijk}
++ \beta_2 d_k + \beta_3 \text{time}_{ijk} d_k + \varepsilon_{ijk}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.16", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_16.R
+```
+
+### How the pieces map
+
+- `CLUSTERID: level2id level3id` → two index vectors, `l2[i]` and `l3[i]`, and
+  two sets of random effects.
+- `| 1[level2id] 1[level3id] time_i[level2id]` (6.16b) → leave out `c1[k]`.
+- Layers: every level-3 cluster ties together all random effects of its
+  persons, so all random effects go to Laplace (`latent = list(random =
+  ...)`). **jaba issue:** the automatic choice (quadrature for the person
+  effects, Laplace for the level-3 effects) ran out of memory under a 4 GB
+  limit (`std::bad_alloc` while taping), without the memory warning that
+  jaba gives for mixed `sr`/`random` designs.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_16")
+show_fit("ex6_16")
+```
+
+Fixed effects agree within 0.15 SD, level-2 variances within 0.2 SD. The
+level-3 variances (29 clusters) are 0.5–0.7 SD below the posterior medians,
+the expected gap for a variance estimated from few clusters.
+
+## 6.17 Three-Level SEM Growth Model
+
+The three-level model of 6.16a, written with latent intercepts and slopes at
+levels 2 and 3.
+
+$$
+\beta_{0jk} = \beta_{0k} + b_{0jk},\quad \beta_{1jk} = \beta_{1k} + b_{1jk},\quad
+\beta_{0k} = \beta_0 + \beta_2 d_k + b_{0k},\quad \beta_{1k} = \beta_1 + \beta_3 d_k + b_{1k}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.17")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_17.R
+```
+
+### How the pieces map
+
+- `LATENT: level2id = beta0_j beta1_j; level3id = beta0_k beta1_k` → four
+  latent variables; the person-level ones have the level-3 ones as their
+  means (`beta0_j[j] ~ dnorm(beta0_k[kj[j]], ...)`).
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_17")
+show_fit("ex6_17")
+```
+
+The −logLik equals that of 6.16a (17277.33). The comparison with Blimp's SEM
+run repeats 6.16a.
+
+## 6.18 Two-Level MIMIC Model
+
+Four indicators measure a within-cluster factor (predicted by two level-1
+covariates) and a between-cluster factor (predicted by a level-2 covariate).
+
+$$
+y_{pij} = \nu_p + \lambda^W_p \eta^W_{ij} + \lambda^B_p \eta^B_j + u_{pj} + \varepsilon_{pij},\quad
+\eta^W_{ij} = c_1 x_{1ij}^c + c_2 x_{2ij}^c + \zeta^W_{ij},\quad
+\eta^B_j = c_3 x_{3j}^c + \zeta^B_j
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.18")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_18.R
+```
+
+### How the pieces map
+
+- `LATENT: laty_lev1; level2id = laty_lev2` → `eta1[i]` (one per observation)
+  and `eta2[j]` (one per cluster).
+- `y1_i ~ laty_lev1@1 laty_lev2@1` → `lam1[1] <- 1`, `lam2[1] <- 1`.
+- Blimp's default random intercept for each level-1 outcome → `u[j, k]`.
+- Layers: `eta1` by quadrature (one dimension per observation); `eta2` and
+  `u` by Laplace.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_18")
+show_fit("ex6_18")
+```
+
+Loadings, structural coefficients and residual variances agree within 0.21
+SD. The four residual random-intercept variances are at or near 0 under ML
+(Blimp's medians are 0.01–0.03 with SDs of the same size): these components
+are not supported by the data, and a posterior median cannot be 0.
+
+## 6.19 Two-Level Regression With Sampling Weights
+
+Blimp weights the level-1 and level-2 contributions to the likelihood by
+sampling weights.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.19")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_19.R
+```
+
+### How the pieces map
+
+- `WEIGHT: level1wgt level2wgt` → **not supported.** A weighted
+  pseudo-likelihood multiplies each log-likelihood contribution by its
+  weight; BUGS describes a probability model and has no such operation.
+  - Level-1 weights act inside the cluster integral and can be written with
+    the zeros trick: `zeros[i] ~ dpois(C - w1[i] * ll[i])` (weights scaled
+    to the cluster size). The script fits this as `jaba_level1_weighted`.
+  - Level-2 weights multiply the log of the *integrated* cluster likelihood.
+    This needs a weight on a unit of jaba's integration layer, which BUGS
+    cannot express; it would need an option such as `unit_weights =` in
+    `jaba()`.
+
+### Results
+
+The Blimp output file in the example folder stops after the settings, so there
+is nothing to compare with. The table lists the unweighted fit and the
+level-1-weighted fit.
+
+```{r}
+#| echo: false
+show_tab("ex6_19")
+```
+
+## 6.20 Partially Nested Design With Singleton Clusters
+
+Treated persons are in groups; control persons are not. Only the treated arm
+has a random intercept.
+
+$$
+y_{ij} = \beta_0 + \beta_1 d_j + d_j b_{0j} + \varepsilon_{ij}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.20")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_20.R
+```
+
+### How the pieces map
+
+- `y_i ~ d_j d_j@beta0_j | 1@0` → `dj[cl[i]] * u[cl[i]]` and no other
+  random intercept. The `u[j]` of control singletons do not touch the data
+  and integrate to 1.
+- Cheap enough for the Bayesian outer layer: `jaba(code, dat, method =
+  "bayes")` (ELGM, AGHQ with jaba's default priors); its posterior medians are
+  in `jaba_bayes_q500`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_20")
+show_fit("ex6_20")
+```
+
+ML, ELGM and Blimp agree within 0.11 SD.
+
+## 6.21 Discrete-Time Survival Model
+
+Person-period data: one row per person and period at risk, with `y_i = 1` in
+the period of the event. The logit hazard has one parameter per period (6.21a)
+plus person-level covariates (6.21b).
+
+$$
+\operatorname{logit} \Pr(y_{ij} = 1) = \sum_{t=1}^{6} \alpha_t \, [\text{time}_{ij} = t] + \beta_1 d_j + \beta_2 x_j^c
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.21", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_21.R
+```
+
+### How the pieces map
+
+- `logit(y_i)` with `ORDINAL: y_i` → `dbern(ilogit(...))`.
+- `1@0 (time_i==1)@alpha1 ...` → `alpha[time[i]]`, one intercept per period.
+- `| 1@0` → no random intercept, so there is no latent variable; this is an
+  ordinary logistic regression.
+- `PARAMETERS: hazard.t` → `ilogit(alpha[t])`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_21")
+show_fit("ex6_21")
+```
+
+The period effects and hazards of 6.21a agree within 0.16 SD. In 6.21b the
+effect of `d_j` is 0.37 SD above Blimp's median and the period effects about
+0.2–0.27 SD below; the two shifts offset each other. With few events per
+period the ML estimates of a logit model are further from the posterior median
+than in the normal models above.
+
+## 6.22 AR(1) Dynamic SEM
+
+Intensive longitudinal data (100 persons, 50 occasions): `y` depends on its own
+previous value and on the current `x`, with person-specific means,
+autoregression and slope (6.22a); 6.22b adds a person-specific residual
+variance and 6.22c predicts the person effects by `w1_j` and `w2_j`.
+
+$$
+\begin{aligned}
+y_{ij} &= \mu_{y_j} + \phi_j (y_{i-1,j} - \mu_{y_j}) + \beta_j (x_{ij} - \mu_{x_j}) + \varepsilon_{ij},\quad
+x_{ij} = \mu_{x_j} + \epsilon_{ij},\\
+\ln \sigma^2_{\varepsilon_j} &= \omega_0 + u_{\omega_j} \quad\text{(6.22b, c)}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.22", 1:3)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_22.R
+```
+
+### How the pieces map
+
+- `TIMEID`, `y_i.lag` → the data are sorted by person and time and the lag is
+  computed in R (`ylag`). The data have no missing values, so the lag is
+  data. With missing `y`, the lag of a missing value would itself be latent:
+  write `y[t]` in one loop and use `y[t - 1]` as the predictor, so the missing
+  values (and the lags that reuse them) are integrated out.
+- The first occasion has no lag. jaba conditions on it (it serves only as a
+  lag); Blimp treats the pre-sample value as latent. With 50 occasions the
+  difference is small.
+- `LATENT: level2id = ...` → four (6.22a) or five (6.22b, c) latent variables
+  per person, all in Laplace. **jaba issue:** the automatic choice put `xmean`
+  in quadrature and the rest in Laplace; the quadrature failed at the start
+  (`eigen()` error in `gh_rule`).
+- `var(y_i) ~ 1@logvar_j` → `sd = exp(0.5 * logvar[j])`.
+
+### Results
+
+```{r}
+#| echo: false
+show_tab("ex6_22")
+show_fit("ex6_22")
+```
+
+6.22a and 6.22b agree within 0.3 SD for the fixed effects. The variances of
+the person effects are 0.3–0.5 SD below the medians, and the variance of
+`xmean` is 0 under ML (Blimp's median is 0.002). In 6.22c this zero variance
+leaves the regression of `ymean_j` on `xmean_j` unidentified: Blimp's
+posterior for that coefficient is −3.0 with SD 63, jaba's estimate −64, and
+the intercept and residual variance of `ymean_j` move with it. The fit of
+6.22c also ends with a gradient of 0.047. Both programs are showing the same
+problem; the model should drop `xmean_j` from the `ymean_j` regression.
+
+## 6.23 VAR(1) Dynamic SEM
+
+Both `x` and `y` are outcomes, each regressed on the previous values of both
+(autoregressive and cross-lagged paths), with person-specific means, slopes
+and log residual variances.
+
+$$
+\begin{aligned}
+y_{ij} &= \mu_{y_j} + \phi_{yj}(y_{i-1,j} - \mu_{y_j}) + \beta_{xj}(x_{i-1,j} - \mu_{x_j}) + \varepsilon_{y_{ij}}\\
+x_{ij} &= \mu_{x_j} + \phi_{xj}(x_{i-1,j} - \mu_{x_j}) + \beta_{yj}(y_{i-1,j} - \mu_{y_j}) + \varepsilon_{x_{ij}}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.23")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_23.R
+```
+
+### How the pieces map
+
+- Eight latent variables per person, all in Laplace.
+- `xmean_j ~~ ymean_j` → `ymean[j]` regressed on `xmean[j]` (`k_xy`).
+- `x_i ~~ y_i` with person-specific variances → a constant residual
+  correlation `r`: `y[t]` given `x[t]` is normal with mean `my + r * sy / sx *
+  (x - mx)` and SD `sy * sqrt(1 - r^2)`.
+
+### Results
+
+The Blimp output in the example folder stops after the settings. The table
+lists jaba's estimates with their standard errors.
+
+```{r}
+#| echo: false
+show_tab("ex6_23")
+show_fit("ex6_23")
+```
+
+The SDs of both cross-lagged slopes are at 0, and the variance of `xmean` is
+near 0, which leaves `k_xy` poorly determined (SE 5.7).
+
+## 6.24 Residual Dynamic SEM (RDSEM)
+
+The autoregression acts on the residual after removing a person-specific
+linear trend and the effect of `x`.
+
+$$
+\begin{aligned}
+y_{ij} &= \mu_{y_j} + \phi_j\,(y_{i-1,j} - \hat y_{i-1,j}) + \beta_{1j}(x_{ij} - \mu_{x_j}) + \beta_{2j}\,\text{time}_{ij} + \varepsilon_{ij}\\
+\hat y_{i-1,j} &= \mu_{y_j} + \beta_{1j}(x_{i-1,j} - \mu_{x_j}) + \beta_{2j}\,(\text{time}_{ij} - 1)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.24")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_24.R
+```
+
+### How the pieces map
+
+- `lag_yhat` and `lag_yres` → deterministic nodes with the same names.
+- `ifelse(time <= 1, 0, ...)` → multiplication by `(1 - first[i])`, where
+  `first` marks each person's first occasion.
+- Five latent variables per person, all in Laplace.
+
+### Results
+
+The Blimp output in the example folder stops after the settings; only jaba's
+estimates are shown.
+
+```{r}
+#| echo: false
+show_tab("ex6_24")
+show_fit("ex6_24")
+```
+
+## 6.25 Random Effect Meta-Analysis
+
+Nineteen effect sizes with known sampling variances; the true effects vary
+around an overall mean.
+
+$$
+es_j = \beta_{0j} + e_j,\quad e_j \sim N(0, v_j)\ (v_j \text{ known}),\qquad
+\beta_{0j} = \mu + u_j,\quad u_j \sim N(0, \tau^2)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+blimp_block("6.25", 1:2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch06/ex6_25.R
+```
+
+### How the pieces map
+
+- `var(es_j) ~ 1@0 (study==j)*log_varj@1` → Blimp fixes the residual log
+  variance of each study at its known value with study dummies. In BUGS the
+  known variance goes straight into the SD: `es[j] ~ dnorm(beta0[j], sd =
+  sqrt(v[j]))`.
+- `LATENT: study = beta0_j` → `beta0[j] ~ dnorm(mu, sd = tau)`; one dimension
+  per study, integrated by quadrature.
+
+### Results
+
+The example folder has no Blimp output. The reference is the closed-form
+marginal ML ($es_j \sim N(\mu, v_j + \tau^2)$), and `jaba_bayes_q500` gives
+the ELGM posterior medians under jaba's default priors.
+
+```{r}
+#| echo: false
+show_tab("ex6_25")
+show_fit("ex6_25")
+```
+
+jaba's ML equals the closed form to four decimals. With 19 studies the
+posterior of $\tau^2$ is strongly skewed, so its posterior median (0.003) is
+far below the ML estimate (0.013).

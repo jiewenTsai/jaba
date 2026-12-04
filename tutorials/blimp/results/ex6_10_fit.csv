@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",7394.5388,25.14,0,0.000166,2680,598,"quadrature: y x; Laplace: b0 b1 u_x",""

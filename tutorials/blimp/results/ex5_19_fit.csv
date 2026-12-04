@@ -1,0 +1,6 @@
+"model","method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing"
+"a: RI-CLPM","ml",26915.2996330833,29.936,0,0.000108901173813551,1189,0
+"b: z1 on observed scores","ml",26879.7749822119,32.653,0,0.000130037069936415,1189,0
+"c: z1 on random intercepts","ml",26884.2289435368,30.584,0,0.000258244577296376,1189,0
+"d: distal z2 on random intercepts","ml",30391.9009545733,29.544,0,0.000300733379098298,1189,0
+"e: distal z2 on within residuals","ml",30386.7115931152,29.014,0,0.000145283163761199,1189,0

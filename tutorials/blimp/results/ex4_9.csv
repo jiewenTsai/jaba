@@ -1,0 +1,7 @@
+"parameter","jaba","blimp","blimp_sd","diff_sd","note"
+"b0",22.3703968388387,22.3373314401079,0.327991725827022,0.100811685561112,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"
+"b1",0.385598188966311,0.391655567883142,0.0610436213316133,-0.0992303337301172,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"
+"b2",-0.766153151998798,-0.76410830247477,0.535707722224215,-0.00381709921137284,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"
+"b4",1.95294838571515,1.99115288485266,0.583430476324058,-0.0654825222333577,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"
+"b3",-0.236430199567029,-0.244831053108109,0.08576969305114,0.097946643414834,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"
+"s_y^2",16.950017768191,17.3328114247656,NA,NA,"blimp = pooled MI estimate (20 BYGROUP imputations, lm + Rubin); blimp_sd = total MI SE"

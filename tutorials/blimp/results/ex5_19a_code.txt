@@ -1,0 +1,28 @@
+{
+  for (i in 1:N) {
+    # 隨機截距 etax、etay：兩個獨立標準常態的 Cholesky 組合
+    u1[i] ~ dnorm(0, sd = 1)
+    u2[i] ~ dnorm(0, sd = 1)
+    etax[i] <- s_ex * u1[i]
+    etay[i] <- s_ey * (r_e * u1[i] + sqrt(1 - r_e^2) * u2[i])
+    for (t in 1:Tn) {
+      # 個人內殘差 rx、ry（函數，不是隨機變數）
+      mx[i, t] <- mux[t] + etax[i]
+      my[i, t] <- muy[t] + etay[i]
+      rx[i, t] <- X[i, t] - mx[i, t]
+      ry[i, t] <- Y[i, t] - my[i, t]
+    }
+    # 同一期的 x、y 殘差相關：y 條件在 x 的殘差上（c[t] = cov / var_x）
+    X[i, 1] ~ dnorm(mx[i, 1], sd = sx[1])
+    Y[i, 1] ~ dnorm(my[i, 1] + c[1] * rx[i, 1], sd = sy[1])
+    for (t in 2:Tn) {
+      ex[i, t] <- X[i, t] - (mx[i, t] + bxx[t - 1] * rx[i, t - 1] + bxy[t - 1] * ry[i, t - 1])
+      X[i, t] ~ dnorm(mx[i, t] + bxx[t - 1] * rx[i, t - 1] + bxy[t - 1] * ry[i, t - 1], sd = sx[t])
+      Y[i, t] ~ dnorm(my[i, t] + byy[t - 1] * ry[i, t - 1] + byx[t - 1] * rx[i, t - 1] + c[t] * ex[i, t],
+        sd = sy[t])
+    }
+  }
+  s_ex ~ dunif(0, 100)
+  s_ey ~ dunif(0, 100)
+  r_e ~ dunif(-1, 1)
+}

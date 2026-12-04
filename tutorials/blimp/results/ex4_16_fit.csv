@@ -1,0 +1,3 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","version"
+"ML",3970.55558441651,4.007,0,0.000523730839718795,1017,859,"NB on positive counts"
+"ML",3871.50038691948,3.677,0,0.000958305280970961,1017,859,"zero-truncated NB"

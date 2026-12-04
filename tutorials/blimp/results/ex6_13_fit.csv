@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",4169.3105,9.05,0,7.92e-05,630,168,"Laplace: w xmean mmean ymean tau alpha beta x m y",""

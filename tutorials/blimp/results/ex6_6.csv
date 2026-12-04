@@ -1,0 +1,7 @@
+"quantity","jaba","blimp","note"
+"skewness b0",-0.113,-0.133,"jaba: Laplace conditional modes (132 clusters); Blimp: imputed values, mean over 20 imputations"
+"excess kurtosis b0",-0.376,-0.378,"jaba: Laplace conditional modes (132 clusters); Blimp: imputed values, mean over 20 imputations"
+"skewness b1",-0.443,-0.226,"jaba: Laplace conditional modes (132 clusters); Blimp: imputed values, mean over 20 imputations"
+"excess kurtosis b1",0.851,0.043,"jaba: Laplace conditional modes (132 clusters); Blimp: imputed values, mean over 20 imputations"
+"skewness level-1 residual",-0.181,-0.15,"jaba: rows with y, x1, x2 observed; Blimp: all rows incl. imputed"
+"excess kurtosis level-1 residual",1.365,1.058,"jaba: rows with y, x1, x2 observed; Blimp: all rows incl. imputed"
