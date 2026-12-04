@@ -150,6 +150,7 @@ test_that("summary names boundary estimates and keeps the other SEs", {
 })
 
 test_that("nimble class definitions are removed after the model is garbage-collected", {
+  skip_if(jaba_frontend() == "bugs", "no nimble model under options(jaba.frontend = \"bugs\")")
   before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
   local({
     md <- make_2pl(lsat7_y()[1:50, ])

@@ -3,22 +3,16 @@
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
                      map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
-                     dcat_sum_one = FALSE, sr_adaptive = FALSE, nimble_model = NULL, ir = NULL) {
+                     dcat_sum_one = FALSE, sr_adaptive = FALSE, parsed = NULL) {
   # pd_par：fixed 裡的正定矩陣參數（例如 ibpsi[1:3, 1:3, 1] ~ dwish(...)），用 log-Cholesky 估計：
   #   每個 p × p 節點 p(p + 1)/2 個參數，M = L L'，L 下三角、對角在 log 尺度
   # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
   # integrate：直接給 MakeADFun 的 integrate 清單（例如 TMB::SR(1:K, discrete = TRUE)），會覆蓋 sr_grid
-  # nimble_model：jaba() 自動分層時已經建好的 nimble 模式（list(m =, sec =)），不再重建
-  # 模式描述只讀中介表示（R/ir.R）。過渡期由 nimble 的剖析結果轉過來（nimble_ir()）
-  # ir：jaba() 已經建好（含從先驗補的起始值）的中介表示
-  if (is.null(nimble_model)) nimble_model <- make_nimble_model(code, constants, data, inits)
-  m <- nimble_model$m
-  sec_parse <- nimble_model$sec
-  if (is.null(ir)) {
-    t_ir <- proc.time()[["elapsed"]]
-    ir <- nimble_ir(m, c(constants, data))
-    sec_parse <- sec_parse + proc.time()[["elapsed"]] - t_ir
-  }
+  # parsed：parse_model() 的結果（jaba() 已經剖析，並從先驗補了起始值）。模式描述只讀其中的中介表示
+  if (is.null(parsed)) parsed <- parse_model(code, constants, data, inits)
+  ir <- parsed$ir
+  m <- parsed$m
+  sec_parse <- parsed$sec
   check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
   check_missing(ir, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
@@ -589,6 +583,36 @@ make_nimble_model <- function(code, constants, data, inits) {
   class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
   release_nimble_classes(m, class_new)
   list(m = m, sec = proc.time()[["elapsed"]] - t0)
+}
+
+# 剖析 BUGS 程式成中介表示（R/ir.R）。由 options(jaba.frontend =) 決定誰來剖析：
+# - "nimble"（目前的預設）：nimble 剖析（不編譯），再轉成中介表示（nimble_ir()）
+# - "bugs"：bugs_ir() 直接讀語法樹，不經 nimble
+# 過渡期兩者並存，之後只留 "bugs"。回傳 list(ir, m = nimble 模式或 NULL, sec = 剖析秒數)
+parse_model <- function(code, constants, data, inits) {
+  frontend <- jaba_frontend()
+  t0 <- proc.time()[["elapsed"]]
+  if (frontend == "nimble") {
+    nm <- make_nimble_model(code, constants, data, inits)
+    ir <- nimble_ir(nm$m, c(constants, data))
+    return(list(ir = ir, m = nm$m, sec = proc.time()[["elapsed"]] - t0))
+  }
+  absent <- setdiff(loop_size_names(code), c(names(data), names(constants)))
+  if (length(absent) > 0) {
+    stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
+      paste(absent, collapse = ", "), absent[1]), call. = FALSE)
+  }
+  ir <- bugs_ir(code, c(constants, data), inits)
+  list(ir = ir, m = NULL, sec = proc.time()[["elapsed"]] - t0)
+}
+
+# 目前的前端：options(jaba.frontend = "nimble" 或 "bugs")
+jaba_frontend <- function() {
+  frontend <- getOption("jaba.frontend", "nimble")
+  if (!is.character(frontend) || length(frontend) != 1 || !frontend %in% c("nimble", "bugs")) {
+    stop("jaba: options(jaba.frontend =) must be \"nimble\" or \"bugs\"", call. = FALSE)
+  }
+  frontend
 }
 
 # for 迴圈範圍裡用到的名稱（例如 1:N 的 N）

@@ -68,7 +68,7 @@ test_that("named bounds apply to the named variable only, and prior bounds show 
   })
   y2 <- 1 + 2 * x + rnorm(100)
   fit_u <- jaba_ml(code_u, list(y = y2, x = x, N = 100))
-  expect_output(print(fit_u), "b1 = 1 is at its upper bound 1 \\(prior `b1 ~ dunif\\(min = -1, max = 1\\)`\\)")
+  expect_output(print(fit_u), "b1 = 1 is at its upper bound 1 \\(prior `b1 ~ dunif\\((min = )?-1, (max = )?1\\)`\\)")
 })
 
 test_that("a variance estimated at 0 on the log scale is reported, and collinear SEs are kept", {

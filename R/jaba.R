@@ -34,7 +34,10 @@ jaba_register <- function(dist = list(), fun = list()) {
 #' `jaba_elgm()` (integrate the outer layer by quadrature) or `jaba_mcmc()`
 #' (sample the outer layer).
 #'
-#' The BUGS code is parsed by nimble (no compilation). jaba reads nimble's
+#' The BUGS code is parsed into jaba's own description of the model. By default
+#' nimble parses it (no compilation); `options(jaba.frontend = "bugs")` uses
+#' jaba's own reader instead, without nimble (it does not yet read
+#' multivariate distributions, `T()` or `dinterval`). jaba reads the
 #' declarations, writes a vectorized RTMB objective, and tapes it with
 #' `RTMB::MakeADFun()`. Each unknown is placed in a layer:
 #'
@@ -173,15 +176,15 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     code <- spec$code
   }
   # 簡易介面：沒有指定任何一層時，jaba 自己分（見 frontend.R）
-  nimble_model <- NULL
+  parsed <- NULL
   ir <- NULL
   auto <- NULL
   if (length(c(fixed, random, sr, marginalize)) == 0) {
     sp <- split_inputs(code, data, constants)
     data <- sp$data
     constants <- sp$constants
-    nimble_model <- make_nimble_model(code, constants, data, inits)
-    ir <- nimble_ir(nimble_model$m, c(constants, data))
+    parsed <- parse_model(code, constants, data, inits)
+    ir <- parsed$ir
     # 沒寫先驗的未知數：補上預設先驗（priors.R），再解析一次
     undecl <- undeclared_unknowns(code, data, constants)
     priors_added <- NULL
@@ -189,8 +192,8 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
       dp <- default_priors(code, ir, data, undecl)
       code <- append_code(code, dp$lines)
       constants <- c(constants, dp$constants)
-      nimble_model <- make_nimble_model(code, constants, data, inits)
-      ir <- nimble_ir(nimble_model$m, c(constants, data))
+      parsed <- parse_model(code, constants, data, inits)
+      ir <- parsed$ir
       priors_added <- dp$shown
     }
     if (is.list(latent)) {
@@ -264,8 +267,8 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
       constants <- utils::modifyList(data[sizes], constants)
       data <- data[setdiff(names(data), sizes)]
     }
-    nimble_model <- make_nimble_model(code, constants, data, inits)
-    ir <- nimble_ir(nimble_model$m, c(constants, data))
+    parsed <- parse_model(code, constants, data, inits)
+    ir <- parsed$ir
     no_start <- fixed[vapply(fixed, \(v) {
       el <- unlist(lapply(ir_latent_rows(ir, v), \(g) ir_row_elems(ir, g)))
       length(el) > 0 && anyNA(ir$values[[v]][el])
@@ -286,10 +289,11 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     if (!is.null(integrate)) stop("jaba: give `sr_adaptive` or `integrate`, not both", call. = FALSE)
     if (length(sr_adaptive) != 1 || sr_adaptive < 1) stop("jaba: `sr_adaptive` is the number of points per dimension", call. = FALSE)
   }
+  parsed$ir <- ir
   br <- jaba_build(code, constants = constants, data = data, inits = inits, fixed = fixed, random = random,
     sr = sr, log_par = log_par, sr_grid = sr_grid, integrate = integrate, map = map, silent = silent,
     marginalize = marginalize, pd_par = pd_par, bayes = bayes, dcat_sum_one = dcat_sum_one,
-    sr_adaptive = !is.null(sr_adaptive), nimble_model = nimble_model, ir = ir)
+    sr_adaptive = !is.null(sr_adaptive), parsed = parsed)
   bounds <- default_bounds(br, fixed, c(log_par, br$simplex_par), pd_par)
   n_par <- length(br$obj$par)
   for (b in c("lower", "upper")) {
