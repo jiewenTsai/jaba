@@ -124,3 +124,28 @@ test_that("between-item factors use 1-D marginal nodes and sigma points for the 
   expect_equal(vi$par, ml$par, tolerance = 1e-5)
   expect_equal(summary(vi)$se, summary(ml)$se, tolerance = 1e-4)
 })
+
+test_that("jaba(method = \"vi\") equals jaba_vi()", {
+  set.seed(11)
+  n <- 60
+  x <- rnorm(n)
+  g <- rep(1:12, each = 5)
+  u <- rnorm(12, 0, 0.7)
+  yv <- 1 + 0.5 * x + u[g] + rnorm(n, 0, 0.6)
+  code <- nimbleCode({
+    for (i in 1:N) {
+      y[i] ~ dnorm(b0 + b1 * x[i] + v[grp[i]], sd = s)
+    }
+    for (k in 1:G) {
+      v[k] ~ dnorm(0, sd = tau)
+    }
+  })
+  dat <- list(y = yv, x = x, grp = g, N = n, G = 12)
+  v1 <- jaba(code, dat, method = "vi", q = 5)
+  v2 <- jaba_vi(jaba(code, dat), q = 5)
+  expect_equal(v1$elbo, v2$elbo, tolerance = 1e-10)
+  expect_equal(summary(v1)$est, summary(v2)$est, tolerance = 1e-8)
+  vd <- jaba(code, dat, method = "vi", vi_method = "draws", S = 50)
+  expect_equal(vd$vi$method, "draws")
+  expect_error(jaba(code, dat, method = "vb"), "must be one of")
+})

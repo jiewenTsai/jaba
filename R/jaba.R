@@ -125,11 +125,14 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   Index nodes in `marginalize` are always normalized.
 #' @param method Optional. Estimate right away instead of returning the
 #'   model: `"ml"` runs [jaba_ml()], `"bayes"` runs [jaba_elgm()], `"mcmc"` runs
-#'   [jaba_mcmc()] with Metropolis–Hastings and `"stan"` runs it with NUTS
-#'   (tmbstan). With `"bayes"`, `"mcmc"` and `"stan"` the model is built with
-#'   `bayes = TRUE`. So `jaba(code, dat, method = "bayes")` is one step.
+#'   [jaba_mcmc()] with Metropolis–Hastings, `"stan"` runs it with NUTS
+#'   (tmbstan) and `"vi"` runs [jaba_vi()]. With `"bayes"`, `"mcmc"` and
+#'   `"stan"` the model is built with `bayes = TRUE`. So
+#'   `jaba(code, dat, method = "bayes")` is one step.
 #' @param ... With `method`: settings for that estimator, such as `k` for
-#'   `"bayes"` or `iter` and `chains` for `"mcmc"`.
+#'   `"bayes"`, `iter` and `chains` for `"mcmc"`, or `q` for `"vi"`. For
+#'   `"vi"`, `vi_method = "draws"` selects fixed draws (the `method` argument
+#'   of [jaba_vi()]).
 #' @return An object of class `jaba_model`; with `method`, the fit (`jaba_fit`
 #'   or `jaba_bayes`).
 #' @export
@@ -321,21 +324,27 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   run_method(model, method, est_args)
 }
 
-# jaba(method = ) 的名稱：ml、bayes（= elgm）、mcmc（= MH）、stan（= NUTS）
+# jaba(method = ) 的名稱：ml、bayes（= elgm）、mcmc（= MH）、stan（= NUTS）、vi（變分近似）
 match_method <- function(method) {
-  ok <- c("ml", "bayes", "elgm", "mcmc", "mh", "stan")
+  ok <- c("ml", "bayes", "elgm", "mcmc", "mh", "stan", "vi")
   if (!is.character(method) || length(method) != 1 || !method %in% ok) {
-    stop("jaba: `method` must be one of \"ml\", \"bayes\", \"mcmc\" or \"stan\"", call. = FALSE)
+    stop("jaba: `method` must be one of \"ml\", \"bayes\", \"mcmc\", \"stan\" or \"vi\"", call. = FALSE)
   }
-  c(ml = "ml", bayes = "bayes", elgm = "bayes", mcmc = "mcmc", mh = "mcmc", stan = "stan")[[method]]
+  c(ml = "ml", bayes = "bayes", elgm = "bayes", mcmc = "mcmc", mh = "mcmc", stan = "stan", vi = "vi")[[method]]
 }
 
 run_method <- function(model, method, args) {
+  # jaba_vi() 自己也有 method 引數（"gh"／"draws"），經 jaba() 呼叫時改叫 vi_method
+  if (method == "vi" && !is.null(args$vi_method)) {
+    args$method <- args$vi_method
+    args$vi_method <- NULL
+  }
   fn <- switch(method,
     ml = jaba_ml,
     bayes = jaba_elgm,
     mcmc = function(model, ...) jaba_mcmc(model, method = "mh", ...),
-    stan = function(model, ...) jaba_mcmc(model, method = "stan", ...))
+    stan = function(model, ...) jaba_mcmc(model, method = "stan", ...),
+    vi = jaba_vi)
   do.call(fn, c(list(model), args))
 }
 
