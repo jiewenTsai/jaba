@@ -1,3 +1,20 @@
+# jaba 0.4.2 (2026-12-04)
+
+- Bayesian estimators with quadrature for the latent variables (the default for
+  1–2-dimensional continuous units): the quadrature is now re-centred at each
+  value of the outer parameters (each AGHQ node of `method = "bayes"`, each
+  Metropolis step of `method = "mcmc"`, each SIR proposal of `jaba_draws()`).
+  Before, the grid stayed at the conditional modes under the posterior mode,
+  which is accurate near the mode but can be far off in the tails when the
+  latent posteriors are sharp. In the HPV example of Plummer (2015) the log
+  posterior at θ₂ = 34 was off by 130 and the posterior SD of θ₂ came out 2.13
+  instead of 2.83; it is now 2.82 (brute-force reference 2.825). In Seeds the
+  error in the right tail of σ was about 0.4 on the log scale. The posterior
+  mode, and therefore ML and `k = 1`, are unchanged. `method = "stan"` still
+  uses the grid at the mode (tmbstan needs one fixed tape) and says so.
+  Tests compare the objective with `integrate()` per unit (HPV, Seeds) and the
+  HPV posterior with a brute-force grid.
+
 # jaba 0.4.1 (2026-12-04)
 
 - `jaba(code, data, method = "vi")` runs `jaba_vi()`, so all four estimators

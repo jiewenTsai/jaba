@@ -65,11 +65,23 @@ outer_transform <- function(lower, upper) {
 }
 
 # aghq 需要的 ff：log 後驗（在 u 尺度，含轉換的 Jacobian）、梯度、Hessian
-outer_ff <- function(model) {
+outer_ff <- function(model, recentre = TRUE) {
   obj <- model$obj
   tr <- outer_transform(model$lower, model$upper)
-  fn <- function(u) -obj$fn(tr$to_x(u)) + tr$log_jac(u)
-  gr <- function(u) -as.vector(obj$gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
+  # 內層求積每個外層值各自重新放點（freeze_adaptive()）；求不出來時退回固定在眾數的格點。
+  # Hessian 只在眾數用到，那裡兩者相同，所以 he 用固定格點的 AD Hessian。
+  # recentre = FALSE 用固定在眾數的格點：找眾數時用它（梯度是精確的 AD 梯度；在眾數兩者的值相同）
+  rc <- if (recentre) model$recentred else NULL
+  obj_fn <- if (is.null(rc)) obj$fn else function(x) {
+    v <- rc$fn(x)
+    if (is.finite(v)) v else obj$fn(x)
+  }
+  obj_gr <- if (is.null(rc)) obj$gr else function(x) {
+    g <- rc$gr(x)
+    if (all(is.finite(g))) g else as.vector(obj$gr(x))
+  }
+  fn <- function(u) -obj_fn(tr$to_x(u)) + tr$log_jac(u)
+  gr <- function(u) -as.vector(obj_gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
   # AD 的 Hessian 可用時（沒有 Laplace 層）用連鎖律轉到 u 尺度：
   #   H_u = -(D H_x D + diag(g_x * x'')) + diag(log Jacobian'')，D = diag(dx/du)
   # 否則對梯度做數值差分，步長跟著每個參數的尺度走（見 jaba.R 的 scaled_hessian）
@@ -77,7 +89,7 @@ outer_ff <- function(model) {
     x <- tr$to_x(u)
     h_x <- ad_hessian(obj, x)
     if (is.null(h_x)) return(scaled_hessian(gr, u))
-    g_x <- as.vector(obj$gr(x))
+    g_x <- as.vector(obj_gr(x))
     dx <- tr$dx_du(u)
     h_u <- -(h_x * outer(dx, dx) + diag(g_x * tr$d2x_du2(u), length(u))) + diag(tr$d2log_jac(u), length(u))
     (h_u + t(h_u)) / 2
@@ -151,12 +163,13 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   t0 <- proc.time()[["elapsed"]]
   st <- outer_start(model, start, control)
   prep <- outer_ff(model)
+  prep_mode <- outer_ff(model, recentre = FALSE)
   tr <- prep$transform
   u0 <- tr$to_u(st$par)
-  opt <- stats::nlminb(u0, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u),
+  opt <- stats::nlminb(u0, \(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u),
     control = utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-12), control))
   # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
-  grad_mode <- max(abs(prep$ff$gr(opt$par)))
+  grad_mode <- max(abs(prep_mode$ff$gr(opt$par)))
   if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {
     warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s, max |gradient| %.2g); the summaries may be off",
       opt$message, grad_mode), call. = FALSE)

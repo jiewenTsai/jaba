@@ -53,16 +53,24 @@ as_bayes <- function(model, caller) {
   do.call(jaba, c(model$input, list(bayes = TRUE)), quote = TRUE)
 }
 
-# 貝氏外層要一個固定的目標函數：sr_adaptive 的模式先找後驗眾數（逐輪更新求積中心），
-# 再把求積點固定在眾數下各單位的條件眾數與曲率（gllamm／INLA 的做法），之後 AGHQ、MH 都用這個目標函數。
+# 貝氏外層的目標函數：sr_adaptive 的模式先找後驗眾數（逐輪更新求積中心），model$obj 是格點固定在眾數的
+# 求積磁帶（眾數與其 Hessian 用它算）。另外附上 recentred（見 recentre.R）：每個外層值各自重新放點，
+# AGHQ 的節點、MH 的每一步與 SIR 的提案都用它求值（outer_ff()）。固定在眾數的格點離眾數遠時會失準。
 # 這樣 ML 與貝氏用同一種內層積分，不會改成 Laplace
 freeze_adaptive <- function(model, start = NULL, control = list()) {
   if (is.null(model$sr_adaptive)) return(list(model = model, start = start))
   fit <- adaptive_ml(model, start = start, control = control)
   frozen <- fit$model
-  frozen$sr_frozen <- model$sr_adaptive
+  # fit$model$sr_adaptive 是實際用的點數（點數不夠時 adaptive_ml() 會加倍重估）
+  q_used <- if (is.null(frozen$sr_adaptive)) model$sr_adaptive else frozen$sr_adaptive
+  frozen$sr_frozen <- q_used
   frozen$sr_adaptive <- NULL
   frozen$skip_grid_check <- TRUE
+  if (!isTRUE(frozen$sr_laplace)) {
+    lap_model <- model
+    lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
+    frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+  }
   list(model = frozen, start = fit$par)
 }
 
@@ -259,6 +267,11 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
     model <- freeze_adaptive(model, control = control)$model
+    if (!is.null(model$sr_frozen)) {
+      message("jaba_mcmc: with method = \"stan\" the quadrature of the latent variables stays centred at the ",
+        "posterior mode (tmbstan needs one fixed tape); far from the mode it can be off. method = \"mh\" ",
+        "re-centres it at each value")
+    }
     out <- do.call(jaba_stan, c(list(model, chains = chains, iter = iter, warmup = warmup, seed = seed,
       laplace = laplace, thin = thin), stan_args))
     out$summary_orig <- orig_scale_summary(out)

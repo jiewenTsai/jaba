@@ -1,0 +1,105 @@
+# 貝氏外層的內層求積：每個外層值各自重新放點。
+#
+# jaba_ml() 的適應性求積每一輪把各單位的格點固定在目前估計值下的條件眾數與曲率（中心與尺度是磁帶裡的常數）。
+# ML 收斂時中心就在估計值，所以沒有問題；但貝氏外層（ELGM 的節點、MH 的每一步、SIR 的提案）會走到離眾數
+# 很遠的外層值，固定在眾數的格點在那裡可能嚴重失準（HPV 例子：θ₂ 從 24 走到 34，log 後驗錯 130）。
+#
+# 這裡錄一個磁帶，把中心與尺度（L 的非零元素）也當成輸入。每次在外層值 x 求值時：
+#   1. 用 Laplace 磁帶在 x 找各單位的條件眾數與 Hessian（TMB 的內層 Newton）；
+#   2. 由此算中心與 L，連同 x 一起餵進這個磁帶。
+# 函數值是在 x 重新放點的適應性 Gauss–Hermite。梯度只取對 x 的偏導數（中心與尺度視為固定）：
+# 求積夠準時積分值幾乎不隨中心改變，偏導數就近似全導數。
+# 只用在展開的磁帶（不是 atomic）；做不到時回傳 NULL，呼叫者沿用固定在眾數的格點。
+recentred_ff <- function(model, par, q) {
+  if (identical(model$quad_tape, "atomic")) return(NULL)
+  lap <- model$obj
+  lay <- model$layers
+  sr <- lay$sr
+  if (length(sr) == 0) return(NULL)
+  lap$fn(par)
+  lp <- lap$env$last.par
+  rnd <- lap$env$random
+  hess <- lap$env$spHess(lp, random = TRUE)
+  start <- lap$env$parList(par)
+  k_sr <- sum(lengths(start[sr]))
+  rnd_names <- names(lp)[rnd]
+  pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
+  ul <- unit_labels(model$nimble, sr, character(), model$idx)
+  elem_dep <- elem_data_counts(model$nimble, ul$elem_name)
+  # 每個單位的元素順序（資料多的在前，和 adaptive_obj() 相同）與 L 的非零位置：只看資料，和外層值無關
+  units <- lapply(split(seq_len(k_sr), ul$elem_unit), \(e) e[order(-elem_dep[e])])
+  one_dim <- all(lengths(units) == 1)
+  trip <- do.call(rbind, lapply(units, \(e) {
+    nz <- which(lower.tri(diag(length(e)), diag = TRUE), arr.ind = TRUE)
+    data.frame(i = e[nz[, 1]], j = e[nz[, 2]], r = nz[, 1], c = nz[, 2], d = nz[, 1] == nz[, 2])
+  }))
+  n_trip <- nrow(trip)
+  # 給定 sr 的 Hessian 區塊，算 L 的非零元素（順序同 trip）
+  scale_vals <- function(h_sr) {
+    if (one_dim) {
+      hd <- diag(h_sr)
+      return(1 / sqrt(abs(hd)))
+    }
+    unlist(lapply(units, \(e) {
+      l_b <- unit_chol(as.matrix(h_sr[e, e]))$l
+      nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
+      l_b[nz]
+    }), use.names = FALSE)
+  }
+  centre_scale <- function() {
+    lp_now <- lap$env$last.par
+    h_now <- lap$env$spHess(lp_now, random = TRUE)
+    list(centre = as.vector(lp_now[rnd][pos]), scale = scale_vals(h_now[pos, pos, drop = FALSE]))
+  }
+  cs0 <- centre_scale()
+  agg <- Matrix::sparseMatrix(i = trip$i, j = seq_len(n_trip), x = 1, dims = c(k_sr, n_trip))
+  diag_idx <- which(trip$d)
+  sr_len <- lengths(start[sr])
+  sr_off <- cumsum(c(0, sr_len))
+  f <- model$f
+  f_rc <- function(pars) {
+    centre <- pars$jaba_rc_centre
+    scl <- pars$jaba_rc_scale
+    pars$jaba_rc_centre <- NULL
+    pars$jaba_rc_scale <- NULL
+    x_all <- do.call(c, unname(pars[sr]))
+    u <- centre + as.vector(agg %*% (scl * x_all[trip$j]))
+    for (j in seq_along(sr)) pars[[sr[j]]] <- u[sr_off[j] + seq_len(sr_len[j])]
+    f(pars) - sum(log(scl[diag_idx]))
+  }
+  gh <- gh_rule(q)
+  srq <- structure(list(x = gh$nodes, w = gh$weights / stats::dnorm(gh$nodes), method = "marginal_sr"),
+    class = "SR")
+  start0 <- start
+  for (v in sr) start0[[v]][] <- 0
+  start0$jaba_rc_centre <- cs0$centre
+  start0$jaba_rc_scale <- cs0$scale
+  rc <- tryCatch(RTMB::MakeADFun(f_rc, start0, random = c(lay$random, sr),
+    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE),
+    error = function(e) NULL)
+  if (is.null(rc)) return(NULL)
+  n_x <- length(par)
+  if (length(rc$par) != n_x + k_sr + n_trip) return(NULL)
+  last <- new.env(parent = emptyenv())
+  inputs <- function(x) {
+    if (!is.null(last$x) && identical(last$x, x)) return(last$v)
+    v_lap <- tryCatch(lap$fn(x), error = function(e) NaN)
+    if (!is.finite(v_lap)) return(NULL)
+    cs <- centre_scale()
+    if (!all(is.finite(cs$centre)) || !all(is.finite(cs$scale))) return(NULL)
+    last$x <- x
+    last$v <- c(x, cs$centre, cs$scale)
+    last$v
+  }
+  fn <- function(x) {
+    v <- inputs(x)
+    if (is.null(v)) return(NaN)
+    as.numeric(rc$fn(v))
+  }
+  gr <- function(x) {
+    v <- inputs(x)
+    if (is.null(v)) return(rep(NaN, n_x))
+    as.numeric(rc$gr(v))[seq_len(n_x)]
+  }
+  list(fn = fn, gr = gr, q = q)
+}
