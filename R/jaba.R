@@ -347,6 +347,13 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' @export
 jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL) {
   model <- model_or_build(model, data, list(...), "jaba_ml")
+  if (!is.null(start)) {
+    n_par <- length(model$obj$par)
+    if (!is.numeric(start) || length(start) != n_par) {
+      stop(sprintf("jaba_ml: `start` must have %d numbers, one per element of model$obj$par", n_par), call. = FALSE)
+    }
+    start <- stats::setNames(as.numeric(start), names(model$obj$par))
+  }
   if (!is.null(weights)) return(weighted_ml(model, weights, start = start, control = control))
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))
@@ -708,7 +715,8 @@ fit_cov <- function(object) {
   if (!is.null(object$cov)) {
     cov <- object$cov
     dimnames(cov) <- list(labels, labels)
-    return(list(cov = cov, se = suppressWarnings(sqrt(diag(cov))), at_bound = none, boundary = none, ridge = none,
+    at_b <- which(at_bound(object$par, model$lower, model$upper))
+    return(list(cov = cov, se = suppressWarnings(sqrt(diag(cov))), at_bound = at_b, boundary = none, ridge = none,
       bad_hessian = FALSE, pd_hess = TRUE))
   }
   # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限

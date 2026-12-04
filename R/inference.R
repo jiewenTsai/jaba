@@ -40,6 +40,9 @@ vcov.jaba_fit <- function(object, ...) {
 jaba_delta <- function(fit, fun, level = 0.95) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_delta: needs a jaba_fit from jaba_ml()", call. = FALSE)
   if (!is.function(fun)) stop("jaba_delta: `fun` must be a function of the list of estimates", call. = FALSE)
+  if (!is.numeric(level) || length(level) != 1 || !is.finite(level) || level <= 0 || level >= 1) {
+    stop("jaba_delta: `level` must be one number between 0 and 1, such as 0.95", call. = FALSE)
+  }
   values_at <- values_function(fit)
   g <- function(par) {
     out <- fun(values_at(par))
@@ -47,13 +50,19 @@ jaba_delta <- function(fit, fun, level = 0.95) {
     as.vector(out)
   }
   est <- fun(values_at(fit$par))
-  if (!is.numeric(est) || length(est) == 0) stop("jaba_delta: `fun` must return a numeric vector", call. = FALSE)
+  if (is.null(est)) stop("jaba_delta: `fun` returned NULL (a misspelled name, such as v$bb1?)", call. = FALSE)
+  if (!is.numeric(est)) stop("jaba_delta: `fun` must return a numeric vector", call. = FALSE)
+  if (length(est) == 0) stop("jaba_delta: `fun` returned no values", call. = FALSE)
+  if (any(!is.finite(est))) {
+    stop("jaba_delta: `fun` is not finite at the estimates (", paste(format(est[!is.finite(est)]), collapse = ", "),
+      ")", call. = FALSE)
+  }
   terms <- names(est)
   if (is.null(terms)) terms <- if (length(est) == 1) "g" else paste0("g", seq_along(est))
   terms[terms == ""] <- paste0("g", which(terms == ""))
   est <- as.vector(est)
-  jac <- richardson_jacobian(g, as.numeric(fit$par))
   labels <- outer_labels(fit$model)
+  jac <- richardson_jacobian(g, as.numeric(fit$par), labels)
   dimnames(jac) <- list(terms, labels)
   v <- vcov(fit)
   # 用到的參數（導數不是 0）才需要有共變異；其他參數的 NA 不影響
@@ -67,7 +76,8 @@ jaba_delta <- function(fit, fun, level = 0.95) {
   dimnames(cov_g) <- list(terms, terms)
   se <- sqrt(pmax(diag(cov_g), 0))
   crit <- stats::qnorm(1 - (1 - level) / 2)
-  z <- est / se
+  # se = 0（fun 不依賴任何估計值）時沒有檢定可做
+  z <- ifelse(se > 0, est / se, NA_real_)
   out <- data.frame(term = terms, est = est, se = se, z = z, p = 2 * stats::pnorm(-abs(z)),
     lower = est - crit * se, upper = est + crit * se, row.names = NULL)
   attr(out, "cov") <- cov_g
@@ -95,6 +105,10 @@ jaba_delta <- function(fit, fun, level = 0.95) {
 #' @export
 jaba_wald <- function(fit, fun, null = 0) {
   d <- jaba_delta(fit, fun)
+  if (!is.numeric(null) || !length(null) %in% c(1, nrow(d)) || any(!is.finite(null))) {
+    stop(sprintf("jaba_wald: `null` must be one number or %d numbers (one per value of `fun`)", nrow(d)),
+      call. = FALSE)
+  }
   diff <- d$est - rep_len(null, nrow(d))
   cov_g <- attr(d, "cov")
   ev <- base::eigen(cov_g, symmetric = TRUE, only.values = TRUE)$values
@@ -121,12 +135,12 @@ values_function <- function(fit) {
   }
 }
 
-# 中心差分加 Richardson 外插（步長 h 與 h/2），每個參數的步長跟著它自己的尺度
-richardson_jacobian <- function(g, x, h = 1e-4) {
+# 中心差分加 Richardson 外插（步長 h 與 h/2），每個參數的步長跟著它自己的尺度。
+# 差分跨出 fun 的定義域（例如 sqrt(b)、b 接近 0）時把步長縮小再試；一直不是有限值就停下
+richardson_jacobian <- function(g, x, labels, h = 1e-4) {
   g0 <- g(x)
   jac <- matrix(0, length(g0), length(x))
   for (k in seq_along(x)) {
-    step <- h * max(1, abs(x[k]))
     diff_at <- function(s) {
       up <- x
       dn <- x
@@ -134,9 +148,24 @@ richardson_jacobian <- function(g, x, h = 1e-4) {
       dn[k] <- x[k] - s
       (g(up) - g(dn)) / (2 * s)
     }
-    d1 <- diff_at(step)
-    d2 <- diff_at(step / 2)
-    jac[, k] <- (4 * d2 - d1) / 3
+    est_k <- function(step) {
+      d1 <- diff_at(step)
+      d2 <- diff_at(step / 2)
+      (4 * d2 - d1) / 3
+    }
+    step <- h * max(1, abs(x[k]))
+    val <- suppressWarnings(est_k(step))
+    tries <- 0
+    while (any(!is.finite(val)) && tries < 8) {
+      step <- step / 10
+      val <- suppressWarnings(est_k(step))
+      tries <- tries + 1
+    }
+    if (any(!is.finite(val))) {
+      stop(sprintf(paste0("jaba_delta: the derivative of `fun` with respect to %s is not finite (is `fun` defined ",
+        "around the estimate?)"), labels[k]), call. = FALSE)
+    }
+    jac[, k] <- val
   }
   jac
 }

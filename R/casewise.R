@@ -40,7 +40,10 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_casewise: needs a jaba_fit from jaba_ml()", call. = FALSE)
   if (is.null(fit$model$nimble)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
   model <- fit$model
-  g <- unit_grid(model, fit$par, q, max_points, "jaba_casewise")
+  # adaptive 的配適：格點用建模時的 Laplace 目標函數（atomic 版的目標函數裡沒有 sr 參數）
+  model_lap <- model
+  if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
+  g <- unit_grid(model_lap, fit$par, q, max_points, "jaba_casewise")
   n_unit <- g$n_unit
   pt <- unit_post(g, fit$par)
   sc <- unit_scores(g, fit$par, pt$post)
@@ -103,9 +106,15 @@ unit_grid <- function(model, par, q, max_points, caller) {
   gh <- gh_rule(q)
   dims <- tabulate(ul$elem_unit, n_unit)
   if (q^max(dims) > max_points) {
-    stop(sprintf(paste0("%s: a unit has %d latent dimensions, so the grid would have %d^%d points. ",
-      "Use a smaller `q` (q = 1 is the Laplace approximation) or raise `max_points`"), caller, max(dims), q,
-      max(dims)), call. = FALSE)
+    hint <- if (caller == "jaba_ml") {
+      paste0("With `weights` each unit is integrated by its own grid over all its latent variables, so units with ",
+        "many latent variables (such as schools with many students) are not supported. sr_adaptive = 1 would ",
+        "replace the whole unit integral by a Laplace approximation, which can be inaccurate")
+    } else {
+      "Use a smaller `q` (q = 1 is the Laplace approximation) or raise `max_points`"
+    }
+    stop(sprintf("%s: a unit has %d latent dimensions, so the grid would have %d^%d points. %s", caller, max(dims),
+      q, max(dims), hint), call. = FALSE)
   }
   grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
     d <- as.integer(d)
@@ -193,12 +202,13 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
   if (is.null(q)) q <- if (is.null(model$sr_adaptive)) 7 else model$sr_adaptive
   par <- if (is.null(start)) model$obj$par else start
+  names(par) <- names(model$obj$par)
   ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
   prev <- Inf
   path <- numeric()
   for (r in seq_len(max_rounds)) {
     g <- unit_grid(model, par, q, 2000, "jaba_ml")
-    if (r == 1) check_unit_weights(weights, g)
+    if (r == 1) weights <- check_unit_weights(weights, g)
     tp <- weighted_tape(g, par, weights)
     fn <- function(x) as.numeric(tp(x))
     gr <- function(x) as.numeric(tp$jacobian(x))
@@ -208,23 +218,47 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
       stop("jaba_ml: the weighted objective is not finite at the end of round ", r, "; try other `inits`",
         call. = FALSE)
     }
-    par <- opt$par
+    par <- stats::setNames(opt$par, names(model$obj$par))
     path[paste0("round", r)] <- -opt$objective
     if (abs(opt$objective - prev) < tol) break
     prev <- opt$objective
   }
-  # 最後一輪的中心放在估計值，算擬概似、Hessian 與 score
+  # 最後一輪：中心放在估計值，在這組格點上再最佳化一次，擬概似、梯度、Hessian 與 score 都用同一組格點
+  # （換了格點而不重新最佳化，梯度就不是 0）
   g <- unit_grid(model, par, q, 2000, "jaba_ml")
   tp <- weighted_tape(g, par, weights)
+  fn <- function(x) as.numeric(tp(x))
+  gr <- function(x) as.numeric(tp$jacobian(x))
+  opt_f <- tryCatch(suppressWarnings(stats::nlminb(par, fn, gr, lower = model$lower, upper = model$upper,
+    control = ctrl)), error = function(e) NULL)
+  if (!is.null(opt_f) && is.finite(opt_f$objective) && opt_f$objective <= fn(par)) {
+    opt_f$convergence <- if (opt$convergence != 0 && opt_f$convergence == 0) 0L else opt$convergence
+    opt <- opt_f
+    par <- stats::setNames(opt$par, names(model$obj$par))
+  }
   nll <- as.numeric(tp(par))
   grad <- as.numeric(tp$jacobian(par))
   h <- tp$jacfun()$jacobian(par)
   h <- (h + t(h)) / 2
   pt <- unit_post(g, par)
   sc <- unit_scores(g, par, pt$post)[seq_len(g$n_unit), , drop = FALSE]
-  meat <- crossprod(sc * weights)
-  h_inv <- tryCatch(solve(h), error = function(e) matrix(NA_real_, nrow(h), ncol(h)))
-  cov <- h_inv %*% meat %*% h_inv
+  # 不屬於任何單位的資料（權重 1）：沒有逐單位的 score，用它自己的資訊矩陣（模式正確時 = score 的外積）
+  other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
+  h_other <- other_tape$jacfun()$jacobian(par)
+  meat <- crossprod(sc * weights) + (h_other + t(h_other)) / 2
+  # 停在界限上的參數：當成固定在估計值，其餘參數照常算（和未加權的 summary() 相同）
+  n_par <- length(par)
+  at_b <- which(at_bound(par, model$lower, model$upper))
+  keep <- setdiff(seq_len(n_par), at_b)
+  h_inv <- matrix(NA_real_, n_par, n_par)
+  cov <- matrix(NA_real_, n_par, n_par)
+  if (length(keep) > 0) {
+    hk_inv <- tryCatch(solve(h[keep, keep, drop = FALSE]), error = function(e) NULL)
+    if (!is.null(hk_inv)) {
+      h_inv[keep, keep] <- hk_inv
+      cov[keep, keep] <- hk_inv %*% meat[keep, keep, drop = FALSE] %*% hk_inv
+    }
+  }
   free <- !at_bound(par, model$lower, model$upper, tol = 1e-4)
   opt$objective <- nll
   structure(list(model = model, opt = opt, par = par, nll = nll, convergence = opt$convergence,
@@ -234,13 +268,15 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
 
 check_unit_weights <- function(w, g) {
   n_unit <- g$n_unit
-  if (!is.numeric(w) || length(w) != n_unit || any(!is.finite(w)) || any(w < 0)) {
+  if (is.numeric(w) && !is.null(dim(w)) && sum(dim(w) > 1) <= 1) w <- as.vector(w)
+  if (!is.numeric(w) || !is.null(dim(w)) || length(w) != n_unit || any(!is.finite(w)) || any(w < 0)) {
     shown <- utils::head(unit_table(g$ul)$nodes, 3)
     stop(sprintf(paste0("jaba_ml: `weights` must be %d non-negative numbers, one per unit (the smallest groups of ",
       "latent variables that the data connect), in this order: %s, ..."), n_unit,
       paste(sprintf("(%s)", shown), collapse = ", ")), call. = FALSE)
   }
-  invisible(TRUE)
+  if (all(w == 0)) stop("jaba_ml: all `weights` are 0; at least one unit needs a positive weight", call. = FALSE)
+  as.numeric(w)
 }
 
 #' Individual parameter contribution regression
@@ -406,11 +442,7 @@ adaptive_obj <- function(model, par, q) {
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, rnd, hess, start, pos, mode))
   }
-  n_dep <- vapply(sr, \(v) {
-    nodes <- m$expandNodeNames(v)
-    length(m$getDependencies(nodes[m$isStoch(nodes)][1], dataOnly = TRUE))
-  }, numeric(1))
-  elem_dep <- rep(n_dep, lengths(start[sr]))
+  elem_dep <- elem_data_counts(m, ul$elem_name)
   trip <- lapply(elems, \(e) {
     e <- e[order(-elem_dep[e])]
     h_b <- as.matrix(h_sr[e, e])
@@ -440,21 +472,22 @@ adaptive_obj <- function(model, par, q) {
 
 # 適應性求積的磁帶有多大（粗估）：資料節點在格點上的計算次數。
 # L 是下三角，單位內依資料筆數排序後，只依賴排第 k 個元素的資料要在 q^k 個點上計算；
-# 這裡假設 L 是滿的（第 2 輪以後通常如此），所以是上界。每個元素的資料筆數取該變數第一個節點的
+# 這裡假設 L 是滿的（第 2 輪以後通常如此），所以是上界。資料筆數逐元素算（缺失的作答不算）
 quad_memory_evals <- function(model, q) {
   m <- model$nimble
   sr <- model$layers$sr
-  n_dep <- vapply(sr, \(v) {
-    nodes <- m$expandNodeNames(v)
-    length(m$getDependencies(nodes[m$isStoch(nodes)][1], dataOnly = TRUE))
-  }, numeric(1))
-  elem_dep <- rep(n_dep, lengths(model$idx[sr]))
   ul <- unit_labels(m, sr, character(), model$idx)
+  elem_dep <- elem_data_counts(m, ul$elem_name)
   per_unit <- vapply(split(elem_dep, ul$elem_unit), \(d) {
     d <- sort(d, decreasing = TRUE)
     sum(d * q^seq_along(d))
   }, numeric(1))
   sum(per_unit)
+}
+
+# 每個潛在元素（純量節點名稱）直接影響的資料節點數。NA 的作答不是資料，不算
+elem_data_counts <- function(m, elem_name) {
+  vapply(elem_name, \(nd) length(m$getDependencies(nd, dataOnly = TRUE)), numeric(1), USE.NAMES = FALSE)
 }
 
 # 估計前先粗估求積要多少記憶體，超過可用記憶體的一半就警告（TMB 記憶體不夠時不報錯，只回 NaN）。
@@ -480,10 +513,12 @@ quad_memory_check <- function(model, q) {
       q_ok <- q_ok - 1
     }
     q_ok <- max(2, q_ok - 1)
-    warning(sprintf(paste0("jaba_ml: the quadrature (%d points per dimension) may need about %.1f GB (a rough ",
-      "estimate)%s. If TMB prints std::bad_alloc or the objective becomes NaN, memory ran out: use fewer points ",
-      "(sr_adaptive = %d), or integrate some variables with Laplace (latent = list(random = ...))."), q, gb,
-      if (is.finite(avail)) sprintf(", and %.1f GB is available", avail) else "", q_ok), call. = FALSE)
+    fewer <- if (q_ok < q) sprintf("use fewer points (sr_adaptive = %d), or ", q_ok) else ""
+    warning(sprintf(paste0("jaba_ml: the quadrature (%d points per dimension) may need about %s GB (a rough ",
+      "estimate)%s. If TMB prints std::bad_alloc or the objective becomes NaN, memory ran out: %sintegrate some ",
+      "variables with Laplace (latent = list(random = ...))."), q, format(signif(gb, 2)),
+      if (is.finite(avail)) sprintf(", and %s GB is available", format(signif(avail, 3))) else "", fewer),
+      call. = FALSE)
   }
   gb
 }
@@ -599,6 +634,11 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, rnd, hess, start, pos, m
 # 而且模式適合 atomic（沒有 marginalize、沒有 Laplace 層）時才用 atomic
 quad_tape_choice <- function(model, q) {
   opt <- getOption("jaba.quad_tape", "auto")
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic")) {
+    warning("jaba_ml: options(jaba.quad_tape) must be \"auto\", \"expand\" or \"atomic\"; using \"auto\"",
+      call. = FALSE)
+    opt <- "auto"
+  }
   ok <- atomic_ok(model)
   if (identical(opt, "atomic")) {
     if (!ok$ok) {
@@ -611,8 +651,9 @@ quad_tape_choice <- function(model, q) {
   if (identical(opt, "expand")) return(list(tape = "expand", gb = quad_memory_check(model, q)))
   est <- quad_memory_estimate(model, q)
   if (is.finite(est$gb) && est$gb > est$limit && ok$ok) {
-    message(sprintf(paste0("jaba_ml: the expanded quadrature tape (%d points per dimension) may need about %.1f GB; ",
-      "using the memory-saving tape instead (slower; options(jaba.quad_tape = \"expand\") to override)"), q, est$gb))
+    message(sprintf(paste0("jaba_ml: the expanded quadrature tape (%d points per dimension) may need about %s GB; ",
+      "using the memory-saving tape instead (slower; options(jaba.quad_tape = \"expand\") to override)"), q,
+      format(signif(est$gb, 2))))
     return(list(tape = "atomic", gb = est$gb))
   }
   list(tape = "expand", gb = quad_memory_check(model, q))

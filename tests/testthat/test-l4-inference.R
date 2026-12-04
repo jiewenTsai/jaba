@@ -171,3 +171,86 @@ test_that("the atomic tape is not used under a Laplace layer", {
   expect_warning(fit <- jaba_ml(model), "Laplace layer")
   expect_equal(fit$quad_tape, "expand")
 })
+
+# 對抗測試找到的問題（2026-12-04）
+
+test_that("weighted SEs include data that belong to no unit", {
+  set.seed(5)
+  n_cl <- 30
+  cl <- rep(seq_len(n_cl), each = 4)
+  y <- 1 + rnorm(n_cl, 0, 0.7)[cl] + rnorm(length(cl))
+  z <- rnorm(80, 3, 2)
+  dat <- list(y = y, cl = cl, N = length(cl), J = n_cl, z = z, K = 80)
+  code <- nimble::nimbleCode({
+    for (j in 1:J) {
+      u[j] ~ dnorm(0, sd = s_u)
+    }
+    for (i in 1:N) {
+      y[i] ~ dnorm(b0 + u[cl[i]], sd = s)
+    }
+    for (k in 1:K) {
+      z[k] ~ dnorm(m2, sd = s2)
+    }
+  })
+  fit_w <- jaba_ml(code, dat, latent = "u", weights = rep(1, n_cl))
+  sm <- summary(fit_w)
+  se_m2 <- sm$se[sm$par == "m2"]
+  expect_equal(se_m2, sqrt(mean((z - mean(z))^2) / 80), tolerance = 1e-4)
+  # 單位數字也接受單欄矩陣；全部為 0 不行；沒有名稱的 start 可以
+  expect_error(jaba_ml(code, dat, latent = "u", weights = rep(0, n_cl)), "all `weights` are 0")
+  fit_m <- jaba_ml(code, dat, latent = "u", weights = matrix(1, n_cl, 1), start = unname(fit_w$par))
+  expect_equal(fit_m$nll, fit_w$nll, tolerance = 1e-6)
+  expect_error(jaba_ml(code, dat, latent = "u", start = 1:3), "must have")
+})
+
+test_that("jaba_delta() and jaba_wald() refuse non-finite values and bad arguments", {
+  dat <- make_reg()
+  fit <- jaba_ml(reg_code, dat)
+  expect_error(jaba_delta(fit, \(p) c(p$b1, NA)), "not finite")
+  expect_error(jaba_delta(fit, \(p) numeric(0)), "no values")
+  expect_error(jaba_delta(fit, \(p) p$b1, level = 95), "between 0 and 1")
+  expect_error(jaba_delta(fit, \(p) log(p$b1 - p$b1)), "not finite")
+  expect_error(jaba_wald(fit, \(p) c(p$b1, p$b2), null = c(0, 0, 99)), "one number or 2")
+  d <- jaba_delta(fit, \(p) c(one = 1, b1 = p$b1))
+  expect_true(is.na(d$z[1]))
+  expect_equal(d$se[1], 0)
+})
+
+test_that("the memory estimate counts each element's own data (missing responses excluded)", {
+  set.seed(4)
+  n <- 40
+  y <- matrix(rbinom(n * 5, 1, 0.5), n, 5)
+  y[1, ] <- NA
+  y[2, 1:3] <- NA
+  code <- nimble::nimbleCode({
+    for (i in 1:N) {
+      theta[i] ~ dnorm(0, sd = 1)
+      for (j in 1:J) {
+        y[i, j] ~ dbern(ilogit(theta[i] - b[j]))
+      }
+    }
+  })
+  model <- jaba(code, list(y = y, N = n, J = 5), latent = list(sr = "theta"), sr_adaptive = 10)
+  expect_equal(quad_memory_evals(model, 10), sum(!is.na(y)) * 10)
+})
+
+test_that("jaba_casewise() works after a fit with the atomic tape", {
+  skip_if_not_installed("withr")
+  set.seed(6)
+  n <- 80
+  y <- matrix(rbinom(n * 4, 1, plogis(outer(rnorm(n), c(-1, 0, 0.5, 1), "-"))), n, 4)
+  code <- nimble::nimbleCode({
+    for (i in 1:N) {
+      theta[i] ~ dnorm(0, sd = s)
+      for (j in 1:J) {
+        y[i, j] ~ dbern(ilogit(theta[i] - b[j]))
+      }
+    }
+  })
+  model <- jaba(code, list(y = y, N = n, J = 4), latent = list(sr = "theta"), sr_adaptive = 7)
+  withr::local_options(jaba.quad_tape = "atomic")
+  fit <- jaba_ml(model)
+  expect_equal(fit$quad_tape, "atomic")
+  cw <- jaba_casewise(fit, q = 15)
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-4)
+})
