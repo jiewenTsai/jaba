@@ -14,7 +14,11 @@ New estimator (2026-12-04):
   q = 15: 23 evaluations, 1.3 GB, ELBO within 1e-8 of a hand-written GVAQ;
   the product rule needed 15^4). `method = "draws"` uses fixed
   standard-normal draws for every term (DADVI). The tape size is estimated
-  before taping, with a warning above half the available memory. Starts from the Laplace
+  before taping; above half the available memory `jaba_vi()` switches to
+  an atomic tape (one model evaluation recorded once and called at every
+  node; `options(jaba.vi_tape = "expand" / "atomic")` to choose). MGRM
+  K = 2 with 244 evaluations: 3.6 GB and 198 s expanded, 1.1 GB and 497 s
+  atomic, same ELBO. Starts from the Laplace
   mode and curvature at the given outer values (pass a `jaba_ml()` fit).
   Standard errors invert the Schur complement of the -ELBO Hessian in the
   outer parameters. `summary()`, `vcov()`, `jaba_delta()` and

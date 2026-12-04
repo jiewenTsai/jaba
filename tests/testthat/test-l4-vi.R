@@ -51,6 +51,13 @@ test_that("two latent variables per unit use the within-unit covariance of q", {
   # 固定抽樣（DADVI）：常態模式時估計值幾乎不受抽樣影響
   vd <- jaba_vi(ml, method = "draws", S = 400)
   expect_equal(vd$par, ml$par, tolerance = 1e-3)
+  # atomic 磁帶（模式錄一次、每個節點呼叫一次）：結果和展開的磁帶相同
+  old <- options(jaba.vi_tape = "atomic")
+  on.exit(options(old))
+  va <- jaba_vi(ml, q = 3)
+  expect_equal(va$vi$tape, "atomic")
+  expect_equal(va$elbo, vi$elbo, tolerance = 1e-10)
+  expect_equal(summary(va)$se, summary(vi)$se, tolerance = 1e-6)
 })
 
 test_that("for a logit GLMM the ELBO is below the log-likelihood", {

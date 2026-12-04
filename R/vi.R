@@ -99,7 +99,7 @@ jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S
   lat <- vi_latent_table(setup, x)
   fit <- structure(list(model = model, opt = opt, par = psi, nll = NA_real_, elbo = -opt$objective,
     convergence = opt$convergence, max_grad = max_grad, sec_fit = sec, cov = cov, n_nan_eval = opt$n_nan_eval,
-    vi = list(method = method, q = if (method == "gh") q else NA, S = if (method == "draws") S else NA,
+    vi = list(method = method, tape = setup$tape, q = if (method == "gh") q else NA, S = if (method == "draws") S else NA,
       seed = if (method == "draws") seed else NA, n_nodes = setup$n_t, d_max = setup$d_max, latent = lat,
       par_vi = x[-outer_idx])),
     class = c("jaba_vi", "jaba_fit"))
@@ -227,21 +227,53 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
   agg <- if (n_off > 0) Matrix::sparseMatrix(i = off_row, j = seq_len(n_off), x = 1, dims = c(k, n_off)) else NULL
   n_t <- (if (has[1]) q else 0) + (if (has[2]) 2 * d_max else 0) + n_prod_t
   if (n_t == 0) n_t <- 1
-  vi_memory_check(model, n_t)
+  tape_kind <- vi_tape_choice(model, n_t)
 
   outer_vars <- setdiff(names(base), latent)
   lat_len <- vapply(latent, \(v) length(st[[v]]), integer(1))
   lat_off <- cumsum(c(0, lat_len))
   const <- k / 2 * (1 + log(2 * pi))
+  # atomic 磁帶：把「一次模式計算」（外層參數與潛在值 → 四類的對數概似）錄一次，每個節點呼叫一次。
+  # 磁帶裡只有一份模式，記憶體幾乎和節點數無關，代價是每次呼叫都要整份重播（較慢）。
+  # jaba_vi 沒有 Laplace 層，所以 TMB 把 atomic 當成稠密的也沒有關係
+  at <- NULL
+  if (identical(tape_kind, "atomic")) {
+    tmpl <- c(obj$env$parList(psi0)[outer_vars], st[latent])
+    len_o <- vapply(outer_vars, \(v) length(tmpl[[v]]), integer(1))
+    off_o <- cumsum(c(0, len_o))
+    n_o <- sum(len_o)
+    unpack <- function(v) {
+      "[<-" <- RTMB::ADoverload("[<-")
+      pl <- tmpl
+      for (j in seq_along(outer_vars)) {
+        val <- RTMB::AD(tmpl[[outer_vars[j]]])
+        val[] <- v[off_o[j] + seq_len(len_o[j])]
+        pl[[outer_vars[j]]] <- val
+      }
+      for (j in seq_along(latent)) {
+        val <- RTMB::AD(tmpl[[latent[j]]])
+        val[] <- v[n_o + lat_off[j] + seq_len(lat_len[j])]
+        pl[[latent[j]]] <- val
+      }
+      pl
+    }
+    v0 <- c(unlist(lapply(outer_vars, \(v) as.vector(tmpl[[v]])), use.names = FALSE), mode)
+    at <- RTMB::MakeTape(function(v) f_cls(unpack(v)), v0)$atomic()
+  }
   f_vi <- function(p) {
     pars <- p[outer_vars]
     sd_e <- exp(p$vi_logd)
+    if (!is.null(at)) v_outer <- do.call(c, lapply(outer_vars, \(v) as.vector(p[[v]])))
     # 不含潛在變數的項（第 4 格）只取第一次計算的值
     other <- NULL
     acc <- 0
     eval_at <- function(z) {
-      for (j in seq_along(latent)) pars[[latent[j]]] <- z[lat_off[j] + seq_len(lat_len[j])]
-      ll <- f_cls(pars)
+      if (is.null(at)) {
+        for (j in seq_along(latent)) pars[[latent[j]]] <- z[lat_off[j] + seq_len(lat_len[j])]
+        ll <- f_cls(pars)
+      } else {
+        ll <- at(c(v_outer, z))
+      }
       if (is.null(other)) other <<- ll[4]
       ll
     }
@@ -273,7 +305,7 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
   }
   list(obj = obj_vi, f_vi = f_vi, par_list = par_list, map_outer = map_outer, n_outer = n_outer, k = k,
     n_off = n_off, off_row = off_row, off_col = off_col, agg = agg, ul = ul, n_t = n_t, d_max = d_max,
-    latent = latent, n_cls = if (is.null(plan)) NULL else plan$n_cls)
+    latent = latent, n_cls = if (is.null(plan)) NULL else plan$n_cls, tape = tape_kind)
 }
 
 # 每個隨機圖節點（密度項）的類別：1 = 只用到一個潛在元素，2 = 常態先驗且參數不含潛在變數（對 z 二次），
@@ -305,19 +337,42 @@ vi_node_plan <- function(model, ul, latent) {
 }
 
 # 磁帶大小粗估：每次模式計算的位元組數約為隨機節點數乘 1.5 KB（同 quad_memory_estimate() 沒有 Laplace 層時）
-vi_memory_check <- function(model, n_eval) {
-  m <- model$nimble
-  n_stoch <- sum(m$modelDef$maps$types == "stoch")
-  gb <- n_eval * n_stoch * 1500 / 2^30
+vi_memory_gb <- function(model, n_eval) {
+  n_stoch <- sum(model$nimble$modelDef$maps$types == "stoch")
+  n_eval * n_stoch * 1500 / 2^30
+}
+
+# 展開（快、記憶體和節點數成正比）或 atomic（記憶體小、較慢）。options(jaba.vi_tape = "expand" / "atomic")
+# 可以指定；預設 "auto"：展開的預估超過可用記憶體的一半時改用 atomic。有 marginalize 時只能展開
+vi_tape_choice <- function(model, n_eval) {
+  opt <- getOption("jaba.vi_tape", "auto")
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic")) {
+    warning("jaba_vi: options(jaba.vi_tape) must be \"auto\", \"expand\" or \"atomic\"; using \"auto\"",
+      call. = FALSE)
+    opt <- "auto"
+  }
+  atomic_ok <- length(model$layers$marginalize) == 0
+  if (identical(opt, "atomic")) {
+    if (atomic_ok) return("atomic")
+    warning("jaba_vi: options(jaba.vi_tape = \"atomic\") is not available with `marginalize`; using the expanded ",
+      "tape", call. = FALSE)
+    return("expand")
+  }
+  gb <- vi_memory_gb(model, n_eval)
   avail <- available_memory_gb()
   limit <- memory_limit_gb(avail)
-  if (gb > limit) {
-    warning(sprintf(paste0("jaba_vi: the model is evaluated %d times on the tape, which may need about %s GB (a rough ",
-      "estimate)%s. If TMB prints std::bad_alloc or the ELBO becomes NaN, memory ran out: use a smaller `q`, or ",
-      "method = \"draws\" with a smaller `S`."), n_eval, format(signif(gb, 2)),
-      if (is.finite(avail)) sprintf(", and %s GB is available", format(signif(avail, 3))) else ""), call. = FALSE)
+  if (gb <= limit) return("expand")
+  if (identical(opt, "auto") && atomic_ok) {
+    message(sprintf(paste0("jaba_vi: the expanded tape (%d model evaluations) may need about %s GB; using the ",
+      "memory-saving tape instead (slower; options(jaba.vi_tape = \"expand\") to override)"), n_eval,
+      format(signif(gb, 2))))
+    return("atomic")
   }
-  gb
+  warning(sprintf(paste0("jaba_vi: the model is evaluated %d times on the tape, which may need about %s GB (a rough ",
+    "estimate)%s. If TMB prints std::bad_alloc or the ELBO becomes NaN, memory ran out: use a smaller `q`, or ",
+    "method = \"draws\" with a smaller `S`."), n_eval, format(signif(gb, 2)),
+    if (is.finite(avail)) sprintf(", and %s GB is available", format(signif(avail, 3))) else ""), call. = FALSE)
+  "expand"
 }
 
 # 外層的共變異：-ELBO 的 Hessian 對外層的 Schur 補數之反矩陣（等於 profile 掉 m、L 後的曲率）。
