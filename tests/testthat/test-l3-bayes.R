@@ -8,7 +8,7 @@ test_that("AGHQ is exact for a Gaussian posterior (conjugate normal mean)", {
   expect_equal(fit$summary$mean, post_mean, tolerance = 1e-6)
   expect_equal(fit$summary$sd, sqrt(post_var), tolerance = 1e-6)
   expect_equal(fit$log_ml, log_ml, tolerance = 1e-6)
-  fit_eb <- jaba_eb(make_conj(y))
+  fit_eb <- jaba_elgm(make_conj(y), k = 1)
   expect_equal(fit_eb$summary$sd, sqrt(post_var), tolerance = 1e-6)
   expect_equal(fit_eb$log_ml, log_ml, tolerance = 1e-6)
 })

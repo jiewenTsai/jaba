@@ -16,30 +16,52 @@ expr_vectorizable <- function(e) {
 
 # 把索引變數換成向量常數，二維以上的索引改成 cbind 矩陣索引
 # 常數範圍的加總展開成逐項：sum(X[p, i, 1:4]) → X[p, i, 1] + ... + X[p, i, 4]，
-# .lse(X[p, i, 1:4]) → .lse_n(X[p, i, 1], ..., X[p, i, 4])。展開後就能向量化（每項是一個 cbind 索引）。
-# 範圍的端點要能在常數環境 env 算出（例如 1:4、1:K）；含迴圈索引（1:K[i]）的不展開
+# .lse(X[p, i, 1:4]) → .lse_n(X[p, i, 1], ..., X[p, i, 4])，prod(pow(a[i, 1:K], Q[j, 1:K])) → 逐項相乘，
+# inprod(a[1:K], b[1:K]) → 逐項乘積的和。展開後就能向量化（每項是一個 cbind 索引）。
+# 引數裡的範圍都要能在常數環境 env 算出（例如 1:4、1:K），而且長度相同；含迴圈索引（1:K[i]）的不展開
 expand_ranges <- function(e, env) {
   if (!is.call(e)) return(e)
   for (i in seq_along(e)[-1]) {
     if (!is.null(e[[i]]) && !identical(e[[i]], quote(expr = ))) e[[i]] <- expand_ranges(e[[i]], env)
   }
   fn <- as.character(e[[1]])[1]
-  if (!fn %in% c("sum", ".lse") || length(e) != 2) return(e)
+  if (fn == "inprod" && length(e) == 3) {
+    e <- call("sum", call("*", e[[2]], e[[3]]))
+    fn <- "sum"
+  }
+  if (!fn %in% c("sum", "prod", ".lse") || length(e) != 2) return(e)
   arg <- e[[2]]
-  if (!is.call(arg) || !identical(arg[[1]], as.name("[")) || !is.name(arg[[2]])) return(e)
-  idx <- as.list(arg)[-(1:2)]
-  is_range <- vapply(idx, \(i) is.call(i) && identical(i[[1]], as.name(":")), logical(1))
-  if (sum(is_range) != 1) return(e)
-  pos <- which(is_range)
-  vals <- tryCatch(eval(idx[[pos]], env), error = function(err) NULL)
-  if (is.null(vals) || !is.numeric(vals) || length(vals) == 0 || length(vals) > 200) return(e)
-  terms <- lapply(vals, \(v) {
-    one <- arg
-    one[[pos + 2]] <- as.integer(v)
-    one
-  })
+  ranges <- list()
+  multi_range <- FALSE
+  is_range <- function(x) is.call(x) && identical(x[[1]], as.name(":"))
+  collect <- function(x) {
+    if (!is.call(x)) return(invisible())
+    if (is_range(x)) {
+      ranges[[length(ranges) + 1]] <<- x
+      return(invisible())
+    }
+    # 同一個索引裡有兩個範圍（W[1:2, 1:2]）是外積，不是逐項配對：不展開，交給逐列迴圈
+    if (identical(x[[1]], as.name("[")) && sum(vapply(as.list(x)[-(1:2)], is_range, logical(1))) > 1) {
+      multi_range <<- TRUE
+    }
+    for (a in call_args(x)) collect(a)
+  }
+  collect(arg)
+  if (length(ranges) == 0 || multi_range) return(e)
+  # 不同的範圍式子（a[1:K] * b[1:J]）也不展開
+  if (length(unique(vapply(ranges, \(r) paste(deparse(r), collapse = ""), character(1)))) > 1) return(e)
+  vals <- lapply(ranges, \(r) tryCatch(eval(r, env), error = function(err) NULL))
+  ok <- all(vapply(vals, \(v) is.numeric(v) && length(v) > 0 && length(v) <= 200, logical(1)))
+  if (!ok || !all(vapply(vals, \(v) identical(as.numeric(v), as.numeric(vals[[1]])), logical(1)))) return(e)
+  replace_range <- function(x, v) {
+    if (!is.call(x)) return(x)
+    if (identical(x[[1]], as.name(":"))) return(as.integer(v))
+    as.call(c(list(x[[1]]), lapply(as.list(x)[-1], replace_range, v = v)))
+  }
+  terms <- lapply(vals[[1]], \(v) replace_range(arg, v))
   if (fn == ".lse") return(as.call(c(list(as.name(".lse_n")), terms)))
-  Reduce(\(acc, t) call("+", acc, t), terms[-1], terms[[1]])
+  op <- if (fn == "sum") "+" else "*"
+  Reduce(\(acc, t) call(op, acc, t), terms[-1], terms[[1]])
 }
 vectorize_expr <- function(e, sub) {
   if (is.name(e)) {
@@ -131,9 +153,36 @@ dcat_vec_dens <- function(d, value, cenv, sum_one = FALSE) {
   offset <- rng[1] - 1
   x_pos <- if (offset == 0) d$targetExpr else call("+", offset, d$targetExpr)
   p_x <- pick(x_pos)
-  if (sum_one) return(call("log", p_x))
+  if (sum_one) return(log_pos_call(p_x))
   p_sum <- Reduce(\(a, b) call("+", a, b), lapply(rng, \(k) pick(as.integer(k))))
-  call("-", call("log", p_x), call("log", p_sum))
+  call("-", log_pos_call(p_x), call("log", p_sum))
+}
+
+# log(p) 的平滑正值版：log((p + sqrt(p^2 + 1e-30)) / 2)。p ≥ 1e-12 時和 log(p) 相同到 1e-6 的相對誤差以內；
+# 累積機率相減（序位類別）在求積點很遠時會得到 0 或 -1e-17，log 會是 -Inf 或 NaN，整個目標函數跟著壞
+log_pos_call <- function(p) {
+  call("log", call("*", 0.5, call("+", p, call("sqrt", call("+", call("*", p, p), 1e-30)))))
+}
+
+# ---- dordlogit 向量化：cut 是 v[..., a:b]（恰好一個範圍索引），拆成每個切點一個引數 ----
+# y[i] ~ dordlogit(eta[i], cut[item[i], 1:K]) → .d_dordlogit_cols(y[i], eta[i], cut[item[i], 1], ..., cut[item[i], K])
+ordlogit_vec_dens <- function(d, value, cenv) {
+  args <- as.list(value)[-1]
+  cut <- args[["cut"]]
+  if (is.null(cut) || !is.call(cut) || !identical(cut[[1]], as.name("["))) return(NULL)
+  idx <- as.list(cut)[-(1:2)]
+  is_range <- vapply(idx, \(i) is.call(i) && identical(i[[1]], as.name(":")), logical(1))
+  if (sum(is_range) != 1) return(NULL)
+  pos <- which(is_range)
+  rng <- tryCatch(eval(idx[[pos]], cenv), error = \(e) NULL)
+  if (is.null(rng)) return(NULL)
+  picks <- lapply(rng, \(k) {
+    idx_k <- idx
+    idx_k[[pos]] <- as.integer(k)
+    as.call(c(list(as.name("["), cut[[2]]), idx_k))
+  })
+  dens_name <- paste0(".d_", d$distributionName, "_cols")
+  as.call(c(list(as.name(dens_name), x = d$targetExpr, eta = args[["eta"]]), picks))
 }
 
 # ---- 多變量常態逐列宣告的分組 ----
@@ -337,7 +386,24 @@ simplify_log_exp <- function(e) {
       identical(e[[2]][[1]], as.name("exp")) && length(e[[2]]) == 2) {
     return(e[[2]][[2]])
   }
+  # log_pos_call(exp(E))：exp 一定是正的，平滑不需要，直接是 E
+  inner <- log_pos_arg(e)
+  if (!is.null(inner) && is.call(inner) && identical(inner[[1]], as.name("exp")) && length(inner) == 2) {
+    return(inner[[2]])
+  }
   e
+}
+
+# log((p + sqrt(p * p + c)) * 0.5) 的 p（log_pos_call() 的形狀），否則 NULL
+log_pos_arg <- function(e) {
+  if (!is.call(e) || !identical(e[[1]], as.name("log")) || length(e) != 2) return(NULL)
+  m <- e[[2]]
+  if (!is.call(m) || !identical(m[[1]], as.name("*")) || !identical(m[[2]], 0.5)) return(NULL)
+  s <- m[[3]]
+  if (!is.call(s) || !identical(s[[1]], as.name("+")) || length(s) != 3) return(NULL)
+  sq <- s[[3]]
+  if (!is.call(sq) || !identical(sq[[1]], as.name("sqrt"))) return(NULL)
+  s[[2]]
 }
 
 subst_lifted_chol <- function(value, chol_map) {
@@ -357,11 +423,16 @@ subst_lifted_chol <- function(value, chol_map) {
 #       再用 logspace_add 對 k 加總，成本是 K 倍（不是 Lagrange 多項式寫法的 K² 倍）。
 # 組別：從 z[i] 沿圖往下標記，經過決定性節點繼續傳，遇到隨機節點就停；一個節點收到兩個不同組別就報錯。
 
-# 把式子裡的 z[...] 換成 .kz
-subst_marg <- function(e, z) {
+# 把式子裡的 z[...] 換成 .kz。多屬性（mz$multi）時 z[i, k] 換成狀態表的 .zA[.kz, k]：
+# 第 .kz 個聯合狀態下，第 k 個屬性的值
+subst_marg <- function(e, mz) {
   if (!is.call(e)) return(e)
-  if (identical(e[[1]], as.name("[")) && identical(e[[2]], as.name(z))) return(as.name(".kz"))
-  as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_marg, z = z)))
+  if (identical(e[[1]], as.name("[")) && identical(e[[2]], as.name(mz$z))) {
+    if (!isTRUE(mz$multi)) return(as.name(".kz"))
+    k_expr <- if (length(e) == 3) 1L else subst_marg(e[[4]], mz)
+    return(call("[", as.name(".zA"), as.name(".kz"), k_expr))
+  }
+  as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_marg, mz = mz)))
 }
 
 # 把式子裡的範圍索引 a:b 換成 .kz（dcat 的 prob[1:K] → prob[.kz]）
@@ -377,14 +448,45 @@ marg_setup <- function(m, mp, decls, z) {
   z_decl <- unique(mp$graphID_2_declID[z_gid])
   if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
   dz <- decls[[z_decl]]
-  if (!identical(dz$distributionName, "dcat")) stop("marginalize: ", z, " must be dcat()")
-  n_class <- length(m$getParam(z_nodes[1], "prob"))
+  multi <- identical(dz$distributionName, "dbern")
+  if (!multi && !identical(dz$distributionName, "dcat")) {
+    stop("marginalize: ", z, " must be dcat() (one class per unit) or dbern() (several binary attributes per unit)")
+  }
   # 組別編號 = z 宣告的展開列順序
   z_row <- mp$graphID_2_unrolledIndicesMatrixRow[z_gid]
   z_gid <- z_gid[order(z_row)]
+  z_row <- sort(z_row)
   n_gid <- length(mp$types)
   label <- rep(NA_integer_, n_gid)
-  label[z_gid] <- seq_along(z_gid)
+  state_tab <- NULL
+  attr_of <- NULL
+  if (multi) {
+    # 多屬性：z[i, k] ~ dbern(...)，同一個 i 的 K 個屬性一起邊際化，聯合狀態 2^K 個
+    # z[i] ~ dbern() 或 z[i, 1] ~ dbern() 是 K = 1（例如零膨脹的結構零），z[i, k] 是 K 個屬性
+    tgt <- dz$targetExpr
+    one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
+      (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
+    if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
+      stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
+    }
+    um <- dz$unrolledIndicesMatrix[z_row, , drop = FALSE]
+    unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
+    attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
+    n_attr <- length(unique(attr_of))
+    if (any(table(unit_val) != n_attr) || n_attr > 12) {
+      stop("marginalize: every unit needs the same attributes ", z, "[i, 1:K] (K <= 12)")
+    }
+    if (!identical(sort(unique(attr_of)), seq_len(n_attr))) {
+      stop("marginalize: the attribute index of ", z, "[i, k] must run over 1:K")
+    }
+    label[z_gid] <- match(unit_val, unique(unit_val))
+    state_tab <- as.matrix(expand.grid(rep(list(0:1), n_attr)))
+    dimnames(state_tab) <- NULL
+    n_class <- nrow(state_tab)
+  } else {
+    n_class <- length(m$getParam(z_nodes[1], "prob"))
+    label[z_gid] <- seq_along(z_gid)
+  }
   ord <- order(mp$edgesFrom)
   vf <- mp$edgesFrom[ord]
   vt <- mp$edgesTo[ord]
@@ -407,9 +509,7 @@ marg_setup <- function(m, mp, decls, z) {
       stop("marginalize: declaration mixes rows with and without ", z, ": ", deparse(d$code)[1])
     }
   }
-  list(z = z, z_decl = z_decl, z_gid = z_gid, n_class = n_class, n_grp = length(z_gid), label = label,
-    block_decl = block_decl)
+  list(z = z, z_decl = z_decl, z_gid = z_gid, n_class = n_class, n_grp = length(unique(label[z_gid])),
+    label = label, block_decl = block_decl, multi = multi, state_tab = state_tab, attr_of = attr_of)
 }
 
-# 主函數：介面和 bugs_rtmb() 相同；多回傳產生的程式文字 code_text
-# marginalize：dcat 離散索引節點的名稱（目前一次一個），對它精確加總，不列進 fixed／random／sr

@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",6835.2619,8.14,0,0.000476,4847,0,"quadrature: u","unweighted fit; level-1 weighted (zeros trick): -logLik offset by C, 8.8 s, convergence 0"

@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",17277.3338,19.83,0,0.000602,6874,787,"Laplace: beta0_k beta1_k beta0_j beta1_j y",""

@@ -15,9 +15,9 @@ jaba_draws(
 \arguments{
 \item{x}{A \code{jaba_bayes}.}
 
-\item{n}{Number of draws for EB and AGHQ results.}
+\item{n}{Number of draws for \code{jaba_elgm()} results.}
 
-\item{method}{\code{"auto"}, \code{"gaussian"} or \code{"sir"} (EB and AGHQ results only).}
+\item{method}{\code{"auto"}, \code{"gaussian"} or \code{"sir"} (\code{jaba_elgm()} results only).}
 
 \item{inflate}{Variance inflation of the importance proposal.}
 

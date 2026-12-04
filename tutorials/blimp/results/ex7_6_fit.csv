@@ -1,0 +1,3 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing"
+"ml (selection models)",4334.60446593119,1.2,1,0.000587,300,112
+"ml (MAR)",4116.41320500462,1.83,0,0.000106,300,112

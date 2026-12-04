@@ -1,0 +1,41 @@
+# Preface {.unnumbered}
+
+This book rewrites the worked examples in chapters 4–7 of the
+[Blimp 4 User's Guide](https://docs.blimpstats.com/) (Keller & Enders) as BUGS
+code fitted with **jaba**. Each section mirrors a section of the guide: it
+shows the Blimp script, the jaba version, how each Blimp feature maps onto the
+BUGS code, and a table comparing jaba with Blimp's own output.
+
+Blimp and jaba answer the same questions differently.
+
+- **Blimp** fits Bayesian models by MCMC. Missing values are handled by
+  *factored regression*: every incomplete variable gets its own model, and
+  the sampler draws its missing values.
+- **jaba** turns the BUGS code into an automatic-differentiation objective
+  (RTMB) and *integrates* the missing values and latent variables: exact sums
+  for discrete ones, adaptive quadrature for one- or two-dimensional ones per
+  unit, Laplace for the rest. The outer parameters are estimated by maximum
+  likelihood (`jaba_ml()`), by quadrature over the posterior
+  (`jaba(..., method = "bayes")`), or by MCMC.
+
+So an incomplete predictor is written exactly as in Blimp's factored
+regression: give it a distribution, and its missing values become latent.
+Imputation itself (Blimp's `NIMPS`, `SAVE`) has no counterpart: jaba never
+fills in the data, it integrates over them.
+
+## How to read the comparisons
+
+Blimp reports posterior medians. The tables give jaba's estimate, Blimp's
+median and posterior SD, and the difference in units of that SD
+(`diff_sd`). With Blimp's diffuse priors, maximum likelihood and the posterior
+median should differ by a small fraction of a posterior SD; variances, whose
+posteriors are skewed, differ more.
+
+## Reproducing
+
+The data, Blimp scripts and Blimp outputs come from
+<https://github.com/blimp-stats/blimp-examples>; they are not copied here.
+Clone that repository and set `BLIMP_EXAMPLES` to its path. Each example has a
+script in `R/chNN/` that fits the model and writes the comparison to
+`results/`; the chapters only read those files, so rendering does not refit
+anything.

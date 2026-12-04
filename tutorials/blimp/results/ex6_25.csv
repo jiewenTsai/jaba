@@ -1,0 +1,3 @@
+"parameter","jaba","blimp","blimp_sd","diff_sd","note","jaba_bayes_q500"
+"mu",0.0777,0.0777366216162284,0.0518747766827207,0,"reference = closed-form marginal ML (optim); no Blimp output in the example folder",0.0783
+"tau2",0.0126,0.012551890100056,0.0199189440571,0,"reference = closed-form marginal ML (optim); no Blimp output in the example folder",0.0034

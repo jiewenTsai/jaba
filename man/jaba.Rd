@@ -22,7 +22,11 @@ jaba(
   map = list(),
   silent = TRUE,
   bayes = FALSE,
-  dcat_sum_one = FALSE
+  dcat_sum_one = FALSE,
+  sr_adaptive = NULL,
+  latent = NULL,
+  method = NULL,
+  ...
 )
 }
 \arguments{
@@ -35,10 +39,14 @@ and WinBUGS \code{I(0, )} are rewritten to nimble's \code{T(dt(0, 1, 3), 0, )}.}
 
 \item{fixed, random, sr, marginalize, pd_par, log_par}{Variable names per layer.}
 
-\item{lower, upper}{Bounds for the outer parameters, on the scale of
-\code{model$obj$par} (so on the log scale for \code{log_par}). \code{NULL} derives them from
-the prior support (positive priors get a lower bound of 1e-8, \code{dbeta} gets
-(1e-8, 1 - 1e-8)).}
+\item{lower, upper}{Bounds for the outer parameters, on the estimation scale
+(the log scale for \code{log_par}). One unnamed number applies to every
+parameter; a vector as long as \code{model$obj$par} gives one bound each; a
+named vector such as \code{c(b1 = 0)} bounds only the named variables (all
+elements of each) and keeps the default bounds of the others. \code{NULL}
+derives them from the prior support (positive priors get a lower bound of
+1e-8, \code{dbeta} gets (1e-8, 1 - 1e-8), \code{dunif(a, b)} gets (a, b)). Under ML
+these bounds constrain the estimate.}
 
 \item{sr_grid}{Grid for \code{sr} variables (one vector, or a named list).}
 
@@ -61,9 +69,61 @@ normalization \code{- log(sum(prob))}. Use it only when the BUGS code already
 makes the probabilities sum to one (for example ordinal models written as
 differences of cumulative probabilities); otherwise the objective is wrong.
 Index nodes in \code{marginalize} are always normalized.}
+
+\item{sr_adaptive}{Optional number of points q per dimension. The \code{sr}
+variables are then integrated by adaptive Gauss–Hermite quadrature
+instead of the fixed \code{sr_grid}: \code{\link[=jaba_ml]{jaba_ml()}} centers a q-point grid per
+unit at the posterior mode, scaled by the posterior covariance, fits,
+and moves the centers to the modes under the new estimates; this is repeated
+until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
+first round is centered at the modes under the starting values.
+Much faster than a fine fixed grid when each unit has two or more \code{sr}
+dimensions.}
+
+\item{latent}{The simple interface. Used when none of \code{fixed}, \code{random},
+\code{sr} and \code{marginalize} is given. Name the latent variables (one value per
+person, group or unit, such as \code{theta} or a random intercept \code{u}) as a
+character vector; jaba then
+\itemize{
+\item splits \code{data} into data (variables on the left of \code{~}) and constants,
+so one list (or a data frame) is enough;
+\item also treats as latent every unknown whose distribution depends on other
+unknowns (\code{u[s] ~ dnorm(0, sd = tau)}), every discrete unknown
+(\code{z[i] ~ dcat(...)}) and the missing values of modeled data;
+\item estimates all other unknowns with a distribution (\code{fixed}), on the log
+scale when the distribution is positive and by log-Cholesky for
+\code{dwish};
+\item integrates continuous latent variables by adaptive quadrature
+(\code{sr_adaptive = 10}) when the independent units have one or two
+dimensions, and by Laplace (\code{random}) otherwise; discrete ones are
+summed exactly (\code{marginalize}). With \code{bayes = TRUE}, \code{\link[=jaba_elgm]{jaba_elgm()}}
+and \code{\link[=jaba_mcmc]{jaba_mcmc()}} keep the adaptive grid centered at the posterior
+mode (the nodes are not moved for each value of the outer parameters);
+\item picks starting values from the priors when \code{inits} are missing;
+\item adds default priors for unknowns that have none in the code: a PC prior
+(Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
+(\code{dpc_sd}) and precisions (\code{dpc_prec}), N(0, sd = 10 U) for other
+parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
+proportions. U is the SD of the data the parameter affects when those are
+normal, and 3 otherwise (the scale of a logit or log link). Under ML
+their range bounds the estimate, and their type sets the estimation
+scale (log for SDs) and the starting values.
+A named list such as \code{list(sr = "theta", random = "item")} chooses the
+method yourself. \code{print()} of the model or fit shows what was chosen.
+}}
+
+\item{method}{Optional. Estimate right away instead of returning the
+model: \code{"ml"} runs \code{\link[=jaba_ml]{jaba_ml()}}, \code{"bayes"} runs \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{"mcmc"} runs
+\code{\link[=jaba_mcmc]{jaba_mcmc()}} with Metropolis–Hastings and \code{"stan"} runs it with NUTS
+(tmbstan). With \code{"bayes"}, \code{"mcmc"} and \code{"stan"} the model is built with
+\code{bayes = TRUE}. So \code{jaba(code, dat, method = "bayes")} is one step.}
+
+\item{...}{With \code{method}: settings for that estimator, such as \code{k} for
+\code{"bayes"} or \code{iter} and \code{chains} for \code{"mcmc"}.}
 }
 \value{
-An object of class \code{jaba_model}.
+An object of class \code{jaba_model}; with \code{method}, the fit (\code{jaba_fit}
+or \code{jaba_bayes}).
 }
 \description{
 The first step of every analysis: \code{jaba()} builds the layered objective, and
@@ -83,7 +143,12 @@ used under ML);
 reduction); the default grid \code{seq(-7, 7, 0.2)} assumes a standard normal
 prior, so write \code{theta ~ dnorm(0, 1)} and scale it in the code
 (non-centred form) when its spread is estimated;
-\item \code{marginalize}: one discrete \code{dcat()} index node, summed out exactly;
+\item \code{marginalize}: one discrete node summed out exactly. Either one class per
+unit, \code{z[i] ~ dcat(p[1:K])}, or K binary attributes per unit,
+\code{alpha[i, k] ~ dbern(...)} (unit index first), summed jointly over the
+2^K attribute profiles (K <= 12), as in DINA, LCDM or higher-order
+models. A \code{random} (Laplace) variable may not enter the declarations
+summed over, since its integrand is then a mixture; use \code{sr} instead;
 \item \code{pd_par}: positive-definite matrix parameters in \code{fixed}, estimated on the
 log-Cholesky scale;
 \item \code{log_par}: positive parameters in \code{fixed}, estimated on the log scale.

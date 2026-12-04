@@ -1,0 +1,3 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing"
+"ml (Diggle-Kenward)",6545.19307991639,2.41,0,0.000185,1000,1545
+"ml (MAR growth model)",5595.10782562876,0.36,0,0.000845,1000,1545

@@ -1,0 +1,3 @@
+"model","method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing"
+"a: ordinal m (probit)","ml",1540.29665812633,4.388,0,0.000357996779609043,300,65
+"b: binary m (logit)","ml",1202.41188035949,3.075,0,1.67545815088488e-05,300,65

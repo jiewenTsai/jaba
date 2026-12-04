@@ -18,7 +18,8 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
   u_new <- u + step * as.vector(z %*% chol_prop)
   lp_new <- log_post(u_new)
   log_r <- lp_new - lp
-  accept <- is.finite(log_r) && log(stats::runif(1)) < log_r
+  # 目前的值是 -Inf 時任何有限的提案都接受（之前 log_r = Inf 不是有限值，鏈永遠不動）
+  accept <- is.finite(lp_new) && (!is.finite(lp) || log(stats::runif(1)) < log_r)
   if (accept) return(list(u = u_new, lp = lp_new, accept = TRUE))
   list(u = u, lp = lp, accept = FALSE)
 }
@@ -27,18 +28,41 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
 proposal_chol <- function(ff, u) {
   hess <- -ff$he(u)
   cov_u <- tryCatch(solve(hess), error = function(e) NULL)
-  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
+  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(base::eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
     warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
     cov_u <- diag(length(u))
   }
   chol(cov_u)
 }
 
-mcmc_summary <- function(draws) {
-  ess <- if (requireNamespace("coda", quietly = TRUE)) coda::effectiveSize(draws) else rep(NA_real_, ncol(draws))
-  data.frame(par = colnames(draws), mean = colMeans(draws), sd = apply(draws, 2, stats::sd),
+mcmc_summary <- function(draws, chain = NULL) {
+  if (is.null(chain)) chain <- rep(1L, nrow(draws))
+  by_chain <- split(seq_len(nrow(draws)), chain)
+  ess <- if (requireNamespace("coda", quietly = TRUE)) {
+    coda::effectiveSize(coda::as.mcmc.list(lapply(by_chain, \(r) coda::mcmc(draws[r, , drop = FALSE]))))
+  } else {
+    rep(NA_real_, ncol(draws))
+  }
+  out <- data.frame(par = colnames(draws), mean = colMeans(draws), sd = apply(draws, 2, stats::sd),
     q025 = apply(draws, 2, stats::quantile, 0.025), q500 = apply(draws, 2, stats::median),
     q975 = apply(draws, 2, stats::quantile, 0.975), ess = unname(ess), row.names = NULL)
+  if (length(by_chain) > 1) out$rhat <- apply(draws, 2, split_rhat, by_chain = by_chain)
+  out
+}
+
+# split R-hat（Gelman et al., BDA3 §11.4）：每條鏈切成兩半，比較半鏈之間與之內的變異
+split_rhat <- function(x, by_chain) {
+  halves <- unlist(lapply(by_chain, \(r) {
+    n <- length(r)
+    h <- floor(n / 2)
+    list(x[r[seq_len(h)]], x[r[h + seq_len(h)]])
+  }), recursive = FALSE)
+  n <- length(halves[[1]])
+  means <- vapply(halves, mean, numeric(1))
+  vars <- vapply(halves, stats::var, numeric(1))
+  w <- mean(vars)
+  b <- n * stats::var(means)
+  sqrt(((n - 1) / n * w + b / n) / w)
 }
 
 # 亂數種子：設定後在呼叫者離開時還原全域 RNG，函數不改變使用者之後的亂數
@@ -91,7 +115,8 @@ check_iter <- function(iter, warmup, thin, caller) {
 #'   scale of `model$obj$par`), the acceptance rate (`$accept`) and a summary
 #'   table with effective sample sizes from coda.
 #' @noRd
-jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list()) {
+jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, seed = 1, control = list(),
+                    jitter = 0) {
   check_bayes(model, "jaba_mcmc")
   check_iter(iter, warmup, thin, "jaba_mcmc")
   local_seed(seed)
@@ -105,8 +130,17 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   u <- tr$to_u(st$par)
   chol_prop <- proposal_chol(outer$ff, u)
   d <- length(u)
+  # 多條鏈：從眾數附近分散開始（jitter 倍的後驗 SD），R-hat 才有檢查的意義
+  if (jitter > 0) u <- u + jitter * as.vector(stats::rnorm(d) %*% chol_prop)
   step <- 2.38 / sqrt(d)
   lp <- log_post(u)
+  if (!is.finite(lp)) {
+    lp <- log_post(tr$to_u(st$par))
+    if (!is.finite(lp)) {
+      stop("jaba_mcmc: the log posterior is not finite at the starting values; give other `start`", call. = FALSE)
+    }
+    u <- tr$to_u(st$par)
+  }
   n_keep <- floor(n_iter / thin)
   draws <- matrix(NA_real_, n_keep, d)
   n_acc <- 0
@@ -188,9 +222,12 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   par_names <- names(models[[1]]$obj$par)
   same_par <- vapply(models, \(md) identical(names(md$obj$par), par_names), logical(1))
   if (!all(same_par)) stop("jaba_mcmc: the outer parameters differ between values of the discrete parameters")
-  posts <- lapply(models, \(md) {
-    outer <- outer_ff(md)
-    list(fn = safe_log_post(outer$ff$fn), ff = outer$ff, tr = outer$transform)
+  lp_gibbs <- vapply(models, \(md) gibbs_log_prior(md$nimble, gvars), numeric(1))
+  posts <- lapply(seq_along(models), \(r) {
+    outer <- outer_ff(models[[r]])
+    lp_r <- lp_gibbs[r]
+    fn_r <- safe_log_post(outer$ff$fn)
+    list(fn = function(u) fn_r(u) + lp_r, ff = outer$ff, tr = outer$transform)
   })
 
   # 起點：離散參數用 inits（沒有就取第一個值），連續參數用該組合的後驗眾數
@@ -251,4 +288,20 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
     method = sprintf("Gibbs (discrete: %s) + random-walk MH (acceptance %.2f)", paste(gvars, collapse = ", "), accept),
     summary = mcmc_summary(cont), discrete = discrete, draws = draws, accept = accept, step = step, sec = sec,
     sec_build = sec_build, k = NA), class = "jaba_bayes")
+}
+
+# 離散參數當資料傳進每個模式，它的先驗節點沒有要估計的上游，不在目標函數裡：
+# 用 nimble 算 log p(離散值) 加回去（只在先驗的參數都是常數時成立）
+gibbs_log_prior <- function(m, gvars) {
+  nodes <- m$expandNodeNames(gvars)
+  up <- setdiff(m$getParents(nodes, stochOnly = TRUE), nodes)
+  up <- up[!m$isData(up)]
+  if (length(up) > 0) {
+    stop("jaba_mcmc: the prior of the `gibbs` variables depends on other unknowns (",
+      paste(utils::head(up, 3), collapse = ", "), "); only priors with constant parameters are supported",
+      call. = FALSE)
+  }
+  det_up <- m$getParents(nodes, determOnly = TRUE, upstream = TRUE)
+  if (length(det_up) > 0) m$calculate(m$topologicallySortNodes(det_up))
+  m$calculate(nodes)
 }

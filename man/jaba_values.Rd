@@ -13,6 +13,7 @@ jaba_values(fit)
 A named list of arrays.
 }
 \description{
-\code{pd_par} variables are rebuilt from their log-Cholesky parameters and
-\code{log_par} variables are exponentiated.
+\code{pd_par} variables are rebuilt from their log-Cholesky parameters,
+\code{ddirch} probability vectors from their log ratios, and \code{log_par}
+variables are exponentiated.
 }

@@ -1,0 +1,7 @@
+"parameter","jaba","blimp","blimp_sd","diff_sd","jaba_level1_weighted","note"
+"b0",0.0112,NA,NA,NA,0.0328042621629259,"Blimp output has no estimates; level-2 weights not supported in jaba"
+"b1",-0.3136,NA,NA,NA,-0.31309496610305,"Blimp output has no estimates; level-2 weights not supported in jaba"
+"b2",-0.1466,NA,NA,NA,-0.148180979497214,"Blimp output has no estimates; level-2 weights not supported in jaba"
+"b3",0.255,NA,NA,NA,0.255173883185933,"Blimp output has no estimates; level-2 weights not supported in jaba"
+"tau",0.2459,NA,NA,NA,0.244181980486373,"Blimp output has no estimates; level-2 weights not supported in jaba"
+"s_y",0.974,NA,NA,NA,0.974579174117306,"Blimp output has no estimates; level-2 weights not supported in jaba"

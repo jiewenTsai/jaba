@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",314.5735,1.21,0,2.08e-05,822,0,"none","6.21b shown; 6.21a: -logLik 325.9777"

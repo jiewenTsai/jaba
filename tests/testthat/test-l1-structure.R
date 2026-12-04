@@ -14,8 +14,8 @@ test_that("SR layer sums theta out inside the objective (not an outer or random 
   expect_length(mod$obj$env$random, 0)
 })
 
-test_that("layers are validated", {
-  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "fixed")
+test_that("a missing loop size is named in the error", {
+  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "loop size .*J")
 })
 
 test_that("marginalized model reports class probabilities that sum to one", {
@@ -75,7 +75,8 @@ test_that("unplaced, duplicated, misspelled and unstarted variables are refused 
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "A"), "`log_par` names A")
   expect_error(build(inits = inits, fixed = c("a", "bb"), sr = "theta"), "`fixed` names bb")
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = c("a", "theta")), "subset of `fixed`")
-  expect_error(build(fixed = c("a", "b"), sr = "theta", log_par = "a"), "`a` has missing starting values")
+  # 沒給 inits：從先驗補起始值（之前是錯誤）
+  expect_message(build(fixed = c("a", "b"), sr = "theta", log_par = "a"), "taken from the priors")
   expect_error(build(inits = inits, fixed = c("a", "b"), sr = "theta", lower = c(0, 0)), "`lower` has length 2")
   mod <- build(inits = inits, fixed = c("a", "b"), sr = "theta", log_par = "a")
   expect_true(all(is.finite(mod$obj$fn(mod$obj$par))))
@@ -193,7 +194,7 @@ test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error"
     inits = list(beta0 = 0, sigma = 1, u = rep(0, 30)), fixed = c("beta0", "sigma"), random = "u")
   fit <- jaba_ml(md)
   expect_equal(fit$convergence, 0)
-  expect_warning(sm <- summary(fit), "sigma stopped at the limit")
+  expect_warning(sm <- summary(fit), "sigma = .* is at its lower bound")
   expect_true(is.na(sm$se[2]))
   # 群間沒有變異時，beta0 的 SE 就是 600 筆、p = 0.5 的 logit SE
   expect_equal(sm$se[1], 1 / sqrt(600 * 0.25), tolerance = 1e-5)

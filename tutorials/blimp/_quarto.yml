@@ -1,0 +1,27 @@
+project:
+  type: book
+  output-dir: _book
+
+book:
+  title: "Blimp User's Guide Examples in jaba"
+  subtitle: "Chapters 4–7 of the Blimp 4 User's Guide, rewritten as BUGS code for jaba"
+  date: "2026-12-04"
+  chapters:
+    - index.qmd
+    - 04-regression.qmd
+    - 05-path-latent.qmd
+    - 06-multilevel.qmd
+    - 07-mnar.qmd
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 2
+    number-sections: false
+    code-copy: true
+
+execute:
+  echo: true
+  warning: false
+  message: false

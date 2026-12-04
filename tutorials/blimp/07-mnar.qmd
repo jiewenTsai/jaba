@@ -1,0 +1,752 @@
+# 7 Missing Not at Random Process Examples
+
+```{r}
+#| label: setup-07
+#| include: false
+source("R/blimp_helpers.R")
+show_blimp <- function(ex, k = 1) {
+  cat("```\n", blimp_script(ex, k), "\n```\n", sep = "")
+}
+show_results <- function(ex, cols = NULL) {
+  tab <- utils::read.csv(sprintf("results/ex%s.csv", ex))
+  if (!is.null(cols)) tab <- tab[, intersect(cols, names(tab))]
+  knitr::kable(tab, digits = 3)
+}
+show_fit <- function(ex) {
+  knitr::kable(utils::read.csv(sprintf("results/ex%s_fit.csv", ex)), digits = 3)
+}
+```
+
+This chapter covers models for missing data that are *missing not at random*
+(MNAR): the probability that a value is missing depends on the value itself,
+or on latent quantities tied to it, even after conditioning on the observed
+data. Blimp offers three families of such models, and all three are joint
+models for the outcome and its missingness indicator:
+
+- **Selection models** add a probit regression of the missingness indicator
+  $m$ on the (possibly unseen) outcome: $m^\ast = \gamma_0 + \gamma_1 y + r$,
+  $m = 1$ when $m^\ast > 0$.
+- **Pattern mixture models** turn the indicator into a predictor of the
+  outcome. The differences between patterns cannot be estimated from the data
+  and are fixed by the analyst (sensitivity parameters).
+- **Shared-parameter and Diggle–Kenward models** for longitudinal data let
+  dropout depend on each person's growth factors, or on the score at the
+  dropout occasion.
+
+Notation follows the Blimp guide: $_i$ marks level-1 and $_j$ level-2
+variables, a superscript $c$ grand-mean centering and $w$ group-mean centering,
+and an asterisk a probit latent response with residual variance 1 and
+threshold 0.
+
+In jaba these models need no special syntax. The missingness indicator is
+computed in R (Blimp's `.missing` suffix, `ismissing()` and `DROPOUT`) and
+passed as data. Its model is one more BUGS line that uses the outcome. When
+the outcome is `NA`, its value is a latent variable with a known conditional
+distribution, so jaba integrates it out together with any random effects.
+For a selection model,
+
+$$
+L_i = \int p(y_i \mid \theta)\, \Phi(\gamma_0 + \gamma_1 y_i)\, dy_i
+$$
+
+for a person whose $y_i$ is missing, and
+$p(y_i \mid \theta)\{1 - \Phi(\gamma_0 + \gamma_1 y_i)\}$ for a person whose
+$y_i$ is observed. Blimp draws the missing $y_i$ by MCMC; jaba computes this
+integral by quadrature or the Laplace approximation and maximizes the
+likelihood.
+
+MNAR models are weakly identified. Their MNAR parameters rest on
+distributional assumptions (normal residuals, a probit link), the likelihood
+is often flat along a ridge, and Blimp's posterior medians and jaba's maximum
+likelihood estimates can differ along it. The tables report these
+differences as they are.
+
+Examples:
+
+- 7.1 Selection model for linear regression
+- 7.2 Pattern mixture model for linear regression
+- 7.3 Shared parameter (Wu–Carroll) latent curve model
+- 7.4 Diggle–Kenward latent curve model
+- 7.5 Factor analysis with a selection model
+- 7.6 Mediation analysis with a selection model
+- 7.7 Hedeker–Gibbons random coefficient pattern mixture model
+- 7.8 Selection model for a two-level regression
+- 7.9 Two-level shared parameter growth model
+- 7.10 Two-level Diggle–Kenward growth model
+
+The example repository has no Blimp estimates for 7.3–7.6: their
+`.blimp-out` files hold only the header. For 7.3 the Blimp output of 7.9 is
+used instead, because 7.9 fits the same model to the same data in long
+format. For 7.4–7.6 the tables compare the MNAR model with the same model
+under MAR (the missingness model dropped), and, where it was cheap, with
+jaba's own Bayesian fit.
+
+## 7.1 Selection Model for Linear Regression
+
+This example fits a linear regression whose outcome has missing values, and
+adds a probit model in which the outcome predicts its own missingness. Two
+versions differ in the missingness model: a *focused* version with only $y$
+and a *diffuse* version that adds the predictor $d_1$.
+
+$$
+\begin{aligned}
+y_i &= \beta_0 + \beta_1 d_{1i} + \beta_2 d_{2i} + \beta_3 x_{1i}^c + \varepsilon_i \\
+m_{yi}^\ast &= \gamma_0 + \gamma_1 y_i + r_i \qquad \text{(7.1a)} \\
+m_{yi}^\ast &= \gamma_0 + \gamma_1 y_i + \gamma_2 d_{1i} + r_i \qquad \text{(7.1b)}
+\end{aligned}
+$$
+
+The auxiliary variables $x_2$ and $x_3$ enter through their own regressions
+on $y$, $d_1$, $d_2$ and $x_1$ (sequential specification). The incomplete
+predictor $x_1$ has a regression on $d_1$ and $d_2$.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.1", 1)
+```
+
+The diffuse version changes one line: `y.missing ~ y d1;`.
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_1.R
+```
+
+`ex7_common.R` loads jaba and the helpers and writes the CSV files; it is the
+same for every example in this chapter.
+
+### How the pieces map
+
+- `y.missing ~ y`: `m[i] ~ dbern(phi(a0 + a1 * y[i]))`, with `m` computed in
+  R as `is.na(y)`. The probit link with residual variance 1 and threshold 0
+  is exactly Blimp's latent-response formulation.
+- Missing `y`: `y` keeps its `NA`s. Because `m`, `x2` and `x3` depend on it,
+  each missing `y[i]` is a latent variable; jaba integrates it by quadrature
+  per person (10 points; one to two dimensions per person with `x3` and `x1`).
+- `CENTER: x1`: `x1[i] - mx1`, where `mx1` is the mean parameter of the
+  model for `x1`. The `d` regressors in that model are centered at their
+  sample means, so `mx1` is the grand mean, as in Blimp's "Grand Mean" row.
+- `FIXED: d1 d2`: no model for `d1` and `d2`; they are complete covariates.
+- `auxiliary.model: x2 x3 ~ y d1 d2 x1`: `x3` regressed on `y`, `d1`, `d2`
+  and `x1`, and `x2` on the same plus `x3`, which is the order Blimp prints.
+- Variances: jaba estimates SDs; the table squares them.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_1", c("model", "parameter", "jaba", "blimp", "blimp_sd", "diff_sd", "bayes_median", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_1")
+```
+
+All estimates are within 0.34 posterior SD of Blimp's medians; the largest
+gaps are residual variances, whose posteriors are skewed to the right. The
+`bayes_median` column is jaba's ELGM posterior median (sparse grid over the
+24 outer parameters, about 24 s per model), which moves the variances toward
+Blimp. The focused model finds no dependence of missingness on $y$
+($\hat\gamma_1 = 0.00$); adding $d_1$ to the selection equation makes
+$\hat\gamma_1 = -0.20$ (SE about 0.09), and the intercept of the focal model
+drops from 4.30 to 4.13 in both programs.
+
+## 7.2 Pattern Mixture Model for Linear Regression
+
+This example writes the missingness indicator as a predictor of the outcome.
+Completers and dropouts get different intercepts (7.2a), or different
+intercepts and $d_1$ slopes (7.2b). The differences cannot be estimated,
+because dropouts have no $y$; they are fixed through a standardized effect
+size $d = 0.2$ times the residual SD. The marginal coefficients are averages
+over the two patterns.
+
+$$
+\begin{aligned}
+y_i &= \beta_{0(obs)} + \beta_{0(diff)} m_{yi} + \beta_{1(obs)} d_{1i}
+  + \beta_{1(diff)} (d_{1i} \times m_{yi}) + \beta_2 d_{2i} + \beta_3 x_{1i}^c + \varepsilon_i \\
+\beta_{0(diff)} &= 0.2\,\sigma_\varepsilon, \qquad \beta_{1(diff)} = -0.2\,\sigma_\varepsilon \ \ \text{(7.2b only)} \\
+\beta_0 &= p_{(obs)} \beta_{0(obs)} + p_{(mis)} (\beta_{0(obs)} + \beta_{0(diff)}),
+\qquad p_{(mis)} = \Phi(\mu_m)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.2", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_2.R
+```
+
+### How the pieces map
+
+- `TRANSFORM: ymis = ismissing(y)`: computed in R, passed as data.
+- `ymis@b0diff` with `b0diff = cohensd * sqrt(resvar)`: the term
+  `cohensd * s_y * ymis[i]` inside the mean of `y`. The sensitivity parameter
+  is a constant in the data list; the difference moves with the residual SD
+  during estimation, as in Blimp.
+- `ymis ~ 1@ymissmean`: `ymis[i] ~ dbern(phi(mu_m))`; `p_mis = pnorm(mu_m)`
+  is computed after the fit, like Blimp's `PARAMETERS`.
+- `x1 d1 d2 ~ ymis`: probit models for `d2` and `d1` (both complete, so they
+  do not change the other estimates) and a normal model for `x1`.
+- Missing `y` among dropouts: latent, integrated by quadrature; it matters
+  only through the auxiliary models for `x2` and `x3`.
+- Centering: Blimp's output lists `d2` as grand-mean centered as well as
+  `x1`, although the script names only `x1`. The jaba code centers `d2` at
+  its sample mean to match; without it the intercepts differ by
+  $\hat\beta_2 \bar d_2 \approx 0.11$.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_2", c("model", "parameter", "jaba", "blimp", "blimp_sd", "diff_sd", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_2")
+```
+
+Every estimate, fixed difference and derived quantity is within 0.36 posterior
+SD of Blimp; the largest gaps are again variances. With $d = 0.2$ the
+marginal intercept is 4.44, against 4.37 for completers.
+
+## 7.3 Shared Parameter Latent Curve Model
+
+This example fits a linear latent curve model to six waves and lets the
+probability of dropping out at each wave depend on each person's intercept
+and slope (Wu and Carroll's shared-parameter model). The coefficients of the
+growth factors are equal across waves.
+
+$$
+\begin{aligned}
+y_{ti} &= \eta_{0i} + \eta_{1i}(t - 1) + \varepsilon_{ti},
+  \qquad \varepsilon_{ti} \sim N(0, \sigma^2_\varepsilon), \quad t = 1, \dots, 6 \\
+(\eta_{0i}, \eta_{1i}) &\sim N_2(\boldsymbol\mu, \boldsymbol\Psi) \\
+m_{ti}^\ast &= \gamma_{0t} + \gamma_I \eta_{0i} + \gamma_S \eta_{1i} + r_{ti}, \qquad t = 2, \dots, 6
+\end{aligned}
+$$
+
+$m_{ti}$ is 0 before dropout, 1 at the dropout wave and missing afterward.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.3")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_3.R
+```
+
+### How the pieces map
+
+- `LATENT: eta_icept eta_slope` with `~~`: non-centered,
+  `z[i, 1:2] ~ N(0, I)`, with `eta_i = mu_i + s_i * z1` and
+  `eta_s = mu_s + s_s * (rho * z1 + sqrt(1 - rho^2) * z2)`.
+- Loadings `@1` and `@0..5`, `1 -> y@0`: written in the mean of `y`.
+- `y1@vconstraint` ... : one residual SD `s_e`.
+- `m2 ~ eta_icept@iconstraint eta_slope@sconstraint` ... : one line with
+  wave-specific intercepts `g0[t]` and common slopes `g_i`, `g_s`.
+- Long format: only observed `y` and observed indicators enter the BUGS code.
+  This is a workaround for two current jaba behaviours (see the notes): `NA`s
+  in an outcome nobody depends on are made latent and put in the Laplace
+  layer instead of being skipped, and `NA`s in a binary data node are treated
+  as discrete latent classes.
+- Integration: Laplace over `z`. jaba's default here, adaptive quadrature
+  with 10 × 10 points per person, ran out of memory under the 4 GB limit for
+  1,000 persons (7 × 7 points also failed). On the first 300 persons, Laplace
+  and 7 × 7-point quadrature give −logLik values 0.03 apart, growth
+  parameters equal to 1e−3, and dropout intercepts within 0.05.
+
+### Results
+
+The Blimp column is the output of Example 7.9: the same data (here rounded to
+two decimals) and the same model, with the dropout intercepts written as
+$-3 + \gamma_t$. `jaba_mar` is the same growth model without the dropout
+model.
+
+```{r}
+#| echo: false
+show_results("7_3", c("parameter", "jaba", "jaba_se", "blimp", "blimp_sd", "diff_sd", "bayes_median", "jaba_mar"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_3")
+```
+
+The growth parameters agree with Blimp to within 0.15 posterior SD. Dropout
+depends strongly on the slope ($\hat\gamma_S = 1.83$, SE 0.22): people whose
+scores fall less steeply are more likely to leave. Under MAR the mean slope
+is −1.04; under the shared-parameter model it is −1.00. The dropout
+intercepts and $\gamma_I$ lie on a ridge: the intercept of person $i$'s
+dropout equation is $\gamma_{0t} + \gamma_I \eta_{0i}$ with
+$\eta_{0i} \approx 12$, so a shift of $\gamma_I$ by −0.035 is offset by a
+shift of the intercepts by +0.42. jaba's estimates sit about 0.55 Blimp SD
+along this ridge (see 7.9). The ML standard errors of the intercepts (1.43)
+are larger than Blimp's posterior SDs (0.79); jaba's own ELGM posterior gives
+SDs of 1.37, close to the ML SEs.
+
+## 7.4 Diggle–Kenward Latent Curve Model
+
+This example keeps the latent curve model of 7.3 but changes the dropout
+model: dropout at wave $t$ depends on the score at the previous wave (an MAR
+dependence) and on the score at wave $t$ itself, which is unseen for those
+who drop out (the MNAR dependence).
+
+$$
+m_{ti}^\ast = \gamma_{0t} + \gamma_{lag}\, y_{t-1,i} + \gamma_{cur}\, y_{ti} + r_{ti},
+\qquad t = 2, \dots, 6
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.4")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_4.R
+```
+
+### How the pieces map
+
+- Dropout model: `mo[k] ~ dbern(phi(g0[t] + g_lag * y[i, t - 1] + g_cur * y[i, t]))`
+  over the observed indicators (long format, for the reason given in 7.3).
+- `y` stays a wide matrix with its `NA`s. Every missing `y` that a dropout
+  line uses is a latent variable: the score at the dropout wave, and, in
+  these data, intermittently missing earlier scores (the data have
+  non-monotone gaps before dropout).
+- Integration: per person, the two growth factors plus up to six missing
+  scores, too many dimensions for quadrature. All are integrated by Laplace
+  (`latent = list(random = c("z", "y"))`). For a normal outcome and a probit
+  dropout model the integrand is close to Gaussian, but this is an
+  approximation.
+
+### Results
+
+No Blimp estimates are available for this example (data23 is used only
+here).
+
+```{r}
+#| echo: false
+show_results("7_4", c("parameter", "jaba", "jaba_se", "bayes_median", "jaba_mar", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_4")
+```
+
+The current score has a positive effect on dropout
+($\hat\gamma_{cur} = 0.31$, SE 0.10), the lagged score a weaker one (0.17,
+SE 0.09). ML and jaba's ELGM posterior medians agree closely. Compared with
+MAR, the mean slope moves from −1.07 to −1.05.
+
+## 7.5 Factor Analysis With a Selection Model
+
+This example fits a two-factor model with six continuous indicators per
+factor. The missingness indicators of the six $y$ items are probit
+regressions on the $y$ factor, with one coefficient shared by all items.
+
+$$
+\begin{aligned}
+x_{ki} &= \nu_k + \lambda_k \xi_{xi} + \varepsilon_{ki}, \qquad
+y_{ki} = \nu_k + \lambda_k \xi_{yi} + \varepsilon_{ki} \\
+(\xi_x, \xi_y) &\sim N_2\!\left(\mathbf 0, \begin{pmatrix} 1 & \rho \\ \rho & 1 \end{pmatrix}\right) \\
+m_{ki}^\ast &= \gamma_{0k} + \gamma\, \xi_{yi} + r_{ki}, \qquad k = 1, \dots, 6
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.5")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_5.R
+```
+
+### How the pieces map
+
+- `latentx@1; latenty@1; latentx ~~ latenty`: `f[i, 1] = z1`,
+  `f[i, 2] = r * z1 + sqrt(1 - r^2) * z2`, unit variances.
+- `x1@xload_prior` with `truncate(0, Inf)`: under ML the sign of each factor
+  is fixed by positive starting loadings; the prior only matters for Bayes.
+- `m1 ~ latenty@misconstraint` ...: `m[i, j] ~ dbern(phi(a0[j] + g_m * f[i, 2]))`.
+- Indicators enter in long format (observed values only).
+- Integration: adaptive quadrature over the two factors, 10 × 10 points per
+  person (300 persons). jaba reports −logLik 5585.35 with 10 points and
+  5585.76 with 5, so the 10-point value may still be off by a few hundredths.
+
+### Results
+
+No Blimp estimates are available.
+
+```{r}
+#| echo: false
+show_results("7_5", c("label", "jaba", "jaba_se", "jaba_mar", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_5")
+```
+
+The shared missingness coefficient is large and negative
+($\hat\gamma = -2.76$, SE 0.68) with item intercepts near −5: missing $y$
+values concentrate among people with low standing on the $y$ factor. The
+estimate rests on about 70 missing values (10–14 per item) and on the probit
+and normality assumptions, so it is fragile. Relative to MAR, the $y$
+intercepts drop by about 0.05, the $y$ loadings rise by up to 0.1 and the
+factor correlation falls from 0.36 to 0.30. The ML fit took 4.3 minutes;
+the Bayesian fit (44 outer parameters) was not run.
+
+## 7.6 Mediation Analysis With a Selection Model
+
+This example fits a single-mediator model and adds a selection equation for
+the mediator and one for the outcome. The indirect effect is the product
+$\alpha\beta$.
+
+$$
+\begin{aligned}
+m_i &= I_m + \alpha x_i + \varepsilon_{mi}, \qquad
+y_i = I_y + \beta m_i + \tau' x_i + \varepsilon_{yi} \\
+m_{mi}^\ast &= \gamma_{01} + \gamma_{11} m_i + \gamma_{21} x_i + r_{1i} \\
+m_{yi}^\ast &= \gamma_{02} + \gamma_{12} y_i + \gamma_{22} m_i + \gamma_{32} x_i + r_{2i}
+\end{aligned}
+$$
+
+The auxiliary variables $a_1$–$a_3$ are regressed on $y$, $m$ and $x$
+(sequential specification).
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.6")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_6.R
+```
+
+### How the pieces map
+
+- `m.m ~ m x` and `m.y ~ y m x`: two `dbern(phi(...))` lines; the
+  indicators are computed in R.
+- The incomplete predictor `x` (22 missing) gets `x[i] ~ dnorm(mu_x, sd = s_x)`,
+  Blimp's default predictor model.
+- Missing `x`, `m`, `y` and `a1` are latent; jaba integrates them by
+  quadrature per person (up to two dimensions per person in these data).
+- `PARAMETERS: indirect = alpha * beta`: computed after the fit, with a
+  delta-method SE. Blimp's posterior of the product is skewed, which a
+  delta-method interval ignores; `jaba_elgm()` or `jaba_mcmc()` would give an
+  asymmetric interval.
+
+### Results
+
+No Blimp estimates are available.
+
+```{r}
+#| echo: false
+show_results("7_6", c("parameter", "jaba", "jaba_se", "jaba_mar", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_6")
+```
+
+Both selection coefficients are near zero ($\hat\gamma_{11} = 0.03$,
+$\hat\gamma_{12} = 0.02$, each within one SE of zero), so the selection model
+changes little: the indirect effect is 1.68 (SE 0.45) against 1.73 under
+MAR. nlminb returned code 1 (false convergence); a restart from the estimate
+returned the same −logLik and a largest gradient of 6e−4, so the fit is
+taken as converged.
+
+## 7.7 Hedeker–Gibbons Random Coefficient Pattern Mixture Model
+
+This example fits a two-level growth model with a random intercept and a
+random time slope. A person-level dropout indicator $m_j$ and all of its
+interactions with time and treatment $d_j$ are predictors. Unlike 7.2, the
+pattern differences are estimated, because dropouts have observed scores
+before they leave. Marginal coefficients average the two patterns.
+
+$$
+\begin{aligned}
+y_{ij} &= \beta_{0(obs)} + \beta_{1(obs)} t_{ij} + \beta_{2(obs)} d_j + \beta_{3(obs)} t_{ij} d_j \\
+&\quad + m_j\left(\beta_{0(diff)} + \beta_{1(diff)} t_{ij} + \beta_{2(diff)} d_j + \beta_{3(diff)} t_{ij} d_j\right)
+  + b_{0j} + b_{1j} t_{ij} + \varepsilon_{ij} \\
+\beta_k &= p_{(obs)} \beta_{k(obs)} + p_{(mis)}(\beta_{k(obs)} + \beta_{k(diff)}),
+\qquad p_{(mis)} = \Phi(\mu_m)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.7")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_7.R
+```
+
+### How the pieces map
+
+- `| time_i`: correlated random intercept and slope, non-centered `z[j, 1:2]`.
+  The model is linear and normal, so the Laplace approximation
+  (`latent = list(random = "z")`) is exact.
+- `m_j ~ 1@ymissmean` and `d_j ~ m_j`: probit models at the person level
+  (one row per person).
+- Missing `y`: no node depends on it, so only observed rows enter the code.
+- `PARAMETERS`: `p_mis = pnorm(mu_m)` and the marginal `beta0`–`beta3` are
+  computed after the fit.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_7", c("parameter", "jaba", "blimp", "blimp_sd", "diff_sd", "bayes_median", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_7")
+```
+
+All coefficients agree to within 0.04 posterior SD. The variances of the
+random intercept and slope are 0.25–0.31 SD below Blimp's medians, as
+expected for ML against the median of a right-skewed posterior; jaba's ELGM
+medians are closer. Dropouts in the treatment group decline faster
+($\hat\beta_{3(diff)} = -0.55$), so the marginal treatment-by-time effect
+(−0.34) is larger in size than the completers' effect (−0.21).
+
+## 7.8 Selection Model for a Two-Level Regression
+
+This example fits a two-level regression with a random slope for a
+group-mean-centered level-1 predictor, and a probit selection model for the
+level-1 outcome. Blimp adds a random intercept to the selection model
+because its outcome is a level-1 variable.
+
+$$
+\begin{aligned}
+y_{ij} &= (\beta_0 + b_{0j}) + (\beta_1 + b_{1j}) x_{1ij}^w + \beta_2 x_{2ij}^c
+  + \beta_3 x_{3j}^c + \beta_4 d_j^c + \varepsilon_{ij} \\
+m_{ij}^\ast &= \gamma_0 + v_j + \gamma_1 y_{ij} + \gamma_2 x_{1ij}^w + r_{ij}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.8")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_8.R
+```
+
+### How the pieces map
+
+- `CENTER: groupmean = x1_i`: Blimp centers at the *latent* group mean. In
+  jaba the group mean `cm1[j]` is a latent variable with its own model, and
+  `x1[i] - cm1[cl[i]]` is the centered predictor.
+- `grandmean = x2_i x3_j`: centered at the grand-mean parameters `mu2`, `mu3`
+  of their models. Blimp's output also lists `d_j` as grand-mean centered;
+  the jaba code centers it at its mean over clusters.
+- Incomplete predictors: `x1` and `x2` (level 1) and `x3` (level 2) get
+  models. The level-2 parts (`x3`, `cm1`, `cm2`) are regressed on `d` and
+  each other, and `x2` on the within part of `x1`. Blimp's predictor models
+  condition in a different order, so the predictor-model coefficients are
+  not compared; their grand means are.
+- `m_i ~ y_i x1_i` plus Blimp's automatic random intercept: `v[j] ~ dnorm(0, sd = s_v)`.
+- Integration: each cluster has several latent quantities (`z`, `v`, `cm1`,
+  `cm2` and the missing `x1`, `x2`, `x3`, `y`), so all are integrated by
+  Laplace (132 clusters of about 21).
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_8", c("parameter", "jaba", "jaba_se", "blimp", "blimp_sd", "diff_sd", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_8")
+```
+
+The coefficients agree to within 0.15 posterior SD, and the MNAR coefficient
+is near zero in both programs ($\hat\gamma_1 = 0.03$ against 0.015, SD 0.09):
+missingness depends on the within-cluster part of $x_1$
+($\hat\gamma_2 = 0.66$), not on $y$. The variances of the random intercepts
+are 0.4 SD below Blimp's medians (ML against a skewed posterior).
+
+## 7.9 Two-Level Shared Parameter Growth Model
+
+This example fits the shared-parameter model of 7.3 to the same data in long
+format, as a two-level growth model. Dropout at waves 1–5 depends on the
+person's random intercept and slope; at baseline the dropout intercept is
+fixed at −3, a near-zero probability.
+
+$$
+\begin{aligned}
+y_{ij} &= \beta_{0j} + \beta_{1j}\, time_{ij} + \varepsilon_{ij}, \qquad
+\beta_{0j} = \beta_0 + b_{0j}, \quad \beta_{1j} = \beta_1 + b_{1j} \\
+m_{ij}^\ast &= -3 + \sum_{t=1}^{5} \gamma_t\, [time_{ij} = t]
+  + \gamma_6\, d_{ij} \beta_{0j} + \gamma_7\, d_{ij} \beta_{1j} + r_{ij}
+\end{aligned}
+$$
+
+where $d_{ij} = [time_{ij} > 0]$ switches the growth factors on after
+baseline.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.9")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_9.R
+```
+
+### How the pieces map
+
+- `DROPOUT: m_i = y_i`: the data already hold this indicator (`ind_i`: 0
+  before dropout, 1 at the dropout wave, missing afterward). The script
+  checks that it matches the missing pattern of `y_i`. Blimp drops the 408
+  post-dropout rows; so does the jaba code.
+- `LATENT: level2id = beta0_j beta1_j`: non-centered `z[j, 1:2]`, integrated
+  by Laplace (as in 7.3).
+- `1@-3`, `(time_i == t)`, `(time_i > 0)*beta0_j`: the probit line
+  `phi(-3 + gamma[t] + g6 * beta0[j] + g7 * beta1[j])` over the post-baseline
+  rows. The baseline rows contribute the constant $\Phi(-3)$, which has no
+  parameter and is left out.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_9", c("parameter", "jaba", "jaba_se", "blimp", "blimp_sd", "diff_sd", "bayes_median", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_9")
+```
+
+The growth model agrees with Blimp to within 0.15 posterior SD, and the
+slope effect on dropout agrees closely (1.83 against 1.81). The wave dummies
+$\gamma_t$ are all about 0.45 higher in jaba and $\gamma_6$ is 0.035 lower:
+this is the ridge described in 7.3 ($0.035 \times 12 \approx 0.42$). The
+likelihood is nearly flat along it, and the ML SEs of $\gamma_t$ (1.43) are
+almost twice Blimp's posterior SDs (0.79). jaba's ELGM medians stay on the
+jaba side of the ridge. The difference is in a weakly identified direction
+and does not change the substantive conclusion.
+
+## 7.10 Two-Level Diggle–Kenward Growth Model
+
+This example uses the growth model of 7.9 with the Diggle–Kenward dropout
+model of 7.4: after baseline, dropout depends on the current score, which is
+missing at the dropout wave, and on the previous score.
+
+$$
+m_{ij}^\ast = -3 + \sum_{t=1}^{5} \gamma_t\, [time_{ij} = t]
+  + \gamma_6\, d_{ij}\, y_{ij} + \gamma_7\, d_{ij}\, y_{i-1,j} + r_{ij}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("7.10")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch07/ex7_10.R
+```
+
+### How the pieces map
+
+- `y_i.lag`: the row of the previous wave of the same person, passed as an
+  index (`lag[k]`); `y[cur[k]]` is the current row.
+- Missing `y` at the dropout wave: kept as `NA` in the data, so it is a
+  latent variable. Rows after dropout are removed: nothing depends on them.
+- Integration: per person, two growth factors and one missing score, all by
+  Laplace (`latent = list(random = c("z", "y"))`).
+
+### Results
+
+```{r}
+#| echo: false
+show_results("7_10", c("parameter", "jaba", "jaba_se", "blimp", "blimp_sd", "diff_sd", "bayes_median", "note"))
+```
+
+```{r}
+#| echo: false
+show_fit("7_10")
+```
+
+The growth model and the MNAR coefficient agree with Blimp
+($\hat\gamma_6 = 0.35$ against 0.36). The wave dummies are about 0.5
+posterior SD lower in jaba and the lag coefficient 0.5 SD higher (0.02
+against −0.002), a trade-off along the same kind of ridge as in 7.9
+($\bar y \approx 10$). Here too the ML SEs of $\gamma_6$ and $\gamma_t$ are
+larger than Blimp's posterior SDs.

@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",5887.9832,17.84,0,0.000789,982,323,"quadrature: yA x1A u_d1; Laplace: b0 u_x1 x3","d1-missing rows by the zeros trick (constant C removed)"

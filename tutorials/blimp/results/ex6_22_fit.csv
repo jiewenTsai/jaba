@@ -1,0 +1,2 @@
+"method","neg_loglik","seconds","convergence","max_grad","n_obs","n_missing","layers","note"
+"ML",14736.0096,13.8,0,6.96e-05,5000,0,"Laplace: xmean ymean phi beta","6.22a shown; 6.22b: -logLik 14626.569, 17 s, conv 0, grad 0.00017; 6.22c: -logLik 14538.394, 23 s, conv 0, grad 0.047"

@@ -1,5 +1,315 @@
-# jaba (development version)
+# jaba 0.4.0 (2026-12-04)
 
+New estimator (2026-12-04):
+
+- `jaba_vi()`: Gaussian variational approximation of the continuous latent
+  variables, one `q_i = N(m_i, L_i L_i')` per unit with a full covariance,
+  estimated with the outer parameters by maximizing the ELBO. Expectations
+  use nodes shared by all units. With `method = "gh"` each density term gets
+  its own rule: a 1-D Gauss–Hermite rule on the marginal of `q` when it uses
+  one latent element, `2 d` sigma points for a normal prior whose parameters
+  contain no latent variables (exact, it is quadratic), and the `q^d`
+  product rule only for terms that use several latent elements. A
+  between-item MGRM is then `q + 2K` model evaluations for any `K` (K = 4,
+  q = 15: 23 evaluations, 1.3 GB, ELBO within 1e-8 of a hand-written GVAQ;
+  the product rule needed 15^4). `method = "draws"` uses fixed
+  standard-normal draws for every term (DADVI). The tape size is estimated
+  before taping; above half the available memory `jaba_vi()` switches to
+  an atomic tape (one model evaluation recorded once and called at every
+  node; `options(jaba.vi_tape = "expand" / "atomic")` to choose). MGRM
+  K = 2 with 244 evaluations: 3.6 GB and 198 s expanded, 1.1 GB and 497 s
+  atomic, same ELBO. Starts from the Laplace
+  mode and curvature at the given outer values (pass a `jaba_ml()` fit).
+  Standard errors invert the Schur complement of the -ELBO Hessian in the
+  outer parameters. `summary()`, `vcov()`, `jaba_delta()` and
+  `summary(scale = "original")` work as for `jaba_ml()`; `logLik()` and
+  `anova()` refuse (the ELBO is a lower bound). `$vi$latent` gives the mean
+  and SD of `q` for every latent element. Checks: for Gaussian random
+  intercept and random intercept-and-slope models the ELBO equals the
+  log-likelihood (1e-13) and the estimates and SEs equal `jaba_ml()`; for a
+  logit GLMM the ELBO is 0.013 below the adaptive-quadrature log-likelihood.
+
+Fixes from a review of the whole package (2026-12-04). Each of these gave a
+wrong number without a warning before:
+
+- A truncated latent variable (`u[i] ~ T(dnorm(0, 1), 0, )`) was integrated
+  over the whole grid or real line (-logLik 41.05 against the exact 48.92).
+  The fixed `sr` grid must now lie inside the `T()` bounds; Laplace and
+  adaptive quadrature refuse `T()` and `dunif` latent variables.
+- A deterministic variable defined only in part (`mu[1] <- a` while the code
+  uses `mu[2]`) set the undefined elements to 0; now an error.
+- The simple interface made `pi` in `cos(2 * pi * t / 12)` an estimated
+  parameter; an unindexed R constant is now a constant.
+- A named `lower`/`upper` such as `c(b1 = 0)` was applied to every
+  parameter; it now bounds only the named variable.
+- An estimate stopped by the range of a prior (`b1 ~ dunif(-1, 1)` with true
+  value 2) printed as an ordinary converged fit; `print()` now names the
+  bound and the prior.
+- A standard deviation whose MLE is 0 stopped at log(SD) = -5 with SE 3.7
+  and no warning. Log-scale parameters whose -logLik is flat towards the edge
+  now get an NA SE and a warning in `summary()`.
+- Collinear but identified regressions (uncentered quadratic, r = 0.9987)
+  had all SEs set to NA. The ridge rule now walks along the direction and
+  keeps the SEs (equal to `lm()`) when the likelihood rises as a quadratic
+  would; it only warns.
+- Mixtures started at the default values (every class the same) stopped at
+  the one-class saddle with convergence 0. `jaba_ml()` now warns when all
+  units have the same class posterior, and `jaba_ml(n_starts = )` runs
+  several starts and keeps the best (`$starts` lists them).
+- Observed values of a `marginalize` variable outside 1..K masked every
+  class (objective 5e12, convergence 0); now an error.
+- `sr_adaptive = 1` with centers fixed within a round estimated a
+  random-effect SD of 12.3 against 1.80 from `glmer`'s Laplace; one point now
+  fits the Laplace approximation. Weights need at least 2 points.
+
+Stability:
+
+- `jaba_elgm()` failed and `jaba_mcmc(method = "mh")` returned frozen chains
+  when the posterior mode was on a bound.
+- `jaba_casewise()` returned an all-NaN `ipc` when an estimate was on a
+  bound; it now uses the same covariance as `vcov()`.
+- The numerical Hessian under a Laplace layer gave NA SEs for data on a tiny
+  scale (step 1e-3 for an SD of 5e-5); the first step now shrinks until the
+  difference is finite.
+- Adaptive quadrature: a negative -logLik in an intermediate round no longer
+  warns "Do not use this fit" when the returned fit is fine; a warning says
+  when the centers have not settled after 10 rounds (relative tolerance).
+- Default PC priors on link scales use U = 3 instead of 1 (P(SD > 3) = 0.01):
+  with 150 clusters the old prior pulled a logit random-effect SD from 1.93
+  (ML) to a posterior median of 1.73.
+
+Workflow additions (nothing renamed; old calls work as before):
+
+- `jaba_elgm()` and `jaba_mcmc()` accept a `jaba_ml()` fit and start from
+  its estimates; a `start` of the wrong length is an error.
+- `summary(fit, scale = "original")`: one row per estimated element as
+  written in the BUGS code, including deterministic variables computed from
+  the estimates, with delta-method SE, z, p and Wald intervals (log-scale
+  intervals and no test against 0 for positive parameters; symmetric
+  matrices list their lower triangle).
+- `nobs()` (independent units, used by `BIC()` and `jaba_fit_indices()`),
+  `anova()` for likelihood-ratio tests of nested fits (refuses Bayesian and
+  weighted fits; warns when the fits integrate differently).
+- `summary()` and `vcov()` for `jaba_elgm()`/`jaba_mcmc()` results;
+  `jaba_moment()` also works on MCMC draws and `k = 1`, and with
+  `values = TRUE` passes `f` the original-scale values.
+- `fitted()`, `residuals()` and `simulate()` stop with a pointer to
+  `jaba_casewise()`, `post_class()` and `jaba_delta()` instead of returning
+  `NULL`; `jaba_draws()`, `jaba_moment()` and `post_class()` say what to do
+  when given the wrong kind of result.
+- Explicit layers (`fixed = `): loop sizes may be in `data`, and missing
+  starting values are taken from the priors in the code.
+- `latent = list(quadrature = , grid = , laplace = , sum = )`: the method
+  names that `print()` shows.
+- Messages: `sr_grid` ignored under adaptive quadrature; `inits` names not in
+  the code; a data name the code does not use; a misspelled name in
+  `jaba_delta()`; `jaba_fit_indices(y = )` for discrete data (the
+  chi-square needs normal outcomes); a posterior-mode search that stopped
+  with a small gradient no longer warns.
+
+- `jaba_delta()` and the original-scale table treated every parameter as
+  lacking an SE when one parameter (a SD estimated at 0) had none; now only
+  functions that depend on that parameter lose their SE.
+- `bench/sim_quadrature/`: ADEMP simulation of Laplace, adaptive quadrature
+  (5 and 10 points) and a fixed grid for a logit random intercept with 5 to
+  40 observations per unit.
+
+Internal clean-up (same results; the full test suite is unchanged):
+
+- One per-unit Gauss–Hermite grid (`unit_quadrature()`) for case-wise
+  results, weights and the memory-saving tape, and one outer `nlminb()`
+  (`outer_nlminb()`) for `jaba_ml()` and weighted fits, which now also go
+  through `new_fit()` (NaN-evaluation count, refinement code, -logLik check).
+- When a unit's posterior curvature is not positive definite, the grid falls
+  back to a diagonal scale; this is now counted and reported once.
+- `jaba_rotate()` SEs use `vcov(fit)` (sandwich for weighted fits, NA for
+  parameters at a bound) and the Richardson Jacobian of `jaba_delta()`; a
+  rotation that did not converge warns.
+- `jaba_mcmc(method = "stan")`: bounds and draws are placed by position, so
+  `jaba_rtmb()` models whose parameter list starts with the random effects
+  are summarized correctly; its summary column is `ess` (as for MH), so the
+  low-ESS note prints; original-scale summaries also for one MH chain and
+  for Stan.
+- `jaba_elgm()`: the low-ESS warning of the SIR quantiles (sparse grid) is
+  no longer hidden; a mode search that did not converge warns; `k = 1` stops
+  with a message when the Hessian at the mode is not positive definite.
+- One memory probe (MemAvailable, `ulimit -v`, and the cgroup limit inside
+  containers) for fixed-grid and adaptive checks.
+- The ordered logit and probit densities share one function.
+
+- `vcov(fit)` returns the covariance matrix of the outer estimates (the
+  inverse Hessian; `NA` rows for parameters without an SE), and
+  `summary(fit)` attaches it as `attr(, "cov")`.
+- `jaba_delta(fit, fun)`: delta-method SEs, z tests and intervals for any
+  function of the estimates, for example `\(v) c(indirect = v$a * v$b)`.
+  `jaba_wald(fit, fun)` tests `fun(values) = 0` jointly (chi-square). Both
+  agree with the closed forms from `lm()` to 1e-7.
+- `jaba_ml(..., weights = w)`: unit (cluster) weights, such as level-2
+  sampling weights. Each unit's marginal log-likelihood is multiplied by its
+  weight (pseudo-ML, adaptive Gauss–Hermite per unit), with sandwich SEs in
+  `summary()` and `vcov()`. Weights of 1 give the ML fit (`lmer` to 1e-6);
+  integer weights give the same fit as duplicated clusters.
+- Memory-saving quadrature tape: when the expanded adaptive-quadrature tape
+  would not fit in memory and the model has no Laplace layer, jaba records
+  the whole model at one grid point once (an RTMB atomic) and calls it at
+  every grid point, instead of expanding every point into the tape. Same
+  −logLik and estimates; for a 2-D ordinal CFA with 3000 persons and 15
+  points the peak memory drops from 2.9 to 0.4 GB. Choose with
+  `options(jaba.quad_tape = "auto" | "expand" | "atomic")`. Under a Laplace
+  layer it is not used: TMB treats the atomic as dense, which made each
+  evaluation about 50 times slower in a test.
+- Adaptive quadrature estimates its memory before fitting and warns when the
+  estimate exceeds half the available memory (`MemAvailable`, `ulimit -v`),
+  naming a number of points that fits. The estimate counts the data
+  evaluations on the grid (a full Cholesky factor assumed) times a measured
+  cost per evaluation (1.5 KB, plus 9 KB per Laplace variable); for the
+  three-level categorical CFA it gives 7.6 GB against 8 GB measured.
+
+- `jaba(code, data, method = "ml")`, `method = "bayes"` (ELGM), `"mcmc"`
+  (MH) or `"stan"` (NUTS) builds and fits in one call; settings of the
+  estimator follow in `...`. Bayesian methods build with `bayes = TRUE` once
+  instead of rebuilding. The separate functions stay.
+- `dordlogit(eta, cut[1:K])`: ordered logit on the log scale, vectorized
+  (also with per-item cut points `cut[item[i], 1:K]`). Cut points without a
+  prior get an ordered default. Matches `ordinal::clm()`/`clmm()`. The GRM
+  written with it is about 3.5 times smaller (PISA: 58k instead of 203k
+  nodes) and no longer runs out of memory in `summary()`.
+- `jaba_values()` also returns quantities computed only from the estimated
+  parameters (such as `cut` built from gaps) and hides jaba's helper
+  variables.
+- `bench/books/`: the 28 textbook and paper examples written in jaba.
+- `tutorials/blimp/`: chapters 4–7 of the Blimp 4 User's Guide (78
+  examples) rewritten in BUGS for jaba, as a Quarto book comparing jaba with
+  Blimp's posterior medians. Fixes from that work:
+  - `dordprobit(eta, cut[1:K])`: ordered probit (Blimp's ORDINAL), the same
+    way as `dordlogit`. Matches `ordinal::clm(link = "probit")`.
+  - A partly observed discrete variable (`d[i] ~ dbern(...)` or `dcat` with
+    `NA`s) used as a predictor is summed over its classes for the missing
+    units only. It used to stop with "also in `data`".
+  - A missing value nothing depends on (a missing `dbern` outcome, say) is
+    skipped instead of being made latent.
+  - A vector whose prior covers only some elements (`b[1] ~ dnorm(...)` with
+    `b[2]` also used) stops with a message; the other elements used to be
+    held at their starting values while printed as estimated.
+  - Automatic layers no longer split the latent variables of one unit between
+    quadrature and Laplace (Blimp 6.12 gave a wrong −logLik with gradient
+    1e11); Laplace on top of quadrature is kept for higher-level effects.
+  - Adaptive quadrature orders the elements of each unit by how much data
+    depends on them before the Cholesky step. With the reverse order the SR
+    tape grew past 20 GB in round 2 (d07 three-level categorical CFA, which
+    now reaches 9785.0545 against RTMB 9785.06); the failure looked like a
+    re-centering problem and now says that memory may be the cause.
+  - `jaba_ml(fit$model, start = fit$par)` works after adaptive quadrature.
+  - A complex Hessian from RTMB is taken as real when its imaginary part is
+    0, and otherwise gives `NaN` standard errors instead of a LAPACK error.
+
+- Simple interface: `jaba_ml(code, data, latent = "theta")` builds and fits
+  in one call (also `jaba_elgm()`, `jaba_mcmc()`). One list holds data and
+  constants (split by whether a name is on the left of `~`; factors become
+  codes); starting values come from the priors; unknowns whose distribution
+  involves other unknowns, discrete unknowns and missing values are latent
+  without being named; jaba picks adaptive quadrature, Laplace or the exact
+  sum, and positive or `dwish` parameters get log or log-Cholesky scales.
+  `print()` lists how each unknown is handled and notes a large gradient. A
+  per-person unknown with a known prior that is left as a parameter warns.
+  A missing loop size is named in the error. Tutorial `tutorials/quickstart.md`
+  (and `quickstart-zh.md`), revised after two rounds with undergraduate testers.
+- Priors are optional in the simple interface: unknowns without a `~` line get
+  default priors chosen from where they appear (PC priors `dpc_sd()` /
+  `dpc_prec()` with P(SD > U) = 0.01 for standard deviations and precisions,
+  wide normals for coefficients, uniform for probabilities, Dirichlet(1) for
+  class proportions; U from the data scale). `print()` lists them. Product
+  factors such as 2PL slopes start at 1 instead of 0.
+- `jaba_elgm()` picks the grid: product up to 6 outer parameters, sparse
+  (quantiles from SIR draws) beyond. Positive parameters are also summarized
+  on the original scale (`$summary_orig`, posterior moments of v itself).
+  `jaba_mcmc(method = "mh")` runs 4 chains by default and reports split R-hat.
+  `jaba_moment()` names the parameters by their summary labels.
+- `jaba_rtmb()`: a `jaba_model` from a hand-written RTMB objective, so
+  `jaba_ml()`, `summary()`, `jaba_elgm()`, `jaba_mcmc()` work on models not
+  written in BUGS (design notes in `bench/design/estimation-engine.md`).
+- `sr_adaptive` starts from the starting values instead of a Laplace fit,
+  which diverged for the 2PL on LSAT6.
+- Hyperparameters that reach the data only through other unknowns
+  (`tau` in `u ~ dnorm(0, sd = tau)`) are now required to be in a layer.
+- Plainer `summary()` warnings for boundary and unidentified parameters.
+
+- `jaba(sr_adaptive = q)`: adaptive Gauss–Hermite quadrature for `sr`
+  variables (Laplace start, per-unit centers and scales, re-centered until
+  the log-likelihood is stable). Mplus UG 6.6: 17.7 s to 3.7 s; 5.13: 90 s
+  to 11 s; 10.1: 30 s to 3.3 s, same log-likelihoods.
+
+- `jaba_casewise()`: per-unit marginal log-likelihoods (adaptive
+  Gauss–Hermite over each unit's latent variables), case-wise scores, EAPs
+  and individual parameter contributions; units are found from the graph.
+  `jaba_ipcr()`: IPC regression on unit covariates. Scores and EAPs equal
+  mirt for a 2PL.
+
+- `jaba_rotate()`: EFA rotation (geomin, oblimin, varimax, ...) with
+  delta-method SEs; equal to Mplus UG 4.1 and lavaan::efa (observed
+  information).
+- `dshash()` (sinh-arcsinh, = gamlss SHASHo, with its CDF for `T()` and
+  censoring) and `dald()` (asymmetric Laplace, Bayesian quantile regression),
+  registered with nimble automatically.
+- Tests: Cox regression as a counting-process Poisson model (= coxph,
+  Breslow), MNLFA (= the mnlfa package; jaba 4 s against 162 s).
+- Mplus comparison (tutorials/compare-mplus.md) extended to EFA (4.1), LMS
+  (5.13), multiple groups (5.14), individually varying times (6.12), Cox
+  (6.20), latent transition analysis (8.13), three levels (9.20) and a
+  two-level mixture (10.1, where jaba finds a 0.033 higher maximum at the
+  variance boundary). The "cannot do" table now lists only what is untested
+  or not implemented.
+- `jaba_values()` returns elements set by declarations (`lam[1, 2] <- 0`)
+  instead of `NA`.
+
+- Censored data: `c[i] ~ dinterval(y[i], cut)` with `NA` in `y` for the
+  censored rows (equals survreg and Mplus UG 3.2).
+- `jaba_fit_indices(x = )`: saturated model conditional on covariates
+  (equals Mplus UG 3.11 and lavaan `fixed.x = TRUE` with FIML).
+- A `ddirch` probability vector in `fixed` is estimated on the simplex
+  (additive log ratios, K - 1 parameters). Before, its elements were free and
+  the estimates did not sum to 1.
+- `jaba_register()` documents that nimble must know the new name.
+
+- Missing covariates: a modeled data variable with `NA`s can be put in
+  `random` or `sr`; its missing elements are integrated out (equals lavaan
+  FIML in a test).
+- `jaba_fit_indices()`: AIC, BIC, aBIC; chi-square, CFI, TLI, RMSEA (90% CI)
+  for continuous outcomes, with an EM saturated model under missing data.
+  Equal to Mplus on User's Guide examples 5.1, 6.1 and 11.1.
+- `marginalize` accepts a single binary node per unit (`z[i] ~ dbern()`),
+  for zero-inflated models; `dpois` is finite at lambda = 0.
+- Variables with some elements fixed by a declaration (`m[1] <- 0`) and the
+  others in `fixed` without a prior.
+- `tutorials/compare-mplus.md`: 25 Mplus User's Guide examples refitted.
+
+- Fixes from an adversarial review (silent wrong results):
+  `sum(W[1:2, 1:2])` kept only the diagonal; the Gibbs prior of a discrete
+  parameter was dropped; observed values of a `marginalize` variable were
+  summed over; random effects reaching a mixture through deterministic
+  nodes escaped the Laplace guard; `dunif` data with estimated bounds;
+  `map` mislabelled parameters and dropped their bounds.
+- `T(L, U)` truncation is computed (log(F(U) - F(L)) is subtracted) instead
+  of being refused, so truncated priors work with `bayes = TRUE`.
+- Missing data patterns other than scalar responses stop with a message.
+- Internals: one outer-Hessian path (`outer_hessian()`), the numerical
+  Hessian reuses the gradients of the chosen step, the sr grid check runs
+  once per `jaba_ml()`, `model$args` (a second copy of the input) is gone,
+  `jaba_eb()` (same as `jaba_elgm(k = 1)`) is removed, and the blavaan
+  two-stage start keeps all user options.
+
+- `marginalize` accepts K binary attributes per unit,
+  `alpha[i, k] ~ dbern(...)`, and sums them jointly over the 2^K profiles,
+  so DINA, LCDM and higher-order CDMs can be written as in textbooks. The
+  attribute probabilities may depend on an `sr` variable (higher-order
+  models). Checked against the profile `dcat()` form (1e-10) and against
+  GDINA on the ECPE data.
+- `marginalize` stops with an error when a `random` (Laplace) variable
+  enters the declarations summed over the classes: the Laplace
+  approximation of a mixture was silently wrong.
+- `prod()` and `inprod()` over constant ranges are expanded term by term,
+  like `sum()`, so they vectorize; ranges nested inside the argument
+  (for example `prod(pow(a[i, 1:K], Q[j, 1:K]))`) are expanded too.
 - Probit and complementary log-log links are computed on the eta scale:
   `dbern`/`dbin` with `phi()`/`iprobit()` use log Phi from
   `pnorm(log.p = TRUE)`, and with `icloglog()` use log(1 - p) = -exp(eta).

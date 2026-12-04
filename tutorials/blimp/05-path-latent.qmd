@@ -1,0 +1,1231 @@
+# 5 Path Analysis and Latent Variable Model Examples
+
+```{r}
+#| include: false
+source("R/blimp_helpers.R")
+res_file <- function(ex, suffix = "") {
+  file.path("results", sprintf("ex%s%s.csv", gsub(".", "_", ex, fixed = TRUE), suffix))
+}
+# Blimp script, read from the examples repository at render time
+show_script <- function(ex, k = 1) {
+  cat("```\n", blimp_script(ex, k), "\n```\n", sep = "")
+}
+# comparison table (frozen by the scripts in R/ch05/)
+show_res <- function(ex) {
+  tab <- utils::read.csv(res_file(ex))
+  tab$note[is.na(tab$note)] <- ""
+  if (all(tab$note == "")) tab$note <- NULL
+  knitr::kable(tab, digits = 3)
+}
+show_fit <- function(ex) {
+  knitr::kable(utils::read.csv(res_file(ex, "_fit")), digits = 3)
+}
+```
+
+This chapter covers path models and latent variable models. As in the Blimp
+guide, each model is a set of univariate regressions. Variable names follow the
+guide: `y` is an outcome, `m` a mediator, `x` a predictor, `d` a binary dummy
+and `g` a grouping dummy; `latentx`, `latentm`, `latenty` (written
+$\eta_x, \eta_m, \eta_y$ below) are latent factors. A superscript $c$ marks a
+grand-mean-centered variable. Each person is indexed by $i$, which the
+equations leave implicit.
+
+In every example the Blimp column holds the posterior median and the posterior
+SD, and `diff_sd` is (jaba − Blimp) / Blimp SD. The jaba column is the maximum
+likelihood estimate (`jaba_ml()`) with its standard error (`jaba_se`, from the
+inverse Hessian; delta method for derived quantities such as indirect effects).
+Where it was cheap, the posterior median from `jaba(..., method = "bayes")` is
+added (`jaba_bayes`). jaba's default priors are weakly informative and are not
+Blimp's, so the Bayesian column is a check of the ML–posterior gap, not a
+replica of Blimp's prior.
+
+How jaba treats the unknowns in this chapter:
+
+- **Incomplete predictors** get their own model in the BUGS code, exactly like
+  Blimp's predictor models. Their missing values become latent and are
+  integrated out (quadrature per person, exact sums for binary ones).
+- **Latent factors** are latent variables per person. With one or two per
+  person, jaba integrates them by adaptive Gauss–Hermite quadrature. With
+  three or more (5.15, 5.16), and where they enter a normal model linearly so
+  that Laplace is exact (5.18, 5.19), the scripts put them in the Laplace layer
+  with `latent = list(random = ...)`.
+- **Ordinal indicators** are probit latent-response models in Blimp. We write
+  them in BUGS as `dcat()` over differences of normal CDFs, with the first
+  threshold fixed at 0 as in Blimp, and pass `dcat_sum_one = TRUE`.
+
+Examples:
+
+- 5.1 Mediation analysis
+- 5.2 Mediation analysis with moderated paths
+- 5.3 Mediation analysis with a binary outcome
+- 5.4 Mediation analysis with a categorical mediator
+- 5.5 Mediation analysis with a count outcome
+- 5.6 Mediation analysis with a zero-inflated count outcome
+- 5.7 CFA with continuous indicators
+- 5.8 CFA with binary indicators (2PL IRT model)
+- 5.9 CFA with ordinal indicators
+- 5.10 Imputing latent response scores for item-level factor analysis
+- 5.11 CFA with skewed indicators and a Yeo–Johnson transformation
+- 5.12 Latent variable regression model
+- 5.13 Latent-by-manifest variable interaction
+- 5.14 Moderated nonlinear factor analysis
+- 5.15 Latent-by-latent variable interaction
+- 5.16 Three-way latent interaction
+- 5.17 Latent growth model
+- 5.18 Residual SEM AR(1) growth model
+- 5.19 Random intercept cross-lagged panel model
+- 5.20 Instrumental variable regression
+
+A limitation of jaba 0.3.0 shapes several BUGS programs below: a `dbern()` or
+`dcat()` data node with `NA` entries is always sent to the exact-sum layer, and
+jaba then stops because the node is also data. Two workarounds are used:
+discrete outcomes without dependents are written in long format with only the
+observed values (identical to skipping the `NA`s under ML), and an incomplete
+binary predictor is split into an observed copy and a latent copy for the
+persons with a missing value.
+
+## 5.1 Mediation Analysis
+
+This example fits the classic single-mediator path model and forms the
+indirect effect as the product of the $x \rightarrow m$ and $m \rightarrow y$
+slopes. A second Blimp script (`Ex5.1b`) moves the indirect effect into a
+parameter so that it can carry its own prior. That is a Bayesian device with
+the same likelihood, so only the first script is reproduced.
+
+$$
+\begin{aligned}
+m &= I_m + \alpha x + \varepsilon_m \\
+y &= I_y + \beta m + \tau' x + \varepsilon_y \\
+\text{indirect} &= \alpha\beta
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.1")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_1.R
+```
+
+### How the pieces map
+
+- `m ~ x@alpha` and `y ~ m@beta x` are two `dnorm()` lines; the labels become
+  the parameter names `alpha` and `beta`.
+- `x` is incomplete. Blimp gives it a predictor model (grand mean and
+  variance); in BUGS it gets `x[i] ~ dnorm(mu_x, sd = s_x)`, and its missing
+  values are integrated out. Missing `m` values (on which `y` depends) are
+  integrated out the same way. That makes at most two latent values per
+  person, so jaba uses adaptive quadrature.
+- `PARAMETERS: indirect = alpha * beta` is computed after fitting: the ML
+  estimate is the product of the ML estimates, with a delta-method SE; the
+  Bayesian column is the median of the product over the posterior draws.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.1")
+show_fit("5.1")
+```
+
+All estimates, including the indirect effect, are within 0.25 posterior SD of
+Blimp. The largest gaps are the residual variances: the posterior of a
+variance is right-skewed, so its median lies above the ML estimate.
+
+## 5.2 Mediation Analysis With Moderated Paths
+
+This example lets a binary moderator $d$ change both the $a$ path and the $b$
+path, and reports the indirect effect in each group and their difference.
+
+$$
+\begin{aligned}
+m &= I_m + \alpha x + \gamma_1 d + \gamma_2 (x)(d) + \varepsilon_m \\
+y &= I_y + \beta m + \tau' x + \gamma_3 d + \gamma_4 (m)(d) + \varepsilon_y \\
+\text{indirect}_{d=0} &= \alpha\beta, \qquad
+\text{indirect}_{d=1} = (\alpha + \gamma_2)(\beta + \gamma_4)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.2")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_2.R
+```
+
+### How the pieces map
+
+- `x*d` and `m*d` are products inside the linear predictors.
+- `FIXED: d` means $d$ is complete and needs no model. The incomplete `x` gets
+  a model conditional on $d$ (Blimp's default predictor model):
+  `x[i] ~ dnorm(g0 + g_d * d[i], sd = s_x)`. Blimp reports the grand mean of
+  `x`; the jaba counterpart is $g_0 + g_d \bar d$.
+- `SIMPLE: x | d` (simple slopes and plots) is not reproduced; the simple
+  slopes are $\alpha$ and $\alpha + \gamma_2$.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.2")
+show_fit("5.2")
+```
+
+Agreement is within 0.31 posterior SD (the residual variance of $y$); the
+three indirect effects differ by 0.1 SD or less.
+
+## 5.3 Mediation Analysis With a Binary Outcome
+
+This example has a binary outcome. Script (a) uses Blimp's probit
+latent-response model and turns the paths into natural indirect, direct and
+total effects on the probability scale; script (b) uses a logit link and
+conditional indirect effects at $x = 0$ and $x = 1$.
+
+$$
+\begin{aligned}
+m &= I_m + \alpha x + \varepsilon_m \\
+y^* &= I_y + \beta m + \tau' x + \varepsilon_{y^*}, \quad \varepsilon_{y^*} \sim N(0, 1) \\
+P(y = 1 \mid x) &= \Phi\!\left(\frac{I_y + \beta (I_m + \alpha x) + \tau' x}{\sqrt{\beta^2\sigma^2_m + 1}}\right)
+\end{aligned}
+$$
+
+In the logit version, $\operatorname{logit} P(y = 1) = I_y + \beta m + \tau' x$,
+and the conditional indirect effect at $x$ is
+$\alpha\beta e^{\eta(x)} / (1 + e^{\eta(x)})^2$ with
+$\eta(x) = I_y + \beta(I_m + \alpha x) + \tau' x$.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.3", 1)
+show_script("5.3", 2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_3.R
+```
+
+### How the pieces map
+
+- `ORDINAL: y` (binary) is the probit model `dbern(phi(eta))`; `logit(y)` is
+  `dbern(ilogit(eta))`.
+- `ORDINAL: x` with missing values: Blimp gives $x$ a probit predictor model,
+  in BUGS `x ~ dbern(phi(g0))`. Because of the jaba 0.3.0 limitation described
+  in the introduction, the persons with a missing $x$ are written as a separate
+  block in which `xm` is a latent binary variable; jaba sums over its two
+  values exactly. Missing $m$ values are integrated by quadrature, and missing
+  $y$ values are left out.
+- The `PARAMETERS` block (den, p_x0, p_x1, nie, nde, te, ab_x0, ...) is
+  computed from the ML estimates, with delta-method SEs.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.3")
+show_fit("5.3")
+```
+
+Both links agree with Blimp within 0.22 SD for the model parameters and within
+0.17 SD for the causal effects. The only value above 0.3 SD is `ab_diff`
+(0.33 SD), a difference of two nearly equal nonlinear quantities.
+
+## 5.4 Mediation Analysis With a Categorical Mediator
+
+Script (a) has an ordinal mediator with 7 categories. Its latent response
+$m^*$ is the outcome of the $a$ path and the predictor of $y$. Script (b) has a
+binary mediator with a logit link; $y$ depends on the observed 0/1 mediator,
+and conditional indirect effects are reported at three values of the centered
+$x$.
+
+$$
+\begin{aligned}
+m^* &= I_m + \alpha x^c + \varepsilon_{m^*}, \quad \varepsilon_{m^*} \sim N(0,1), \quad
+m = k \iff \tau_{k-1} < m^* \le \tau_k \\
+y &= I_y + \beta m^* + \tau' x^c + \varepsilon_y
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.4", 1)
+show_script("5.4", 2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_4.R
+```
+
+### How the pieces map
+
+- `m.latent` (the latent response as a predictor) cannot be written as a data
+  model directly, because $m^*$ is a continuous value per person that the
+  observed category only bounds. Instead of integrating it numerically, we
+  integrate it exactly. Given $x$, $(m^*, y)$ is bivariate normal, so
+  $y \mid x$ is normal with variance $\beta^2 + \sigma^2_e$ and
+  $m^* \mid y, x$ is normal. The category probabilities of $m$ are then
+  differences of $\Phi$ at the thresholds, written with `dcat()` and
+  `dcat_sum_one = TRUE`. When $y$ is missing it becomes latent, and
+  integrating over it gives back $P(m \mid x)$.
+- Thresholds: Blimp fixes the first threshold at 0 and estimates the
+  intercept; in BUGS `cut[1] <- 0`, and the later thresholds are cumulative
+  sums of positive gaps.
+- `CENTER: x` uses the model-estimated mean of the incomplete $x$:
+  `(x[i] - mu_x)`, with `mu_x` the mean of $x$'s own model.
+- Script (b): `logit(m)` is `dbern(ilogit(...))`. The persons with a missing
+  `m` are split off as in 5.3, so their mediator is a latent binary variable
+  summed exactly.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.4")
+show_fit("5.4")
+```
+
+Script (a) agrees within 0.25 SD for every parameter, including the five free
+thresholds and the indirect effect $\alpha\beta$. The repository's output file
+for script (b) ends after the header, so there is nothing to compare; the jaba
+estimates are listed for reference.
+
+## 5.5 Mediation Analysis With a Count Outcome
+
+The outcome is a count with a negative binomial model; $x$ is binary and $m$
+continuous. The conditional indirect effect on the count scale is evaluated at
+$x = 0$ and $x = 1$.
+
+$$
+\begin{aligned}
+m &= I_m + \alpha x + \varepsilon_m \\
+\ln \mu &= I_y + \beta m + \tau' x, \qquad y \sim \text{NB}(\mu, r) \\
+\alpha\beta \mid x &= \alpha\,\beta\, e^{I_y + \beta (I_m + \alpha x) + \tau' x}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.5")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_5.R
+```
+
+### How the pieces map
+
+- `COUNT: y` is Blimp's negative binomial. BUGS has `dnegbin(p, r)` with mean
+  $r(1-p)/p$, so we pass `p = r / (r + mu)`. Blimp's "Dispersion Parameter"
+  equals $1/r$ (variance $\mu + \mu^2/r$); the table compares $1/r$.
+- Missing $m$ values (on which $y$ depends) are integrated by quadrature;
+  missing counts are left out.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.5")
+show_fit("5.5")
+```
+
+All model parameters agree within 0.36 SD; the largest is the dispersion,
+whose posterior is skewed. The two conditional indirect effects do not: the
+formula as written in the script gives 0.22 and 0.42, while Blimp reports
+0.54 and 1.04. Blimp's values are reproduced within 0.04 SD when $I_m$ is set
+to 0 in the formula (rows `_micept0`), so Blimp appears to have evaluated the
+label `m_icept` as zero in this script. The model itself agrees.
+
+## 5.6 Mediation Analysis With a Zero-Inflated Count Outcome
+
+A two-part model: a probit model predicts whether the count is above zero, and
+a negative binomial model is fitted to the positive counts (the zeros are set
+to missing for this part).
+
+$$
+\begin{aligned}
+y_{bin}^* &= \gamma_0 + \gamma_1 x + \gamma_2 m + \varepsilon, \quad y_{bin} = 1 \iff y > 0 \\
+m &= I_m + \alpha x + \varepsilon_m \\
+\ln \mu &= I_y + \beta m + \tau' x \quad (\text{for } y > 0)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.6")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_6.R
+```
+
+### How the pieces map
+
+- `TRANSFORM` is done in R before fitting: `y` is the count with zeros set to
+  `NA`, and `ybin` indicates a positive count.
+- As in Blimp's script, the count part is an ordinary negative binomial for
+  the positive counts, without zero truncation. It reproduces Blimp's model,
+  not a hurdle model in the strict sense.
+- `ybin ~ x m` is `dbern(phi(...))`, written for the observed values only.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.6")
+show_fit("5.6")
+```
+
+The ten model parameters agree within 0.4 SD, both for ML and for jaba's
+posterior medians. The conditional indirect effects are 0.8 SD above Blimp's,
+and neither the formula as written nor the $I_m = 0$ variant reproduces
+Blimp's numbers, although jaba's ML and posterior medians agree with each
+other. We could not find a reading of the script that gives Blimp's values
+(see the notes).
+
+## 5.7 CFA With Continuous Indicators
+
+A two-factor confirmatory factor model with six continuous indicators per
+factor. The factor variances are fixed at 1, the factors correlate, and the
+first loading of each factor must be positive, which fixes the factor's sign.
+
+$$
+\begin{aligned}
+x_j &= \nu_{xj} + \lambda_{xj}\eta_x + \varepsilon_{xj}, \qquad
+y_j = \nu_{yj} + \lambda_{yj}\eta_y + \varepsilon_{yj} \\
+\begin{pmatrix}\eta_x \\ \eta_y\end{pmatrix} &\sim N\!\left(\mathbf 0,
+\begin{pmatrix} 1 & \rho \\ \rho & 1\end{pmatrix}\right)
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.7")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_7.R
+```
+
+### How the pieces map
+
+- `latentx@1; latenty@1; latentx ~~ latenty` is written non-centered: two
+  independent standard normal values per person, `z1` and `z2`, with
+  $\eta_x = z_1$ and $\eta_y = \rho z_1 + \sqrt{1-\rho^2}\,z_2$. Their
+  distribution has no unknowns, so they are named in
+  `latent = c("z1", "z2")`; jaba integrates them by two-dimensional adaptive
+  quadrature.
+- `xload_prior ~ truncate(0, Inf)`: the first loadings get a `dunif(0, 20)`
+  prior, which under ML only sets the lower bound 0.
+- Missing indicator values have no dependents and drop out.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.7")
+show_fit("5.7")
+```
+
+All 37 parameters agree within 0.29 SD. jaba's loadings and residual variances
+are consistently a little smaller (by 0.1–0.3 SD), the usual direction of ML
+relative to posterior medians for scale parameters.
+
+## 5.8 CFA With Binary Indicators (2PL IRT Model)
+
+A one-factor model for six binary items in slope–intercept form, with a
+standardized ability; IRT discrimination and difficulty are computed from the
+slopes and intercepts. Script (a) uses the logit link, script (b) the probit
+link. The `.loop` scripts in the repository write the same models with a loop
+and are not repeated.
+
+$$
+\operatorname{link} P(y_j = 1) = \text{icept}_j + \text{load}_j\,\theta, \qquad
+\theta \sim N(0, 1), \qquad
+\text{difficulty}_j = -\text{icept}_j / \text{load}_j
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.8", 1)
+show_script("5.8", 3)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_8.R
+```
+
+### How the pieces map
+
+- `ability ~ 1@0; ability@1` is `ability[i] ~ dnorm(0, sd = 1)` with
+  `latent = "ability"`: one dimension per person, adaptive quadrature.
+- `logit(y1) ~ 1@icept1 ability@load1` is
+  `dbern(ilogit(icept[j] + load[j] * ability[i]))`; `ORDINAL` binary items
+  without `logit()` are `dbern(phi(...))`.
+- The responses are in long format with only the observed responses (the
+  `dbern`-with-`NA` limitation).
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.8")
+show_fit("5.8")
+```
+
+Both links agree within 0.16 SD for every intercept, slope and difficulty.
+
+## 5.9 CFA With Ordinal Indicators
+
+The ordinal version of 5.7: six 7-category indicators of $\eta_x$ and six
+6-category indicators of $\eta_y$, each a probit latent-response model with
+item-specific thresholds.
+
+$$
+P(x_j \le c \mid \eta_x) = \Phi(\tau_{jc} - \nu_{xj} - \lambda_{xj}\eta_x), \qquad \tau_{j1} = 0
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.9")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_9.R
+```
+
+### How the pieces map
+
+- `ORDINAL` indicators: `dcat()` over $\Phi$ differences at the thresholds,
+  with `dcat_sum_one = TRUE` (the probabilities sum to 1 by construction).
+  Blimp fixes the first threshold at 0 and estimates an intercept per item;
+  so does the BUGS code, the other thresholds being cumulative sums of
+  positive gaps.
+- The two factors are integrated as in 5.7 (two-dimensional quadrature).
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.9")
+show_fit("5.9")
+```
+
+All 79 parameters agree within 0.36 SD; only the top threshold of the very
+skewed item x5 (5 responses in its top category) exceeds 0.3 SD.
+
+## 5.10 Imputing Latent Response Scores for Item-Level Factor Analysis
+
+Blimp's example uses fully conditional specification (FCS) to impute the
+latent response scores of the 12 ordinal items of 5.9. It saves 20 imputed
+data sets with the latent scores, fits a normal-theory CFA to the latent
+scores in lavaan, and pools with Rubin's rules.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.10")
+```
+
+### jaba version
+
+jaba does not impute. The model-based counterpart of this two-step analysis is
+the ordinal CFA of 5.9, which integrates over the latent responses instead of
+imputing them. The script refits that model and compares it with lavaan fitted
+to Blimp's own imputations (`imps.dat`, shipped with the example).
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_10.R
+```
+
+### How the pieces map
+
+- `FCS`, `NIMPS`, `SAVE`, `OPTIONS: savelatent`: no counterpart; jaba
+  integrates the latent responses and missing items.
+- The latent responses have different scales in the two approaches (in FCS a
+  latent response has residual variance 1 given the other variables; in 5.9,
+  given the factor), so the comparison uses standardized loadings,
+  $\lambda / \sqrt{\lambda^2 + 1}$, and the factor correlation.
+- The `Ex5.10.R` script in the repository names only `v1:v8` before `y1`, one
+  column too few, so its `laty`/`latx` names are shifted by one column. The
+  script here names the columns from the `VARIABLES` line and checks the
+  order by correlating each latent column with its item.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.10")
+show_fit("5.10")
+```
+
+The reference column is lavaan on the 20 imputations, pooled; its "SD" is the
+pooled standard error. All 13 standardized quantities agree within 0.23 SE.
+
+## 5.11 CFA With Skewed Indicators and a Yeo–Johnson Transformation
+
+A two-factor model with three continuous indicators each, in which one skewed
+indicator per factor is modeled after a Yeo–Johnson transformation with an
+estimated $\lambda$; the transformed score is normal given the factor.
+
+$$
+\begin{aligned}
+\operatorname{yj}(x_2; \lambda_x) &= \nu_{x2} + \lambda_{x2}\eta_x + \varepsilon_{x2} \\
+\operatorname{yj}(v; \lambda) &=
+\begin{cases}
+\{(v + 1)^\lambda - 1\}/\lambda & v \ge 0 \\
+-\{(1 - v)^{2 - \lambda} - 1\}/(2 - \lambda) & v < 0
+\end{cases}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.11")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_11.R
+```
+
+### How the pieces map
+
+- `yjt(x2) ~ latentx` has no BUGS distribution. The density of the observed
+  $x_2$ is the normal density of the transformed value times the Jacobian,
+  with $\log J = (\lambda - 1)\operatorname{sign}(x_2)\log(|x_2| + 1)$. We
+  write that log density explicitly and enter it with the *zeros trick*:
+  `zx[i] ~ dpois(C - llx[i])` with `zx[i] = 0`, whose log probability is
+  `llx[i] - C`. The constant $C = 50$ adds $50 \times 1000$ to $-\log L$
+  (reported in the fit table); the estimates do not depend on it.
+- `latentx -> x1 x3` fixes the first loading at 1 in Blimp (in addition to
+  `latentx@1`, as the output shows); the BUGS code does the same.
+- $\lambda$ has the range `dunif(0.01, 1.99)`, so neither branch divides by
+  zero.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.11")
+show_fit("5.11")
+```
+
+All 19 parameters, including both Yeo–Johnson $\lambda$s, agree within 0.2 SD.
+Without the zeros offset, $-\log L = 5050.26$.
+
+## 5.12 Latent Variable Regression Model
+
+A latent mediation model: the mediator and the outcome are factors, each
+measured by six ordinal items (probit), and both are regressed on the manifest
+predictors $x$ and $d$. The residual variances of the factors are fixed at 1.
+
+$$
+\begin{aligned}
+\eta_m &= \beta_{01} + \beta_{11} x + \beta_{21} d + \varepsilon_1 \\
+\eta_y &= \beta_{02} + \beta_{12} \eta_m + \beta_{22} x + \beta_{32} d + \varepsilon_2
+\end{aligned}
+$$
+
+The factor intercepts $\beta_{01}, \beta_{02}$ are fixed at 0; the item
+intercepts carry the means.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.12")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_12.R
+```
+
+### How the pieces map
+
+- `latentm ~ x d; latentm@1` is `eta_m[i] ~ dnorm(b_mx * x[i] + b_md * d[i],
+  sd = 1)`. Its distribution depends on unknowns, so jaba recognizes `eta_m`
+  and `eta_y` as latent without `latent =`; with two per person it uses
+  adaptive quadrature.
+- Ordinal items as in 5.9 (6 categories for `y`, 4 for `m`).
+- `x` is incomplete and gets a model given $d$; its missing values are a
+  third latent value for 32 persons. jaba puts them in the Laplace layer inside
+  the quadrature over the two factors. Since $x$ enters the factor models
+  linearly and is normal, Laplace is exact for it here.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.12")
+show_fit("5.12")
+```
+
+The structural paths, the $x$ model and all loadings agree within 0.33 SD,
+except $\beta_{11}$ (`b_mx`, +0.72 SD). The six item intercepts of the
+mediator are all lower than Blimp's by about 0.63 SD. These two differences
+are one difference: in every item the intercept shift divided by the loading
+is about $-0.145$, and $0.0050 \times \bar x = 0.0050 \times 27.3 = 0.137$.
+Since $x$ is not centered, a larger $\beta_{11}$ moves the mean of $\eta_m$ up
+and the item intercepts move down to compensate, so the estimates trade off
+along a nearly flat ridge, and the posterior median and the ML estimate differ
+along it. Centering $x$ would remove the ridge. The fit took about 3 minutes.
+
+## 5.13 Latent-by-Manifest Variable Interaction
+
+Example 5.12 with $d$ moderating both the $x \rightarrow \eta_m$ path (a
+manifest product) and the $\eta_m \rightarrow \eta_y$ path (a latent-by-manifest
+product).
+
+$$
+\begin{aligned}
+\eta_m &= \beta_{11} x + \beta_{21} d + \beta_{31} (x)(d) + \varepsilon_m \\
+\eta_y &= \beta_{12} x + \beta_{22} d + \beta_{32} \eta_m + \beta_{42} (\eta_m)(d) + \varepsilon_y
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.13")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_13.R
+```
+
+### How the pieces map
+
+- `latentm*d` is the product `eta_m[i] * d[i]` inside the mean of `eta_y`.
+  The latent variables are integrated by quadrature at their grid points, so
+  a product of a latent and a manifest variable needs nothing special.
+- `SIMPLE: x | d; latentm | d` (simple slopes) is not reproduced; the simple
+  slopes are $\beta_{32}$ and $\beta_{32} + \beta_{42}$.
+- `m7` is listed under `ORDINAL` but not used in the model; it is ignored.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.13")
+show_fit("5.13")
+```
+
+The latent-by-manifest interaction $\beta_{42}$ (`b_ymd`) agrees within 0.05
+SD. The other paths agree within 0.33 SD except `b_mx` (+0.54 SD), and the
+mediator's item intercepts are again about 0.5 SD lower than Blimp's: the same
+ridge as in 5.12.
+
+## 5.14 Moderated Nonlinear Factor Analysis
+
+A binary grouping variable $g$ shifts the factor mean and the log factor
+variance and, for items 2–6, the intercepts and loadings. Two Wald tests ask
+whether the loadings and the intercepts are invariant across groups.
+
+$$
+\begin{aligned}
+y_k &= \nu_k + \lambda_k \eta_y + \gamma_{1k} g + \gamma_{2k} (g)(\eta_y) + \varepsilon_k \\
+\eta_y &= \kappa g + \zeta, \qquad \ln \sigma^2_\zeta = \omega_0 + \omega_1 g, \quad \omega_0 = 0
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.14")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_14.R
+```
+
+### How the pieces map
+
+- `var(latenty) ~ 1@0 g` (the log-linear variance model) is written
+  non-centered: `eta[i] <- kappa * g[i] + exp(0.5 * omega * g[i]) * z[i]`
+  with `z[i] ~ dnorm(0, sd = 1)`. The quadrature grid stays on the standard
+  normal `z`, whatever the group's variance.
+- `g*latenty@diffload1` is `dload[1] * g[i] * eta[i]`.
+- `WALDTEST`: jaba has no Bayesian Wald test; the script computes the ML Wald
+  statistic $\hat\theta^\top \hat V^{-1}\hat\theta$ from the inverse Hessian.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.14")
+show_fit("5.14")
+```
+
+Intercepts and group shifts of the intercepts agree within 0.13 SD. The
+difference sits in the variance–loading part: Blimp's median of $\omega_1$ is
+$-0.57$ (smaller factor variance in group 1), while ML gives $0.02$
+(1.2 Blimp SDs apart), and the loading shifts `dload` are correspondingly
+0.5–0.7 SD lower. These parameters trade off: a smaller factor variance in
+group 1 is compensated by larger loadings in group 1, and only the invariant
+first item separates them. Blimp's own output reports an effective sample
+size of 62 for $\omega_1$, so its posterior summary of this parameter is also
+imprecise. Both Wald tests reach the same conclusion as Blimp's (no evidence
+of noninvariance: $p = 0.29$ for the loadings and $0.65$ for the intercepts;
+Blimp $0.53$ and about $0.68$).
+
+## 5.15 Latent-by-Latent Variable Interaction
+
+Three factors with three continuous indicators each; the latent predictor
+$\eta_m$ moderates the effect of $\eta_x$ on the latent outcome $\eta_y$. The
+predictor factors have variance 1 and correlate; the residual variance of
+$\eta_y$ is 1; the first loading of each factor is positive.
+
+$$
+\eta_y = \beta_1 \eta_x + \beta_2 \eta_m + \beta_3 (\eta_x)(\eta_m) + \varepsilon,
+\qquad \varepsilon \sim N(0, 1)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.15")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_15.R
+```
+
+### How the pieces map
+
+- `latentx*latentm` is the product `eta_x[i] * eta_m[i]` in the mean of
+  `eta_y`. Each person has three latent values, which is beyond jaba's
+  quadrature default (two per person). Two programs are fitted:
+  - **A** writes the model as in Blimp, with all three standard normal
+    values in the Laplace layer. The product makes the integrand non-Gaussian,
+    so Laplace is an approximation here.
+  - **B** integrates $\eta_y$ by hand. Given $\eta_x$ and $\eta_m$, the three
+    $y$ indicators are multivariate normal with mean
+    $\nu + \lambda\,E(\eta_y \mid \eta_x, \eta_m)$ and covariance
+    $\lambda\lambda^\top + \operatorname{diag}(\sigma^2)$ (`dmnorm`). That
+    leaves two latent values per person, integrated by adaptive quadrature,
+    so B is the accurate fit.
+- `SIMPLE: latentx | latentm` (simple slopes, Johnson–Neyman regions) is not
+  reproduced; the simple slope of $\eta_x$ at $\eta_m = c$ is
+  $\beta_1 + \beta_3 c$.
+
+### Results
+
+The repository has no Blimp output for this example, so the table compares
+the two jaba fits: the jaba column is A (Laplace), the reference column is B
+(exact in $\eta_y$, quadrature in $\eta_x, \eta_m$), with B's SE.
+
+```{r}
+#| echo: false
+show_res("5.15")
+show_fit("5.15")
+```
+
+The Laplace fit is close to the accurate one: the interaction $\beta_3$ is
+0.21 SE larger, everything else differs by less than 0.03 SE. Its $-\log L$ is
+1.1 lower (7317.57 against 7318.67): the Laplace approximation of the integral
+is not a bound, and here it overstates the likelihood a little.
+
+## 5.16 Three-Way Latent Interaction
+
+Four factors, each measured by ten 5-point items. The structural model for
+$\eta_y$ has all two-way products of the three latent predictors and their
+three-way product.
+
+$$
+\eta_y = \beta_1 \eta_x + \beta_2 \eta_z + \beta_3 \eta_m + \beta_4 \eta_x\eta_z + \beta_5 \eta_x\eta_m
++ \beta_6 \eta_z\eta_m + \beta_7 \eta_x\eta_z\eta_m + \varepsilon, \qquad \varepsilon \sim N(0, 1)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.16")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_16.R
+```
+
+### How the pieces map
+
+- Four latent values per person, all in the Laplace layer. (jaba's default
+  choice, which includes adaptive quadrature, ran out of the 4 GB memory limit
+  for 1,000 persons and 40 items.)
+- The three correlated predictor factors with unit variances are written as
+  standardized lower-triangular combinations of independent standard normal
+  values, e.g. $\eta_z = (c_{21}u_1 + u_2)/\sqrt{c_{21}^2 + 1}$, so the
+  coefficients need no constraint.
+- Ordinal items: Blimp uses probit. Here the items use jaba's built-in
+  cumulative logit `dordlogit()`, one compact line per response (40,000
+  responses), with free item thresholds. Logit loadings are about 1.7 times
+  probit loadings; the structural coefficients relate standardized factors
+  and keep their meaning.
+- `SIMPLE: latentx | latentm and latentz` is not reproduced.
+
+### Results
+
+The repository has no Blimp output for this example; the table lists the jaba
+estimates and SEs (structural coefficients, factor correlations and the first
+loading of each factor).
+
+```{r}
+#| echo: false
+show_res("5.16")
+show_fit("5.16")
+```
+
+The three-way interaction is $\hat\beta_7 = -0.106$ (SE 0.048). The fit took
+about 1.5 minutes.
+
+## 5.17 Latent Growth Model
+
+A linear growth model with a random intercept and a random slope for four
+unequally spaced waves (times 0, 1, 3, 6). A binary $d$ predicts both growth
+factors, and the residual variances are equal across waves.
+
+$$
+\begin{aligned}
+y_{t} &= \eta_{\text{icept}} + \text{time}_t\,\eta_{\text{slope}} + \varepsilon_t, \quad
+\operatorname{Var}(\varepsilon_t) = \sigma^2_e, \quad \text{time} = (0, 1, 3, 6) \\
+\eta_{\text{icept}} &= \alpha_0 + \alpha_1 d + \zeta_{\text{icept}}, \qquad
+\eta_{\text{slope}} = \beta_0 + \beta_1 d + \zeta_{\text{slope}}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.17")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_17.R
+```
+
+### How the pieces map
+
+- `eta_icept -> y0@1 ...` and `eta_slope -> y0@0 y1@1 y3@3 y6@6` are fixed
+  loadings: `eta_i[i] + time[t] * eta_s[i]`. `1 -> y0@0 ...` fixes the
+  measurement intercepts at 0.
+- `eta_icept ~~ eta_slope` (correlated residuals of the growth factors) is
+  written with a Cholesky factor of two standard normal values per person;
+  two-dimensional quadrature.
+- `y0@resvar; y1@resvar; ...` (one label, equal variances) is a single
+  `sd = s_e` for all waves.
+
+### Results
+
+The repository's `Ex5.17.blimp-out` contains only an error message: Blimp
+4.0.3 rejects `y0@resvar;` as a variable name ("Cannot find variable
+y2@resvar"). There is no Blimp output to compare, so the reference column
+holds lavaan's FIML estimates and standard errors for the same model
+(`lavaan::growth()` with `missing = "ml"`, equal residual variances by label).
+
+```{r}
+#| echo: false
+show_res("5.17")
+show_fit("5.17")
+```
+
+jaba and lavaan agree to six digits in every estimate and standard error, and
+the log-likelihoods are identical ($-2354.306$).
+
+## 5.18 Residual SEM AR(1) Growth Model
+
+A linear growth model over six waves in which the residual of each wave
+predicts the next wave (a first-order autoregression among the residuals).
+The residual $ry_t$ is a function of the data and the growth factors, not a
+new random variable. Script (a) estimates one autoregressive slope per lag and
+tests their equality; script (b) uses one common slope.
+
+$$
+\begin{aligned}
+ry_t &= y_t - (\eta_{\text{icept}} + (t-1)\,\eta_{\text{slope}}) \\
+y_1 &= \eta_{\text{icept}} + \varepsilon_1, \qquad
+y_t = \eta_{\text{icept}} + (t-1)\,\eta_{\text{slope}} + \phi_{t-1}\, ry_{t-1} + \varepsilon_t \quad (t = 2, \dots, 6)
+\end{aligned}
+$$
+
+### Blimp script
+
+The repository's output for `Ex5.18a.imp` is truncated; the comparison for
+script (a) uses the output of the equivalent loop version `Ex5.18a.loop.imp`.
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.18", 2)
+show_script("5.18", 3)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_18.R
+```
+
+### How the pieces map
+
+- `ry1 = y1 - (eta_icept + (0*eta_slope));` is a deterministic BUGS node
+  `ry[i, t - 1] <- Y[i, t - 1] - (eta_i[i] + (t - 2) * eta_s[i])`.
+- `y2 ~ ry1@ac1` adds `ac[1] * ry[i, 1]` to the mean of `Y[i, 2]`; in (b) all
+  lags share one `ac`.
+- `1 -> eta_icept eta_slope` (estimated factor means) and
+  `eta_icept ~~ eta_slope` (correlated factors) are written with a Cholesky
+  factor of two standard normal values per person.
+- Integration: the growth factors enter a normal model linearly, so the
+  Laplace approximation is exact. The script puts them in the Laplace layer
+  (`latent = list(random = ...)`); jaba's default (adaptive quadrature) gives
+  the same $-\log L$ (8791.7095) but needs more memory than the 4 GB limit for
+  two fits in one session.
+- `WALDTEST: ac1 = ac2:ac5` becomes four contrasts $\phi_1 - \phi_k$ and an ML
+  Wald statistic from the inverse Hessian.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.18")
+show_fit("5.18")
+```
+
+Script (a) agrees within 0.12 SD everywhere; script (b) within 0.31 SD (the
+common $\phi$ and the first residual variance). The Wald test of equal
+autoregressive slopes gives $\chi^2_4 = 4.02$ ($p = 0.40$), against Blimp's
+Bayesian $\chi^2 = 2.92$ ($p = 0.57$): the same conclusion.
+
+## 5.19 Random Intercept Cross-Lagged Panel Model
+
+A random intercept cross-lagged panel model (RI-CLPM) for $x$ and $y$ over five
+waves. Person-specific random intercepts $\eta_x, \eta_y$ absorb the stable
+differences between persons, and the cross-lagged paths link the
+within-person residuals. Four extensions add a binary covariate $z_1$ to the
+observed scores (b) or to the random intercepts (c), and a distal outcome
+$z_2$ predicted by the random intercepts (d) or by the within-person residuals
+of every wave (e).
+
+$$
+\begin{aligned}
+rx_t &= x_t - (\mu_{xt} + \eta_x), \qquad ry_t = y_t - (\mu_{yt} + \eta_y) \\
+x_t &= \mu_{xt} + \eta_x + \phi_{xx,t}\, rx_{t-1} + \phi_{xy,t}\, ry_{t-1} + \varepsilon_{xt} \\
+y_t &= \mu_{yt} + \eta_y + \phi_{yy,t}\, ry_{t-1} + \phi_{yx,t}\, rx_{t-1} + \varepsilon_{yt},
+\qquad \operatorname{cov}(\varepsilon_{xt}, \varepsilon_{yt}) = \psi_t
+\end{aligned}
+$$
+
+In (b) $\alpha_t z_1$ and $\beta_t z_1$ are added inside the brackets of
+$rx_t$ and $ry_t$; in (c) $\eta_x = \gamma_x z_1 + \zeta_x$ and
+$\eta_y = \gamma_y z_1 + \zeta_y$; in (d) $z_2 = \delta_0 + \delta_x\eta_x + \delta_y\eta_y + e$;
+in (e) $z_2 = \delta_0 + \sum_t (\delta_{xt}\, rx_t + \delta_{yt}\, ry_t) + e$.
+
+### Blimp script
+
+Script (a) is shown; (b)–(e) add the lines described above (the `.loop`
+versions in the repository are equivalent).
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.19", 1)
+```
+
+### jaba version
+
+The five BUGS programs differ by a few lines, so the script builds them from
+one template as text (jaba accepts BUGS code as a string). The program for (a):
+
+```{r}
+#| echo: false
+#| class-output: r
+cat(readLines("results/ex5_19a_code.txt"), sep = "\n")
+```
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_19.R
+```
+
+### How the pieces map
+
+- `rx1 = x1 - (mux1 + etax);` is the deterministic node `rx[i, t]`.
+- `etax ~~ etay` (correlated random intercepts with free variances) is a
+  Cholesky factor of two standard normal values per person. They enter a
+  normal model linearly, so the Laplace layer is exact and is used (jaba's
+  default adaptive quadrature ran out of the 4 GB memory limit with 1,189
+  persons).
+- `x1 ~~ y1` (within-wave residual covariance) is written as $y_t$ given
+  $x_t$: the mean of $y_t$ adds $c_t\,\hat\varepsilon_{xt}$, with
+  $\psi_t = c_t\sigma^2_{xt}$ and residual variance of $y_t$ equal to
+  $\sigma^2_{y\mid x,t} + c_t^2\sigma^2_{xt}$.
+- The distal outcome `z2 ~ rx1 ry1 ...` in (e) uses `inprod()` over the
+  residual vectors.
+
+### Results
+
+```{r}
+#| echo: false
+show_res("5.19")
+show_fit("5.19")
+```
+
+All five models agree with Blimp within 0.25 SD for every parameter (248
+comparisons), including the cross-lagged paths, the within-wave covariances
+and the distal-outcome slopes.
+
+## 5.20 Instrumental Variable Regression
+
+Two-stage least squares estimates the effect of an endogenous predictor $x$ on
+$y$ with an instrument $z$. Blimp fits both stages at once, either with
+correlated residuals (script a) or as a control function (script b).
+
+$$
+\begin{aligned}
+x &= I_x + \alpha z + u, \qquad \hat x = I_x + \alpha z \\
+\text{(a)}\quad y &= I_y + \beta \hat x + v, \qquad \psi = \operatorname{cov}(u, v) \\
+\text{(b)}\quad y &= I_y + \beta \hat x + \gamma' u + r
+\end{aligned}
+$$
+
+In the structural model $y = I_y + \beta x + e$, the endogeneity covariance is
+$\operatorname{cov}(u, e) = \psi - \beta\operatorname{Var}(u)$, and the control
+function coefficient on $u$ in $y = I_y + \beta x + \gamma u + r$ is
+$\gamma = \gamma' - \beta = \operatorname{cov}(u,e)/\operatorname{Var}(u)$.
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_script("5.20", 1)
+show_script("5.20", 2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch05/ex5_20.R
+```
+
+### How the pieces map
+
+- `xpredicted = x_icept + alpha*z` is a deterministic node `xhat[i]`.
+- `x ~~ y` (correlated residuals) is written as $y \mid x$: the conditional
+  mean adds $(\psi / \sigma^2_u)(x - \hat x)$ and the conditional variance is
+  $\operatorname{Var}(v) - \psi^2/\sigma^2_u$.
+- `xresidual = x - (x_icept + alpha*z)` in script (b) is `x[i] - xhat[i]`.
+- No latent variables: both models are plain ML.
+
+### Results
+
+The repository has no Blimp output for this example. The reference column
+holds the 2SLS estimate of $\beta$ (with the usual 2SLS standard error) and the
+first-stage OLS estimates.
+
+```{r}
+#| echo: false
+show_res("5.20")
+show_fit("5.20")
+```
+
+Both parameterizations have the same maximized likelihood, and their
+$\beta$ equals the 2SLS estimate to seven digits (for one instrument and one
+endogenous predictor, ML of this model and 2SLS coincide). The SEs differ only
+in the degrees-of-freedom correction. The endogeneity covariance
+$\operatorname{cov}(u, e) = 0.54$ (SE 0.08) is far from zero, so $x$ is
+endogenous here.

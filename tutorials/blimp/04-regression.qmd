@@ -1,0 +1,1098 @@
+# 4 Regression Model Examples
+
+```{r}
+#| label: setup-ch04
+#| include: false
+source("R/blimp_helpers.R")
+show_blimp <- function(ex, k = 1) {
+  cat("```\n", blimp_script(ex, k), "\n```\n", sep = "")
+}
+show_results <- function(ex, file = sprintf("results/ex%s.csv", ex)) {
+  x <- utils::read.csv(file, check.names = FALSE)
+  knitr::kable(x, digits = 3)
+}
+show_fit <- function(ex) {
+  x <- utils::read.csv(sprintf("results/ex%s_fit.csv", ex), check.names = FALSE)
+  knitr::kable(x, digits = 4)
+}
+```
+
+This chapter covers single-level regression models with missing data: descriptive statistics, linear,
+probit, logistic, multinomial and count regressions, interactions and curvilinear terms, scale scores built
+from incomplete items, skewed variables with a Yeo–Johnson transformation, sampling weights and Wald tests.
+Throughout, a superscript $c$ marks a predictor centered at its grand mean, $d$ a binary (dummy) variable,
+$n$ a nominal variable, and $\varepsilon$ a normal residual.
+
+All examples share one idea. Blimp handles an incomplete predictor by giving it a model of its own
+(factored regression) and drawing its missing values by MCMC. In BUGS the same predictor gets a `~` line;
+jaba then treats its missing entries as latent variables and integrates them out of the likelihood:
+continuous ones by adaptive quadrature (one or two per person) or Laplace, discrete ones by an exact sum.
+The comparison column `diff_sd` is (jaba − Blimp) / Blimp's posterior SD, with jaba's maximum
+likelihood (ML) estimate and Blimp's posterior median.
+
+Four BUGS idioms recur below; they work around current limits of jaba (see the chapter notes):
+
+- **Binary outcome with missing values.** jaba refuses a `dbern` node whose data contain `NA` (it tries to
+  sum over the missing entries as a latent class and then finds the variable in the data). A missing
+  outcome carries no information, so the outcome loop runs over the observed rows only (`yo[r]`, `id_y[r]`).
+- **Incomplete binary predictor.** The predictor's value is written as a latent class
+  `z[i] ~ dcat(pz[i, 1:2])` with `d[i] <- z[i] - 1`; the observed value is linked to `z` by
+  `d_f[i] ~ dbern(o[i] * (eps + (1 - 2 * eps) * d[i]))`, where `d_f` is the variable with `NA` set to 0
+  and `o[i]` says whether it was observed (missing rows contribute log 1 = 0). jaba sums `z` exactly.
+- **Two incomplete categorical predictors.** jaba sums one discrete latent variable per unit, so two
+  categorical predictors become one joint class (for example 2 × 4 = 8 classes in 4.5).
+- **Zeros trick.** A log-likelihood term `ll` that no BUGS distribution expresses is added with
+  `zero[i] ~ dpois(C - ll[i])` and data `zero = 0`, since log Poisson(0 | λ) = −λ. The constant `C`
+  is subtracted again in the reported −logLik. Used for the Yeo–Johnson densities, the weighted
+  pseudo-likelihood and the scale-score models.
+
+Examples in this chapter:
+
+- [4.1 Correlations and descriptive statistics](#ex4-1)
+- [4.2 Polychoric correlations with latent response variables](#ex4-2)
+- [4.3 Linear regression](#ex4-3)
+- [4.4 Model-based multiple imputation](#ex4-4)
+- [4.5 Linear regression with nominal predictors](#ex4-5)
+- [4.6 Fully conditional specification multiple imputation](#ex4-6)
+- [4.7 Regression with auxiliary variables](#ex4-7)
+- [4.8 Linear regression with an interaction](#ex4-8)
+- [4.9 Multiple imputation within subgroups](#ex4-9)
+- [4.10 Curvilinear regression](#ex4-10)
+- [4.11 Probit regression with a binary outcome](#ex4-11)
+- [4.12 Probit regression with an ordinal outcome](#ex4-12)
+- [4.13 Logistic regression with a binary outcome](#ex4-13)
+- [4.14 Logistic regression with a multicategorical outcome](#ex4-14)
+- [4.15 Count regression](#ex4-15)
+- [4.16 Zero-inflated count](#ex4-16)
+- [4.17 Linear regression with scale scores](#ex4-17)
+- [4.18 Linear regression with a scale score interaction](#ex4-18)
+- [4.19 Skewed predictor and Yeo–Johnson transform](#ex4-19)
+- [4.20 Skewed outcome and Yeo–Johnson transform](#ex4-20)
+- [4.21 Propensity score estimation](#ex4-21)
+- [4.22 Linear regression with sampling weights](#ex4-22)
+- [4.23 Wald significance test](#ex4-23)
+
+The scripts are in `R/ch04/`; `ex4_common.R` holds small helpers (flattening `jaba_values()`, writing the
+tables, a Wald test), and `ex4_scale_tools.R` generates the BUGS code for 4.17 and 4.18.
+
+## 4.1 Correlations and Descriptive Statistics {#ex4-1}
+
+This example estimates means, variances, covariances and correlations of three incomplete continuous
+variables, $x_1$, $y_1$ and $y_2$. Script 4.1b asks Blimp for the same correlations through phantom
+variables, which changes the prior.
+
+$$
+\begin{pmatrix} x_{1i} \\ y_{1i} \\ y_{2i} \end{pmatrix} \sim N_3(\boldsymbol\mu, \boldsymbol\Sigma)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.1", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_1.R
+```
+
+### How the pieces map
+
+- `x1 y1 y2 ~~ x1 y1 y2` (an unrestricted covariance matrix) is written as three regressions in sequence,
+  $x_1$, $y_1 \mid x_1$, $y_2 \mid x_1, y_1$. This is the same trivariate normal distribution with another
+  parameterization; $\boldsymbol\Sigma$ and the correlations are recovered from the regression parameters
+  after the fit. A `dmnorm` line would be more direct, but jaba does not accept a `dmnorm` row that is
+  only partly missing.
+- Every missing value is integrated out (quadrature); the result is the usual FIML estimate.
+- `OPTIONS: use_phantom` (4.1b) has no counterpart: it changes Blimp's prior, not the model.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_1")
+```
+
+Against 4.1a the means, covariances and correlations agree within 0.11 posterior SD; the variances are
+about 0.2 SD smaller, as expected for ML (which divides by $n$) against a posterior median of a
+right-skewed variance. The phantom-variable correlations of 4.1b are 0.5–1.0 SD smaller in absolute
+value than both 4.1a and jaba: they come from a different prior that shrinks correlations toward zero.
+
+## 4.2 Polychoric Correlations With Latent Response Variables {#ex4-2}
+
+Here two of the four variables are categorical: $d_1$ is binary and $o_1$ has seven ordered categories.
+Each is represented by a normal latent response, and the correlations are those of the four-variate
+normal distribution of $(d_1^*, o_1^*, y_1, x_1)$.
+
+$$
+(d_{1i}^*, o_{1i}^*, y_{1i}, x_{1i})' \sim N_4(\boldsymbol\mu, \boldsymbol\Sigma), \qquad
+d_{1i} = 1(d_{1i}^* > 0), \qquad o_{1i} = k \iff \tau_{k-1} < o_{1i}^* \le \tau_k
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.2")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_2.R
+```
+
+### How the pieces map
+
+- `ORDINAL: d1 o1` (latent responses): the joint normal is factored as
+  $x_1 \to y_1 \mid x_1 \to o_1^* \mid x_1, y_1 \to d_1^* \mid x_1, y_1, o_1^*$, each with a residual
+  variance of 1 for the latent responses.
+- $d_1$ given $o_1^*$ is an ordinary probit, `dbern(phi(...))`.
+- $o_1^*$ is a continuous latent variable restricted to the interval of the observed category. It is
+  written as a smooth function of a standard normal `z[i]` by the inverse CDF,
+  $o_1^* = \mu + \Phi^{-1}\{L + (U - L)\Phi(z)\}$, where $L$ and $U$ are $\Phi$ at the interval ends,
+  and the probability $U - L$ of the observed category enters by the zeros trick. When $o_1$ is missing,
+  $L = 0$ and $U = 1$. `z` is integrated by quadrature (`latent = "z"`).
+- The thresholds are written as $\tau_1 = 0$ plus positive gaps, `tau[k] <- tau[k - 1] + exp(lg[k])`.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_2")
+```
+
+Means, variances, the thresholds of $o_1$ and five of the six correlations agree within 0.5 posterior SD.
+The thresholds match only on a particular scale: Blimp's values equal ours when $o_1^*$ has residual
+variance 1 given the other three variables, so that is the scale shown. The polychoric correlation of
+$d_1$ and $o_1$ differs by 1.3 SD (−0.420 against −0.484). The ML value is supported by
+`polycor::polychor()` on the complete pairs (−0.419); the gap is likely the prior on Blimp's latent
+covariance matrix, which acts more strongly on the correlation of two categorical variables.
+
+## 4.3 Linear Regression {#ex4-3}
+
+A linear regression with two incomplete continuous predictors and a complete dummy code; the
+continuous predictors are centered at their (estimated) grand means.
+
+$$
+y_i = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.3")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_3.R
+```
+
+### How the pieces map
+
+- `FIXED: d`: a complete predictor needs no model; it is simply data.
+- Incomplete `x1`, `x2`: each gets a `~` line, `x1 | d` and `x2 | x1, d` (Blimp uses the equivalent
+  pair of regressions of each on the others). Their missing values are integrated by quadrature.
+- `CENTER: x1 x2`: Blimp centers incomplete predictors at the model-estimated mean. The predictor models
+  are written with the mean as a parameter (`mu1`, `mu2`), and the focal model uses `x1[i] - mu1`.
+- The missing outcomes need nothing: a `dnorm` outcome with `NA` is skipped.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_3")
+show_fit("4_3")
+```
+
+All coefficients and both means agree within 0.05 posterior SD, and the residual variance within 0.2 SD.
+The `bayes` column is jaba's ELGM posterior median (sparse-grid quadrature over the 12 parameters, with
+jaba's default priors); it is closer still, within 0.11 SD everywhere.
+
+## 4.4 Model-Based Multiple Imputation {#ex4-4}
+
+Blimp saves 20 data sets imputed under the model of 4.3, to be analyzed and pooled elsewhere. jaba does
+not impute: it fits the same model and integrates the missing values, which is the analysis the imputations
+are meant to approximate.
+
+$$
+y_i = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.4")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_4.R
+```
+
+### How the pieces map
+
+- `NIMPS`, `SAVE`: no counterpart. The model is the one of 4.3.
+- For comparison the script also analyzes Blimp's saved imputations (`imps.dat`) with `lm()` and averages
+  the 20 estimates (column `mi_pooled`), following the R script that comes with the example.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_4")
+```
+
+jaba agrees with Blimp's posterior medians within 0.03 SD for the coefficients, and with the estimates
+pooled over Blimp's imputations within 0.13 SD (the largest gap, for $\beta_2$, is 0.006); the residual
+variance differs as in 4.3.
+
+## 4.5 Linear Regression With Nominal Predictors {#ex4-5}
+
+The regression has a complete continuous predictor, an incomplete dummy code and an incomplete
+four-category nominal predictor, entered as three dummy codes with category 1 as reference.
+
+$$
+y_i = \beta_0 + \beta_1 x_i^c + \beta_2 d_i + \beta_3 n_{2i} + \beta_4 n_{3i} + \beta_5 n_{4i} + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.5", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_5.R
+```
+
+### How the pieces map
+
+- `NOMINAL: n`, `ORDINAL: d`, both incomplete: four persons miss both. jaba sums only one discrete latent
+  variable per unit, so $(d, n)$ is one latent class `z` with 8 values; its probabilities are
+  $P(d \mid x)$ (probit) times $P(n \mid x, d)$ (multinomial logit).
+- Blimp models $n$ with a multinomial probit (latent responses); jaba uses a multinomial logit. This changes
+  only the predictor model, not the focal regression.
+- The dummy codes are computed from `z` with arithmetic (`step()` and Lagrange polynomials in the category
+  number), because `equals()` fails on AD types and a constant lookup table cannot be indexed by `z[i]`.
+- Script 4.5b (`n.2 n.3 n.4` written out) fits the same model; its output is identical.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_5")
+```
+
+Every coefficient agrees within 0.02 posterior SD, the residual variance within 0.12 SD.
+
+## 4.6 Fully Conditional Specification Multiple Imputation {#ex4-6}
+
+FCS imputes each incomplete variable from a regression on all the others, in turn, without an analysis
+model. The model-based counterpart is one joint model for the same variables, written as a sequence of
+conditional models; the missing values are integrated out.
+
+$$
+p(d_1, n_1, x_2, y_1 \mid x_1, d_2) = p(d_1 \mid x_1, d_2)\, p(n_1 \mid x_1, d_2, d_1)\,
+p(x_2 \mid x_1, d_2, d_1, n_1)\, p(y_1 \mid x_1, d_1, d_2, n_1, x_2)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.6")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_6.R
+```
+
+### How the pieces map
+
+- `FCS` / `NIMPS` / `SAVE`: replaced by the joint model above; $(d_1, n_1)$ is one 8-class latent `z`
+  as in 4.5, $x_2$ is integrated by quadrature.
+- Blimp's FCS regressions use the *latent responses* of the categorical variables as predictors, so their
+  coefficients are not those of a model with 0/1 dummy codes. The comparison therefore uses quantities that
+  do not depend on the parameterization: the means, SDs and category proportions implied by the fitted
+  model (by simulation), against Blimp's grand means and the summaries of its imputed data.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_6")
+```
+
+The implied means agree with Blimp's grand means within 0.13 posterior SD, and the SDs and proportions
+agree with the averages over Blimp's 1000 imputed data sets to the second or third decimal.
+
+## 4.7 Regression With Auxiliary Variables {#ex4-7}
+
+The focal model is a regression of $y$ on $x$ and $d$. Three auxiliary variables carry information about
+the missing values; they enter as outcomes of a sequence of regressions, so they do not change the meaning
+of the focal parameters.
+
+$$
+\begin{aligned}
+y_i &= \beta_0 + \beta_1 x_i^c + \beta_2 d_i + \varepsilon_i\\
+a_{1i} &= \gamma_{01} + \gamma_{11} y_i + \gamma_{21} x_i^c + \gamma_{31} d_i + r_{1i}\\
+a_{2i} &= \gamma_{02} + \gamma_{12} a_{1i} + \gamma_{22} y_i + \gamma_{32} x_i^c + \gamma_{42} d_i + r_{2i}\\
+a_{3i}^* &= \gamma_{03} + \gamma_{13} a_{1i} + \gamma_{23} a_{2i} + \gamma_{33} y_i + \gamma_{43} x_i^c + \gamma_{53} d_i + r_{3i}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.7", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_7.R
+```
+
+### How the pieces map
+
+- `focal.model:` and `auxiliary.model:` are just labels; in BUGS all lines sit in one loop.
+- $a_3$ is binary (`ORDINAL`): a probit, `dbern(phi(...))`.
+- Because the auxiliary variables depend on $y$, a missing $y$ is no longer ignorable in the code: it
+  becomes a latent variable, integrated together with the missing $x$, $a_1$, $a_2$.
+- Script 4.7b lists the auxiliaries on one line (`a3 a2 a1 ~ y x d`), which Blimp expands into the same
+  sequence. Blimp's 4.7a output lists the $a_3$ model **without** $y$, although the script includes it;
+  the 4.7a version here follows the output, 4.7b keeps $y$.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_7")
+```
+
+All 45 rows agree within 0.3 posterior SD; the largest gaps are the residual variances, as before.
+
+## 4.8 Linear Regression With an Interaction {#ex4-8}
+
+A moderated regression: the slope of $x$ depends on the binary moderator $m$; the incomplete dummy code
+$d$ is a covariate.
+
+$$
+y_i = \beta_0 + \beta_1 x_i^c + \beta_2 m_i + \beta_3 x_i^c m_i + \beta_4 d_i^c + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.8", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_8.R
+```
+
+### How the pieces map
+
+- `NOMINAL: m` + `FIXED: m`: $m$ is complete and binary, so it is just a 0/1 data column.
+- `x*m`: the product is written out in the mean. The missing $x$ is integrated, so the product is
+  integrated with it (no "just another variable" imputation of the product).
+- Incomplete binary `d`: latent class `z`. Although the script centers only `x`, Blimp's output says
+  "Grand Mean Centered: x d"; the focal model therefore uses $d - \mu_d$, with $\mu_d$ the mean implied by
+  $d$'s probit model.
+- `SIMPLE: x | m`: the conditional slopes $\beta_1$ and $\beta_1 + \beta_3$ are computed after the fit.
+- 4.8b adds `NIMPS`/`SAVE`; its estimates are compared too.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_8")
+```
+
+Coefficients and simple slopes agree within 0.05 SD; the residual variance is 0.3 SD smaller (ML).
+
+## 4.9 Multiple Imputation Within Subgroups {#ex4-9}
+
+Blimp imputes separately in the two groups (`BYGROUP`), so every association may differ between groups;
+the imputed data are then analyzed with the interaction model of 4.8 (with the group as $m$).
+The model-based version keeps the focal model of 4.8 and lets every other model differ by group.
+
+$$
+y_i = \beta_0 + \beta_1 x_i^c + \beta_2 m_i + \beta_3 x_i^c m_i + \beta_4 d_i^c + \varepsilon_i,
+\qquad p(d, x, a_1, a_2, a_3 \mid m) \text{ with group-specific parameters}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.9")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_9.R
+```
+
+### How the pieces map
+
+- `BYGROUP: group`: the parameters of the models for $d$, $x$ and the auxiliary variables are indexed by
+  group, `a0[g[i]]`.
+- `FCS: a1:a3 y x d`: the auxiliary variables enter as outcomes regressed on $y$, $x$, $d$ (as in 4.7).
+- Blimp's output for this example contains only the imputation models, so the comparison is with the
+  analysis of Blimp's 20 saved imputations: `lm()` per data set and Rubin's rules. Here `blimp` is the
+  pooled estimate and `blimp_sd` the total MI standard error.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_9")
+```
+
+The model-based estimates differ from the pooled imputation estimates by at most 0.1 standard error.
+
+## 4.10 Curvilinear Regression {#ex4-10}
+
+A quadratic term for the incomplete predictor $x_1$, with an incomplete dummy code $d_2$.
+
+$$
+y_i = \beta_0 + \beta_1 x_{1i}^c + \beta_2 (x_{1i}^c)^2 + \beta_3 x_{2i}^c + \beta_4 d_{1i} + \beta_5 d_{2i} + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.10")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_10.R
+```
+
+### How the pieces map
+
+- `(x1^2)`: written as `(x1[i] - mu1)^2`; the missing $x_1$ is integrated, the square with it.
+- `CENTER: x1`: $\mu_1$ is the mean implied by $x_1$'s model, `mu1 <- mean(m1[1:N])`, averaging the
+  model's conditional means over the complete covariates (with $P(d_2 = 1)$ in place of $d_2$).
+- Incomplete binary $d_2$: latent class `z`, summed exactly; $x_1$ by quadrature in the same person.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_10")
+```
+
+The coefficients agree within 0.07 SD; the focal residual variance is 0.4 SD below the posterior median
+(ML against a skewed posterior with $n = 250$).
+
+## 4.11 Probit Regression With a Binary Outcome {#ex4-11}
+
+A probit model for a binary outcome, written with a latent response whose residual variance is fixed at 1
+and threshold at 0. Script 4.11b adds predicted probabilities for the two levels of $d$.
+
+$$
+y_i^* = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i, \quad
+\varepsilon_i \sim N(0, 1), \quad y_i = 1(y_i^* > 0)
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.11", 2)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_11.R
+```
+
+### How the pieces map
+
+- `ORDINAL: y` (binary): `dbern(phi(eta))`, which jaba evaluates on the log scale with $\log\Phi$.
+- Missing $y$: the outcome loop runs over the observed rows only.
+- `PARAMETERS: pp_d0 = phi(b0)` etc.: computed after the fit from the estimates.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_11")
+```
+
+ML and the ELGM posterior medians both agree with Blimp within 0.11 SD.
+
+## 4.12 Probit Regression With an Ordinal Outcome {#ex4-12}
+
+The outcome has seven ordered categories; the latent response has six thresholds, the first fixed at 0.
+
+$$
+y_i^* = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i, \quad
+P(y_i = k) = \Phi(\tau_k - \eta_i) - \Phi(\tau_{k-1} - \eta_i), \quad \tau_1 = 0
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.12")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_12.R
+```
+
+### How the pieces map
+
+- `ORDINAL: y` (7 categories): jaba's `dordlogit` is a logit model, so the probit is written with
+  `dcat` and differences of `phi()`; `dcat_sum_one = TRUE` because the probabilities already sum to 1.
+- Thresholds: $\tau_1 = 0$, the others as positive gaps.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_12")
+```
+
+All parameters agree within 0.25 SD; the upper thresholds are slightly smaller under ML.
+
+## 4.13 Logistic Regression With a Binary Outcome {#ex4-13}
+
+The same model as 4.11 with a logit link.
+
+$$
+\ln\frac{P(y_i = 1)}{1 - P(y_i = 1)} = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.13", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_13.R
+```
+
+### How the pieces map
+
+- `logit(y)`: `dbern(ilogit(eta))`.
+- 4.13b (`NOMINAL: y`) is the same model, but the Blimp output shipped with the examples stops after the
+  header; 4.13c (predicted probabilities) has no output. The predicted probabilities are listed without a
+  Blimp value.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_13")
+```
+
+Agreement within 0.05 SD for ML and 0.08 SD for the ELGM posterior medians.
+
+## 4.14 Logistic Regression With a Multicategorical Outcome {#ex4-14}
+
+A multinomial logistic regression for a three-category outcome, with category 1 as reference; all
+predictors centered.
+
+$$
+\ln\frac{P(y_i = k)}{P(y_i = 1)} = \beta_{0k} + \beta_{1k} x_{1i}^c + \beta_{2k} x_{2i}^c + \beta_{3k} x_{3i}^c,
+\quad k = 2, 3
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.14")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_14.R
+```
+
+### How the pieces map
+
+- `NOMINAL: y` as an outcome: Blimp uses a logit link here, so the model is the same.
+  `dcat(e[r, 1:3])` with `e[r, 1] = 1` and `e[r, k] = exp(eta)`; jaba normalizes on the log scale.
+- Incomplete $x_1$: regression on $x_2$, $x_3$, integrated by quadrature.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_14")
+```
+
+Agreement within 0.14 SD.
+
+## 4.15 Count Regression {#ex4-15}
+
+A negative binomial regression for an overdispersed count, with an incomplete continuous and an incomplete
+binary predictor (more than half of $x_2$ is missing).
+
+$$
+\ln \mu_i = \beta_0 + \beta_1 d_{1i} + \beta_2 d_{2i} + \beta_3 x_{1i}^c + \beta_4 x_{2i}^c, \qquad
+\operatorname{Var}(y_i) = \mu_i + \alpha \mu_i^2
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.15")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_15.R
+```
+
+### How the pieces map
+
+- `COUNT: y`: BUGS `dnegbin(p, r)` with $p = r / (r + \mu)$, so $\operatorname{Var} = \mu + \mu^2 / r$.
+  Blimp's "dispersion parameter" matches $\alpha = 1 / r$.
+- `log(mu[r]) <- ...` is rewritten by jaba to work on the log scale.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_15")
+```
+
+All parameters agree within 0.4 SD. The largest gaps are $\alpha$ and the coefficients of $d_2$ and $x_2$,
+the two predictors with many missing values (16% and 56%).
+
+## 4.16 Zero-Inflated Count {#ex4-16}
+
+A two-part model: a probit model for whether the count is positive, and a negative binomial model for the
+positive counts (zeros are set to missing in the second part).
+
+$$
+y_{bin,i}^* = \gamma_0 + \gamma_1 d_{1i} + \gamma_2 d_{2i} + \gamma_3 x_{1i}^c + \gamma_4 x_{2i}^c + \varepsilon_i,
+\qquad
+\ln \mu_i = \beta_0 + \beta_1 d_{1i} + \beta_2 d_{2i} + \beta_3 x_{1i}^c + \beta_4 x_{2i}^c
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.16")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_16.R
+```
+
+### How the pieces map
+
+- `TRANSFORM` (`ybin`, and `y` missing when 0): the two variables are built in R before the fit.
+- Two versions are fitted: (a) a plain negative binomial for the positive counts, which is what the
+  `TRANSFORM` lines say; (b) a zero-truncated negative binomial, adding $-\log\{1 - P(0)\}$ by the zeros
+  trick. Blimp's estimates match (a).
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_16")
+```
+
+Version (a) agrees within 0.4 SD except for the count-part coefficient of $x_2$ (−1.9 SD) and of $x_1$
+(0.7 SD) and $\alpha$ (−0.8 SD). The count part uses only the 538 positive counts, and $x_2$ is missing for
+56% of the sample, so its information comes mostly through the predictor model; the posterior is wider and
+more sensitive to the prior and to the form of the predictor model (Blimp regresses $d_2$ on $x_2$ and
+$x_2$ on $d_2$; here $x_2$ is regressed on $d_2$ only). Version (b) is a different model and is shown only
+to identify which one Blimp fits.
+
+## 4.17 Linear Regression With Scale Scores {#ex4-17}
+
+The predictor is the sum of seven four-category items, some of which are missing. Blimp treats the sum as
+a function of the items, so each missing item is drawn from its own model and the sum follows.
+
+$$
+y_i = \beta_0 + \beta_1 (x_{1i} + \dots + x_{7i}) + \beta_2 d_{1i} + \beta_3 d_{2i} + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.17", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_17.R
+```
+
+The BUGS code is generated by `ex4_scale_tools.R`:
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_scale_tools.R
+```
+
+### How the pieces map
+
+- `xscale = x1:+:x7`: the sum of the item values.
+- `predictor.model: x1:x7 d1 d2 ~ 1`: Blimp factors the items as a sequence of ordinal probit models,
+  $x_1 \mid x_2, \dots, x_7, d_1, d_2$, then $x_2 \mid x_3, \dots$, and so on; the same sequence is used here.
+- Missing items are discrete, a person may miss up to four items plus $d_1$, and jaba sums only one
+  discrete latent variable per unit. So the code lists every completion of each person's missing values in
+  long format (958 rows for 300 persons), computes each row's log-likelihood, and adds each person's
+  $\log\sum_r \exp(\ell_r)$ by the zeros trick. This is the exact sum, written out.
+- 4.17b adds `y1:y5 ~ yscale` as auxiliary ordinal items. Then a missing $y$ is a continuous latent
+  variable: it is written as $\bar y + s_y u$ with `u[i] ~ dnorm(0, 1)` integrated by quadrature, and
+  $\log s_y - \log\phi(u)$ is added to turn $u$'s density into the density of $y$.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_17")
+show_fit("4_17")
+```
+
+All 128 rows (focal model, item models and thresholds) agree within 0.3 SD, both without (4.17a) and with
+(4.17b) the auxiliary items. The fits take 0.1 and 1.6 seconds.
+
+## 4.18 Linear Regression With a Scale Score Interaction {#ex4-18}
+
+The scale score of 4.17 interacts with a complete binary moderator; five outcome items serve as auxiliary
+variables.
+
+$$
+y_i = \beta_0 + \beta_1 x_i + \beta_2 m_i + \beta_3 m_i x_i + \varepsilon_i,
+\qquad x_i = x_{1i} + \dots + x_{7i}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.18")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_18.R
+```
+
+### How the pieces map
+
+- Same construction as 4.17b, with `m` (complete) in place of $d_1, d_2$ and the product `m * xs` in the
+  focal mean.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_18")
+```
+
+The Blimp output in the examples repository stops after the header, so there is nothing to compare with;
+the table gives jaba's estimates and standard errors and the simple slopes of the scale score.
+
+## 4.19 Skewed Predictor and Yeo–Johnson Transform {#ex4-19}
+
+The incomplete predictor $x_2$ is skewed. Its model is written on a Yeo–Johnson scale, where it is
+normal; the transformation parameter $\lambda$ is estimated with the rest.
+
+$$
+\begin{aligned}
+\ln\frac{P(y_i = 1)}{1 - P(y_i = 1)} &= \beta_0 + \beta_1 x_{1i} + \beta_2 x_{2i} + \beta_3 d_{1i} + \beta_4 d_{2i}\\
+\operatorname{YJ}_\lambda(x_{2i} - c) &= \gamma_0 + \gamma_1 x_{1i} + \gamma_2 d_{1i} + r_i\\
+\operatorname{YJ}_\lambda(v) &= \begin{cases} \{(1 + v)^\lambda - 1\}/\lambda & v \ge 0 \\
+-\{(1 - v)^{2 - \lambda} - 1\}/(2 - \lambda) & v < 0 \end{cases}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.19")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_19.R
+```
+
+### How the pieces map
+
+- `yjt(x2 - 15)`: BUGS has no Yeo–Johnson distribution, but it can be written. For an observed $x_2$ the
+  log density is $\log N(\operatorname{YJ}_\lambda(x_2 - c) \mid \mu, \sigma) + \log|\partial\operatorname{YJ}/\partial x|$,
+  added by the zeros trick; the sign of $x_2 - c$ is known, so both terms are smooth in $\lambda$. For a
+  missing $x_2$, the transformed value is normal, $t = \mu + \sigma w$ with `w ~ dnorm(0, 1)` integrated by
+  quadrature, and $x_2 = c + \operatorname{YJ}^{-1}_\lambda(t)$; no Jacobian is needed.
+- The shift: the script says 15, but the output shipped with the example says `yjt(x2-15.5)`, so
+  $c = 15.5$ is used to match the output.
+- `d2 ~ x2 x1 d1`: probit, with the incomplete $d_2$ as a latent class.
+- The persons are sorted so that those with observed $x_2$ come first; this keeps the BUGS loops simple.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_19")
+show_fit("4_19")
+```
+
+Every parameter, $\lambda$ included, agrees within 0.17 SD. The optimizer reports code 1 with a gradient of
+0.002 (the inverse transformation has a kink in its second derivative at $t = 0$); a restart from the
+solution gives the same estimates.
+
+## 4.20 Skewed Outcome and Yeo–Johnson Transform {#ex4-20}
+
+Here the skewed variable is the outcome: the regression holds on the Yeo–Johnson scale.
+
+$$
+\operatorname{YJ}_\lambda(y_i - 9) = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.20", 1)
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_20.R
+```
+
+### How the pieces map
+
+- `yjt(y - 9)`: zeros trick with the transformed normal density and the Jacobian, for the observed $y$.
+- Incomplete $x_2$ (quadrature) and $d$ (latent class).
+- 4.20b saves imputations (`NIMPS`, `savelatent`); its estimates are compared as well.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_20")
+```
+
+Agreement within 0.15 SD for both scripts, $\lambda$ included.
+
+## 4.21 Propensity Score Estimation {#ex4-21}
+
+A treatment-effect regression together with a logistic propensity model for the incomplete treatment
+indicator, which includes all two-way interactions of four covariates (two of them incomplete).
+
+$$
+\begin{aligned}
+y_i &= \beta_0 + \beta_1 d_i + \varepsilon_i\\
+\ln\frac{P(d_i = 1)}{1 - P(d_i = 1)} &= \gamma_0 + \sum_{j=1}^4 \gamma_j x_{ji} + \sum_{j < k} \gamma_{jk} x_{ji} x_{ki}
+\end{aligned}
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.21")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_21.R
+```
+
+### How the pieces map
+
+- `propensity.model:` is the model of the incomplete $d$; $d$ is a latent class, and the two models are
+  fitted together.
+- Products of raw covariates make the problem badly conditioned (the first fit stopped with code 1), so the
+  model is fitted with covariates shifted by their sample means and the coefficients transformed back to
+  the raw scale afterwards; the likelihood is the same.
+- `savepredicted`, `NIMPS`: no counterpart; the propensity scores follow from the estimates.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_21")
+```
+
+The focal parameters agree within 0.2 SD. In the propensity model the interactions agree within 0.4 SD,
+but the intercept differs by 1 SD and two main effects by 0.6–0.7 SD. These are the coefficients at
+$x = 0$, far outside the data; they are nearly collinear with the interactions, and Blimp places a
+$N(0, 5)$ prior on coefficients of categorical models, which pulls such weakly identified values toward 0.
+The ML fit converged (code 0) and is the same from two parameterizations.
+
+## 4.22 Linear Regression With Sampling Weights {#ex4-22}
+
+A regression with three predictors and inverse-probability sampling weights (complete data).
+
+$$
+y_i = \beta_0 + \beta_1 x_{1i} + \beta_2 x_{2i} + \beta_3 x_{3i} + \varepsilon_i, \qquad \text{weights } w_i
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.22")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_22.R
+```
+
+### How the pieces map
+
+- `WEIGHT: wght`: BUGS has no weights. A weighted pseudo-likelihood can be written with the zeros trick,
+  each person's log-likelihood multiplied by $w_i$ (normalized to mean 1). Its estimates equal weighted
+  least squares (column `wls`, from `lm(weights = )`).
+- What is **not** supported: valid standard errors. `summary()` treats the weights as frequencies; a
+  design-based (sandwich) variance would be needed. With missing data the weights would also have to enter
+  the predictor models, which this construction does not address.
+- The shared data reader fails on this file (a byte-order mark in the first line), so the script reads it
+  directly.
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_22")
+```
+
+The weighted estimates agree with Blimp within 0.07 SD and equal WLS; the unweighted OLS estimates differ
+visibly (for example the intercept, −0.29 against −1.94).
+
+## 4.23 Wald Significance Test {#ex4-23}
+
+The regression of 4.3 with three Wald tests: all three slopes zero, the two continuous slopes zero, and
+the two continuous slopes equal.
+
+$$
+y_i = \beta_0 + \beta_1 x_{1i}^c + \beta_2 x_{2i}^c + \beta_3 d_i + \varepsilon_i;\qquad
+H_0: \beta_1 = \beta_2 = \beta_3 = 0,\quad \beta_1 = \beta_2 = 0,\quad \beta_1 = \beta_2
+$$
+
+### Blimp script
+
+```{r}
+#| echo: false
+#| output: asis
+show_blimp("4.23")
+```
+
+### jaba version
+
+```{r}
+#| eval: false
+#| file: R/ch04/ex4_23.R
+```
+
+### How the pieces map
+
+- `x1@b1` labels: the BUGS names `b1`, `b2`, `b3`.
+- `WALDTEST`: computed from the ML covariance matrix (inverse Hessian of the outer parameters, the one
+  `summary()` uses), $W = (L\hat\beta)'(L\hat V L')^{-1}(L\hat\beta)$, referred to $\chi^2$ with
+  `nrow(L)` degrees of freedom. Blimp's test is a Bayesian Wald test computed from the posterior draws
+  (Asparouhov & Muthén, 2021).
+
+### Results
+
+```{r}
+#| echo: false
+show_results("4_23")
+knitr::kable(utils::read.csv("results/ex4_23_wald.csv"), digits = 3)
+```
+
+The estimates are those of 4.3. The ML Wald statistics are 0.5–2.4% larger than Blimp's (for example
+161.7 against 157.9 on 3 df); all three tests reject at any usual level in both.

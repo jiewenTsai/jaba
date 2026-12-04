@@ -2,24 +2,33 @@
 % Please edit documentation in R/bayes.R
 \name{jaba_moment}
 \alias{jaba_moment}
-\title{Posterior expectation by quadrature}
+\title{Posterior expectation}
 \usage{
-jaba_moment(x, f)
+jaba_moment(x, f, values = FALSE)
 }
 \arguments{
-\item{x}{A \code{jaba_bayes} object from \code{jaba_elgm()} with \code{k > 1}.}
+\item{x}{A \code{jaba_bayes} object from \code{jaba_elgm()} or \code{jaba_mcmc()}.}
 
-\item{f}{A function of the named parameter vector.}
+\item{f}{A function of the named parameter vector (or, with
+\code{values = TRUE}, of the list of values).}
+
+\item{values}{Pass \code{f} the original-scale list of \code{\link[=jaba_values]{jaba_values()}} instead
+of the parameter vector.}
 }
 \value{
 The expectation (a vector of the length of \code{f()}'s value).
 }
 \description{
-Computes \code{E[f(par) | y]} with the quadrature of a \code{jaba_elgm()} fit (product
-or sparse grid), where \code{par} is the outer parameter vector on the scale of
-\code{model$obj$par}, named as in \code{model$obj$par}. \code{f} may return a vector.
+Computes \code{E[f(par) | y]}: with the quadrature of a \code{jaba_elgm()} fit with
+\code{k > 1} (product or sparse grid), as the mean over the draws of a
+\code{jaba_mcmc()} result, and over Gaussian draws for \code{jaba_elgm(k = 1)}.
+\code{f} may return a vector.
 }
 \details{
-The scale is that of \code{model$obj$par}: a \code{log_par} parameter \code{v} arrives as
-log(v) under the name \code{v} (the summary labels it \code{log(v)}).
+By default \code{f} gets the outer parameter vector on the estimation scale,
+named by the summary labels (for example \code{b[2]}, \code{log(a[1])}): a \code{log_par}
+parameter \code{v} arrives as log(v). So the posterior mean of \code{a[1]} is
+\verb{jaba_moment(fit, \\(p) exp(p[["log(a[1])"]]))}, not \code{exp()} of the mean of
+\code{log(a[1])}. With \code{values = TRUE}, \code{f} gets the list of values on the
+original scale instead, as in \code{\link[=jaba_delta]{jaba_delta()}}: \verb{\\(v) v$a[1]}.
 }

@@ -4,10 +4,23 @@
 \alias{jaba_ml}
 \title{Maximum likelihood for the outer layer}
 \usage{
-jaba_ml(model, start = NULL, control = list(), check_grid = NULL)
+jaba_ml(
+  model,
+  data = NULL,
+  ...,
+  start = NULL,
+  control = list(),
+  check_grid = NULL,
+  weights = NULL,
+  n_starts = 1
+)
 }
 \arguments{
-\item{model}{A \code{jaba_model}.}
+\item{model}{A \code{jaba_model}, or BUGS code (then the model is built by
+\code{jaba(model, data, ...)} first, so \code{jaba_ml(code, data, latent = "theta")}
+is one step).}
+
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
 
 \item{start}{Optional start vector for \code{model$obj$par}.}
 
@@ -20,11 +33,47 @@ objective at the estimate (warns if it changes by more than 0.01). \code{NULL}
 prior puts more than 1e-10 of its mass outside the grid (or the prior is not
 \code{dnorm}); otherwise only the prior mass outside the grid is checked (warns
 above 1e-4).}
+
+\item{weights}{Optional unit (cluster) weights, such as level-2 sampling
+weights: one non-negative number per unit, the smallest group of latent
+variables that the data connect (with one random effect per school, the
+schools, in the order of the latent elements; \code{\link[=jaba_casewise]{jaba_casewise()}}\verb{$units}
+lists them). Each unit's marginal log-likelihood is multiplied by its
+weight (pseudo-maximum likelihood). The integrals use adaptive
+Gauss–Hermite quadrature per unit (\code{sr_adaptive} points per dimension, 7 by
+default) whose centers are updated in rounds, and the standard errors are
+the sandwich \verb{H^\{-1\} (sum_b w_b^2 s_b s_b') H^\{-1\}} (\code{vcov()}; the
+model-based \code{H^{-1}} is in \verb{$cov_model}). Data that belong to no unit enter
+with weight 1. Level-1 weights (inside the integral) are written in the
+BUGS code with the zeros trick.}
+
+\item{n_starts}{Number of starting points. The first is \code{start} (or the
+model's starting values); the others perturb it at random (a fixed seed,
+so the result is reproducible). The fit with the smallest -logLik is
+returned, with all runs in \verb{$starts}. Mixtures need this: the default
+starting values give every class the same parameters, a saddle point
+where the optimizer stops at the one-class solution.}
 }
 \value{
-An object of class \code{jaba_fit}.
+An object of class \code{jaba_fit}, a list with, among others: \code{par}
+(estimates on the estimation scale; \code{coef()} labels them), \code{nll}
+(-logLik at the estimate), \code{convergence} (0 when \code{nlminb()} reported
+convergence) and \code{opt$message}, \code{max_grad} (largest absolute gradient,
+parameters at a bound left out), \code{n_nan_eval} (non-finite evaluations
+that the optimizer stepped back from), and for adaptive quadrature
+\code{adaptive_path} (log-likelihood per round), \code{rounds_settled},
+\code{quad_check} (the -logLik with other numbers of points) and \code{quad_tape};
+for weights \code{cov} (sandwich) and \code{cov_model}; with \code{n_starts} the table
+\code{starts}.
 }
 \description{
 Two rounds of \code{nlminb()} (relative tolerance 1e-10, then 1e-14), within the
 model's bounds. No Hessian is computed.
+}
+\details{
+Adaptive quadrature records every grid point in the tape. When
+that would not fit in memory and the model has no Laplace layer, a
+memory-saving tape (one model evaluation recorded once and called at every
+point) is used instead; \code{options(jaba.quad_tape = "expand")} or
+\code{"atomic"} chooses it yourself (default \code{"auto"}).
 }
