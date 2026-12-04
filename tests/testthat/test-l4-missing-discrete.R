@@ -122,3 +122,21 @@ test_that("latent variables of one cluster are not split between quadrature and 
   fit <- jaba_ml(code, dat)
   expect_true(length(fit$model$layers$sr) == 0 || length(fit$model$layers$random) == 0)
 })
+
+test_that("a fit with adaptive quadrature can be restarted from its estimate", {
+  set.seed(4)
+  n <- 200
+  b <- seq(-1, 1, length.out = 5)
+  y <- matrix(rbinom(n * 5, 1, plogis(outer(rnorm(n), b, "-"))), n, 5)
+  code <- nimble::nimbleCode({
+    for (i in 1:N) {
+      theta[i] ~ dnorm(0, sd = s)
+      for (j in 1:J) {
+        y[i, j] ~ dbern(ilogit(theta[i] - b[j]))
+      }
+    }
+  })
+  fit <- jaba_ml(code, list(y = y, N = n, J = 5))
+  fit2 <- jaba_ml(fit$model, start = fit$par)
+  expect_equal(fit2$nll, fit$nll, tolerance = 1e-6)
+})

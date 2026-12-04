@@ -20,11 +20,11 @@
 | inla_book/i05_ohio_ar1 | 進階引數＋起始值才一致 | 每人 4 維 AR(1)，簡易介面只能 Laplace |
 | depaoli/d03_bsem_crossload | 一致（9e−7） | 解析 MVN 寫法 |
 | depaoli/d05_approx_mi | 一致（3e−6） | |
-| depaoli/d07_cfa_3level_cat | **未解決**：改用 `dordlogit` 後估計跑得完，但第 2 輪求積重新置中失敗，停在第 1 輪：−logLik 10083.47，RTMB LE-MML 9785.06。現在會發警告 | 全 Laplace 版和 RTMB all-Laplace 一致 |
+| depaoli/d07_cfa_3level_cat | 一致：第 3 輪 −logLik 9785.0545，RTMB LE-MML 9785.06。原因是第 2 輪 L 有非對角項時，單位內元素順序反了（只進 2 題的 z2 排在進 8 題的 z1 前），SR 的磁帶超過 20 GB（bad_alloc，被當成 NaN）；改成依資料筆數排序後 8 GB。每輪 400–600 秒，整個腳本超過佇列的 20 分鐘，結果由逐輪執行取得 | 全 Laplace 版和 RTMB all-Laplace 一致 |
 | depaoli/d10_lgmm | 一致（5e−5） | 要給起始值 |
 | kaplan/kp07_multilevel | 一致（2e−3，−logLik 1e−7） | |
 | kaplan/kp07_pisa_grm_school | 一致（3e−6，−logLik 差 1.5e−5；修正前 +73） | 改用 `dordlogit`：節點 20.3 萬 → 5.8 萬，summary() 不再崩潰；求積點自動由 10 加到 20 |
-| kaplan/kp08_cfa_grm | 常態 CFA 一致（2e−9）；二維 GRM 改用 `dordlogit` 後跑得完（不再 bad_alloc），10 點時 −logLik 比 RTMB 高 0.11、rho 差 3e−4，jaba 自己提示 10 點可能不夠 | `kp08_cfa_grm_ord.R` |
+| kaplan/kp08_cfa_grm | 常態 CFA 一致（2e−9）；二維 GRM 用 `dordlogit`：15 點 −logLik 38499.6369，RTMB 38499.6327（差 0.004；5、8、10 點的差 6.43、0.37、0.114） | `kp08_cfa_grm_ord.R`、`kp08_cfa_grm_ord15.R` |
 | kaplan/kp08_lca | 一致（3e−6） | |
 | kruschke/k09_baseball | 一致（7e−6；修正前 −ll 差 0.205） | θ 改由求積處理 |
 | kruschke/k09_therapeutic_touch | 一致 | |
@@ -42,6 +42,6 @@
 ## 待解決
 
 1. ~~大型序位模式的記憶體~~（2026-12-04 解決）：加了 `dordlogit`。另外發現 summary() 的「崩潰」其實不是記憶體：jaba 匯入 RTMB，數值矩陣的 `eigen()` 被派到 RTMB 的 AD 版而 segfault；已改成 `base::eigen`。
-2. kp08 二維 GRM：10 點與 RTMB 差 0.11，需要 sr_adaptive = 15 驗證。
-3. d07：三層類別 CFA 的 SR＋Laplace 版，第 2 輪重新置中時目標函數非有限，停在第 1 輪（−logLik 高 298），原因未查明。
+2. ~~kp08 二維 GRM：需要 sr_adaptive = 15 驗證~~：15 點差 0.004，已驗證。
+3. ~~d07 重新置中失敗~~：記憶體（元素順序），已修；完整腳本需要超過 20 分鐘。
 4. 每單位 3 維以上的相關潛在變數（AR(1)）只能用 Laplace；簡易介面會提醒。

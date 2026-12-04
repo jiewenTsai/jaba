@@ -29,6 +29,12 @@
   - Automatic layers no longer split the latent variables of one unit between
     quadrature and Laplace (Blimp 6.12 gave a wrong −logLik with gradient
     1e11); Laplace on top of quadrature is kept for higher-level effects.
+  - Adaptive quadrature orders the elements of each unit by how much data
+    depends on them before the Cholesky step. With the reverse order the SR
+    tape grew past 20 GB in round 2 (d07 three-level categorical CFA, which
+    now reaches 9785.0545 against RTMB 9785.06); the failure looked like a
+    re-centering problem and now says that memory may be the cause.
+  - `jaba_ml(fit$model, start = fit$par)` works after adaptive quadrature.
   - A complex Hessian from RTMB is taken as real when its imaginary part is
     0, and otherwise gives `NaN` standard errors instead of a LAPACK error.
 

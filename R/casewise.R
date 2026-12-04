@@ -298,7 +298,17 @@ adaptive_obj <- function(model, par, q) {
   h_sr <- hess[pos, pos]
   ul <- unit_labels(model$nimble, sr, character(), model$idx)
   elems <- split(seq_len(k_sr), ul$elem_unit)
+  # L 是下三角：單位內排第 k 的元素用到 x_1..x_k，所以每筆資料的格點維度由它用到的元素中排最後的決定。
+  # 資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
+  # 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
+  m <- model$nimble
+  n_dep <- vapply(sr, \(v) {
+    nodes <- m$expandNodeNames(v)
+    length(m$getDependencies(nodes[m$isStoch(nodes)][1], dataOnly = TRUE))
+  }, numeric(1))
+  elem_dep <- rep(n_dep, lengths(start[sr]))
   trip <- lapply(elems, \(e) {
+    e <- e[order(-elem_dep[e])]
     h_b <- as.matrix(h_sr[e, e])
     l_b <- tryCatch(t(chol(solve(h_b))), error = function(err) diag(1 / sqrt(abs(diag(h_b))), length(e)))
     nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
@@ -327,6 +337,9 @@ adaptive_obj <- function(model, par, q) {
 # jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
 adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6, check_q = TRUE) {
   t0 <- proc.time()[["elapsed"]]
+  # 從 adaptive 的配適結果重新開始（jaba_ml(fit$model, start = fit$par)）：fit$model$obj 是求積的目標函數，
+  # 換回建模時的 Laplace 目標函數（每輪的中心要用它的眾數與曲率）
+  if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查
@@ -353,7 +366,10 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     }
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
-      msg <- sprintf("jaba_ml: the quadrature could not be re-centered in round %d; keeping round %d", r, r - 1)
+      # 常見原因是記憶體：新中心的 L 有非對角項時，SR 的磁帶可能大好幾倍（TMB 印出 std::bad_alloc 後回 NaN）
+      msg <- sprintf(paste0("jaba_ml: the quadrature could not be re-centered in round %d (the objective is not ",
+        "finite there; if TMB printed std::bad_alloc, memory ran out: use fewer points in `sr_adaptive` or ",
+        "latent = list(random = ...)); keeping round %d"), r, r - 1)
       # 第 1 輪的中心是起始值下的眾數：估計值可能離最大概似很遠（d07 實測 −logLik 高 298）
       if (r == 2) {
         warning(msg, ", whose grid is centered at the starting values; the estimate may be far from the ",
@@ -381,8 +397,11 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       nll_low <- tryCatch(as.numeric(adaptive_obj(model, fit$par, q_low)$fn(fit$par)), error = function(e) NA_real_)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low)
       if (is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05) {
-        message(sprintf(paste0("jaba_ml: -logLik is %.4f with %d quadrature points per dimension and %.4f with %d; ",
-          "%d points may not be enough either (try sr_adaptive = %d if memory allows)"), fit$nll, q, nll_low, q_low,
+        # 求積誤差大致隨點數幾何遞減：q/2 與 q 的差主要是 q/2 的誤差，q 本身通常小得多
+        # （kp08 二維 GRM：8 與 15 點差 0.37，15 點對 RTMB 細格點只差 0.004）
+        message(sprintf(paste0("jaba_ml: -logLik is %.4f with %d quadrature points per dimension and %.4f with %d. ",
+          "The error with %d points is usually much smaller than this difference; to check, refit with ",
+          "sr_adaptive = %d (memory grows with the square of the points)"), fit$nll, q, nll_low, q_low,
           q, q + 5))
       }
     } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
@@ -406,6 +425,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   }
   fit$model$sr_adaptive <- model$sr_adaptive
   fit$model$input$integrate <- model$input$integrate
+  fit$model$laplace_obj <- model$obj
   fit$adaptive_path <- ll_path
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
