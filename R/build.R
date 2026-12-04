@@ -193,7 +193,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       dcat_dens <- NULL
       if (single && is_dcat && all(ir$row_obs[gids])) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
       # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
-      is_ord <- d$distributionName %in% c("dordlogit", "dordprobit")
+      is_ord <- d$distributionName %in% c("dordlogit", "dordprobit", "dpcm")
       if (single && is_ord && all(ir$row_obs[gids])) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
       st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
       value_parts <- if (!is.null(dcat_dens)) {

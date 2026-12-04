@@ -208,6 +208,7 @@ fill_inits <- function(ir, fixed, mult = character(), roles = character(), scale
   for (v in fixed) {
     role <- if (v %in% names(roles)) roles[[v]] else "coef"
     u <- if (is.null(scale[[v]])) 1 else scale[[v]]
+    was_na <- is.na(ir$values[[v]])
     for (g in ir_latent_rows(ir, v)) {
       el <- ir_row_elems(ir, g)
       cur <- ir$values[[v]][el]
@@ -252,6 +253,15 @@ fill_inits <- function(ir, fixed, mult = character(), roles = character(), scale
       if (length(val) == 1 && n > 1 && !is.matrix(cur)) val <- rep(val, n)
       cur[is.na(cur)] <- if (is.matrix(val)) val[is.na(cur)] else rep_len(val, n)[is.na(cur)]
       ir$values[[v]][el] <- as.vector(cur)
+    }
+    # 切點（序位、部分給分）：全部從 0 開始時相鄰類別的機率是 0，改成每列由小到大排開
+    if (role == "cut" && any(was_na)) {
+      vals <- ir$values[[v]]
+      k <- if (is.matrix(vals)) ncol(vals) else length(vals)
+      spread <- if (k == 1) 0 else seq(-1, 1, length.out = k)
+      start <- if (is.matrix(vals)) matrix(spread, nrow(vals), k, byrow = TRUE) else spread
+      vals[was_na] <- start[was_na]
+      ir$values[[v]] <- vals
     }
   }
   ir

@@ -22,6 +22,11 @@
 # 只用到資料的式子（rep(1, K)、diag(2)）先算出來，當成常數
 # 序列（ar1、random_walk）翻成第一期加上 for (t in 2:T) 的遞迴
 #
+# 心計常用：ordered_logistic／ordered_probit(eta, cut[item, ])（GRM）、partial_credit(eta, steps[item, ], disc =)
+# （PCM／GPCM）、bernoulli(probit =)（常態肩形）、dim = c(n, K) 的引數依長度對到列或欄（alpha ~ bernoulli(pk, ...)）、
+# 彙總函數裡的整列 prod(alpha[person, ]^Q[item, ])（DINA）、inprod(a[item, ], theta[person, ])（補償型 MIRT）。
+# 反應類別是 1..K
+#
 # R 剖析時就把 x |> f(m) 改寫成 f(x, m)，所以這裡看到的是 quadrature(分配, points = 15)
 
 #' Build a model with the embedded R syntax (experimental)
@@ -45,8 +50,16 @@ dsl_dists <- list(
   gamma = list(args = c("alpha", "beta"), bugs = \(a) call("dgamma", a$alpha, a$beta)),
   beta = list(args = c("alpha", "beta"), bugs = \(a) call("dbeta", a$alpha, a$beta)),
   uniform = list(args = c("lower", "upper"), bugs = \(a) call("dunif", a$lower, a$upper)),
-  bernoulli = list(args = c("p", "logit"), bugs = \(a) call("dbern", dsl_prob(a, "bernoulli"))),
-  binomial = list(args = c("n", "p", "logit"), bugs = \(a) call("dbin", dsl_prob(a, "binomial"), a$n)),
+  bernoulli = list(args = c("p", "logit", "probit"), bugs = \(a) call("dbern", dsl_prob(a, "bernoulli"))),
+  binomial = list(args = c("n", "p", "logit", "probit"), bugs = \(a) call("dbin", dsl_prob(a, "binomial"), a$n)),
+  # 序位反應（GRM、累積 logit／probit）：類別 1..K，P(y <= k) = F(cutpoints[k] - eta)
+  ordered_logistic = list(args = c("eta", "cutpoints"), vec = "cutpoints",
+    bugs = \(a) call("dordlogit", a$eta, a$cutpoints)),
+  ordered_probit = list(args = c("eta", "cutpoints"), vec = "cutpoints",
+    bugs = \(a) call("dordprobit", a$eta, a$cutpoints)),
+  # 部分給分（PCM；給 disc 就是 GPCM）：類別 1..K，log P(y = k) ∝ disc * sum_{h < k} (eta - steps[h])
+  partial_credit = list(args = c("eta", "steps", "disc"), vec = "steps",
+    bugs = \(a) call("dpcm", a$eta, a$steps, a$disc %||% 1)),
   poisson = list(args = c("mu", "log"), bugs = \(a) {
     dsl_one_of(a, c("mu", "log"), "poisson")
     call("dpois", if (is.null(a$log)) a$mu else call("exp", a$log))
@@ -80,10 +93,33 @@ dsl_one_of <- function(a, nms, dist) {
   }
 }
 
-# 機率參數：p = 或 logit = 擇一（logit 寫成 ilogit()，jaba 會在 logit 尺度上計算）
+# 機率參數：p =、logit =、probit = 擇一（寫成 ilogit()／phi()，jaba 會在 logit／probit 尺度上計算）
 dsl_prob <- function(a, dist) {
-  dsl_one_of(a, c("p", "logit"), dist)
-  if (is.null(a$p)) call("ilogit", a$logit) else a$p
+  dsl_one_of(a, c("p", "logit", "probit"), dist)
+  if (!is.null(a$logit)) return(call("ilogit", a$logit))
+  if (!is.null(a$probit)) return(call("phi", a$probit))
+  a$p
+}
+
+# 列內的彙總函數：引數裡可以寫整列 x[rows, ]（翻成 x[rows[i], 1:K]），例如 DINA 的
+# prod(alpha[person, ]^Q[item, ])、補償型 MIRT 的 inprod(a[item, ], theta[person, ])
+dsl_reducers <- c("inprod", "sum", "prod", "max", "min", "mean")
+
+# 常用 R 函數名 → BUGS 名稱
+dsl_fun_alias <- c(inv_logit = "ilogit", plogis = "ilogit", pnorm = "phi", Phi = "phi", qlogis = "logit")
+
+dsl_rename_funs <- function(e, in_red = FALSE) {
+  if (!is.call(e)) return(e)
+  f <- e[[1]]
+  if (is.name(f)) {
+    fn <- as.character(f)
+    if (fn %in% names(dsl_fun_alias)) e[[1]] <- as.name(dsl_fun_alias[[fn]])
+    if (in_red && fn == "^") e[[1]] <- as.name("pow")
+    in_red <- in_red || fn %in% dsl_reducers
+  }
+  if (identical(f, as.name("["))) return(e)
+  for (k in seq_along(e)[-1]) e[[k]] <- dsl_rename_funs(e[[k]], in_red)
+  e
 }
 
 # 積分方式：管線函數 → jaba() 的 latent 名稱與可給的引數
@@ -154,10 +190,12 @@ dsl_statement <- function(s) {
     if (is_dist || !is.null(method) || !is.null(fix)) {
       stop(sprintf("jaba_model: a distribution is written with `~`: %s ~ %s", name, deparse1(s[[3]])), call. = FALSE)
     }
-    return(list(kind = "determ", name = name, value = rhs))
+    return(list(kind = "determ", name = name, value = dsl_rename_funs(rhs)))
   }
   if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), call. = FALSE)
-  c(list(kind = "stoch", name = name, method = method, fix = fix), dsl_match(rhs))
+  m <- dsl_match(rhs)
+  m$args <- lapply(m$args, dsl_rename_funs)
+  c(list(kind = "stoch", name = name, method = method, fix = fix), m)
 }
 
 # 分配呼叫的引數依名稱對好（位置引數依 dsl_dists 的順序），dim 另外取出
@@ -224,7 +262,7 @@ dsl_common <- function(r, e) {
 }
 
 # 每列一個數的式子有幾列（1 = 不隨列變）。矩陣要用索引取出一個數：lambda[item, 2]
-dsl_rows <- function(e, dims) {
+dsl_rows <- function(e, dims, in_red = FALSE) {
   if (is.numeric(e) || is.logical(e)) {
     if (length(e) != 1) stop("jaba_model: write vectors of numbers in `data`, not in the code", call. = FALSE)
     return(1L)
@@ -245,19 +283,31 @@ dsl_rows <- function(e, dims) {
       stop(sprintf("jaba_model: `%s` has %d dimension(s); give %d index(es): %s", v, length(d), length(d), deparse1(e)),
         call. = FALSE)
     }
-    if (any(vapply(idx, dsl_is_empty, logical(1)))) {
-      stop("jaba_model: an empty index (a whole row) is only allowed in the vector arguments of multi_normal(), ",
-        "dirichlet() and categorical(): ", deparse1(e), call. = FALSE)
+    empty <- vapply(idx, dsl_is_empty, logical(1))
+    if (any(empty) && !in_red) {
+      stop("jaba_model: an empty index (a whole row) is only allowed inside ",
+        paste0(dsl_reducers, "()", collapse = ", "), " and in the vector arguments of multi_normal(), ",
+        "dirichlet(), categorical(), ordered_logistic(), ordered_probit() and partial_credit(): ", deparse1(e), call. = FALSE)
     }
-    return(dsl_common(vapply(idx, dsl_rows, integer(1), dims = dims), e))
+    return(dsl_common(vapply(idx[!empty], dsl_rows, integer(1), dims = dims), e))
   }
-  if (identical(e[[1]], as.name("("))) return(dsl_rows(e[[2]], dims))
-  dsl_common(vapply(as.list(e)[-1], dsl_rows, integer(1), dims = dims), e)
+  if (identical(e[[1]], as.name("("))) return(dsl_rows(e[[2]], dims, in_red))
+  red <- in_red || (is.name(e[[1]]) && as.character(e[[1]]) %in% c(dsl_reducers, "pow"))
+  dsl_common(vapply(as.list(e)[-1], dsl_rows, integer(1), dims = dims, in_red = red), e)
 }
 
 # n 列的敘述：長度 n 的名稱加上 [i]，索引式裡也一樣（a[item] → a[item[i]]）
 dsl_index <- function(e, dims, n, i) {
-  if (n == 1L) return(e)
+  if (is.call(e) && identical(e[[1]], as.name("[")) && is.name(e[[2]])) {
+    d <- dims[[as.character(e[[2]])]]
+    for (k in seq_along(e)[-(1:2)]) {
+      if (dsl_is_empty(e[[k]]) && length(d) == length(e) - 2) e[[k]] <- call(":", 1L, as.integer(d[k - 2]))
+    }
+  }
+  if (n == 1L) {
+    if (is.call(e)) for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i)
+    return(e)
+  }
   if (is.name(e)) {
     v <- as.character(e)
     k <- dims[[v]] %||% 1L
@@ -383,8 +433,33 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   if (out_type == "scalar") {
     if (length(dim) == 2) {
       if (s$kind == "obs") stop(sprintf("jaba_model: observed `%s` must be a vector for %s()", s$name, s$dist), call. = FALSE)
+      # 引數依長度對到列或欄：長度 n → [i]、長度 k → [j]、n × k 矩陣 → [i, j]（n 等於 k 時要自己寫索引）
+      tmp <- list()
+      bc <- function(e) {
+        if (is.name(e) && !is.null(ctx$dims[[as.character(e)]])) {
+          d <- ctx$dims[[as.character(e)]]
+          v <- as.character(e)
+          to <- if (identical(as.integer(d), as.integer(dim))) call("[", e, i, j) else if (length(d) == 1 && d == dim[1] &&
+            d != 1) call("[", e, i) else if (length(d) == 1 && d == dim[2] && d != 1) call("[", e, j) else NULL
+          if (length(d) == 1 && d != 1 && d == dim[1] && d == dim[2]) {
+            stop(sprintf("jaba_model: `%s` has length %d, both the rows and columns of `%s`; index it", v, d, s$name),
+              call. = FALSE)
+          }
+          if (is.null(to)) return(e)
+          nm <- paste0(".bc", length(tmp) + 1)
+          tmp[[nm]] <<- to
+          ctx$dims[[nm]] <- 1L
+          return(as.name(nm))
+        }
+        if (!is.call(e) || identical(e[[1]], as.name("["))) return(e)
+        for (k in seq_along(e)[-1]) e[[k]] <- bc(e[[k]])
+        e
+      }
+      s$args <- lapply(s$args, bc)
       da <- dsl_dist_args(s, ctx, 1L, i)
-      stmt <- call("~", call("[", x, i, j), dsl_truncate(spec$bugs(da$args), s, ctx, 1L, i))
+      rhs <- do.call(substitute, list(dsl_truncate(spec$bugs(da$args), s, ctx, 1L, i), tmp))
+      for (nm in names(tmp)) ctx$dims[[nm]] <- NULL
+      stmt <- call("~", call("[", x, i, j), rhs)
       ctx$dims[[s$name]] <- dim
       return(list(dsl_loop(dsl_loop(stmt, j, dim[2]), i, dim[1])))
     }

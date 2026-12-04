@@ -172,7 +172,8 @@ ordlogit_vec_dens <- function(d, value, cenv) {
     as.call(c(list(as.name("["), cut[[2]]), idx_k))
   })
   dens_name <- paste0(".d_", d$distributionName, "_cols")
-  as.call(c(list(as.name(dens_name), x = d$targetExpr, eta = args[["eta"]]), picks))
+  extra <- if (!is.null(args[["disc"]])) list(disc = args[["disc"]])
+  as.call(c(list(as.name(dens_name), x = d$targetExpr, eta = args[["eta"]]), extra, picks))
 }
 
 # ---- 多變量常態逐列宣告的分組 ----

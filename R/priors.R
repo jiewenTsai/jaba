@@ -29,7 +29,7 @@ prior_roles <- function(code, vars) {
   positional <- list(dnorm = c("mean", "tau"), dlnorm = c("meanlog", "taulog"), dt = c("mu", "tau", "df"),
     dlogis = c("location", "tau"), dbern = "prob", dbin = c("prob", "size"), dcat = "prob",
     dordlogit = c("eta", "cut"),
-    dordprobit = c("eta", "cut"))
+    dordprobit = c("eta", "cut"), dpcm = c("eta", "cut", "disc"))
   bare <- function(a) {
     if (is.name(a)) return(as.character(a))
     if (is.call(a) && identical(a[[1]], as.name("[")) && is.name(a[[2]])) return(as.character(a[[2]]))
@@ -44,7 +44,7 @@ prior_roles <- function(code, vars) {
     if (nm %in% c("tau", "taulog")) return("prec")
     if (nm == "var") return("var")
     if (dist == "dcat" && nm == "prob") return("simplex")
-    if (dist %in% c("dordlogit", "dordprobit") && nm == "cut") return("cut")
+    if (dist %in% c("dordlogit", "dordprobit", "dpcm") && nm == "cut") return("cut")
     if (nm == "prob") return("prob")
     "coef"
   }

@@ -51,6 +51,8 @@ dist_spec <- list(
   # jaba 自己的分配（密度見 densities.R）
   dordlogit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
   dordprobit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
+  # 部分給分（PCM／GPCM）：類別 1..K，log P(k) ∝ disc * sum_{h < k} (eta - cut[h])
+  dpcm = list(pos = c("eta", "cut", "disc"), canon = c("eta", "cut", "disc"), alt = list()),
   dshash = list(pos = c("mu", "sigma", "nu", "tau"), canon = c("mu", "sigma", "nu", "tau"), alt = list()),
   dald = list(pos = c("mu", "sigma", "tau"), canon = c("mu", "sigma", "tau"), alt = list()),
   dpc_sd = list(pos = c("u", "alpha"), canon = c("u", "alpha"), alt = list()),

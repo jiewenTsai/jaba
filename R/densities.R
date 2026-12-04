@@ -92,6 +92,10 @@ vec_dist <- list(
     do.call(ordprobit_cols, c(list(x, eta), lapply(seq_along(cut), \(k) cut[k])))
   },
   dordprobit_cols = function(x, eta, ...) ordprobit_cols(x, eta, ...),
+  dpcm = function(x, eta, cut, disc) {
+    do.call(pcm_cols, c(list(x, eta, disc), lapply(seq_along(cut), \(k) cut[k])))
+  },
+  dpcm_cols = function(x, eta, disc, ...) pcm_cols(x, eta, disc, ...),
   # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
   dcat_sum_one = function(x, prob) {
     p <- prob[x]
@@ -214,6 +218,27 @@ ord_links <- list(
     mid = function(a, b) RTMB::logspace_sub(RTMB::pnorm(a, log.p = TRUE), RTMB::pnorm(b, log.p = TRUE))
   )
 )
+
+# 部分給分的對數機率：z_1 = 0、z_k = z_{k-1} + disc * (eta - cut[k - 1])，log P(x) = z_x - log sum exp(z)
+pcm_cols <- function(x, eta, disc, ...) {
+  "[<-" <- RTMB::ADoverload("[<-")
+  cuts <- list(...)
+  n <- max(length(x), length(eta), length(disc), vapply(cuts, length, integer(1)))
+  full <- function(v) if (length(v) == 1) v[rep(1, n)] else v
+  x <- rep_len(as.numeric(x), n)
+  eta <- full(eta)
+  disc <- full(disc)
+  z <- list(0 * eta)
+  for (k in seq_along(cuts)) z[[k + 1]] <- z[[k]] + disc * (eta - full(cuts[[k]]))
+  lse <- Reduce(RTMB::logspace_add, z)
+  out <- RTMB::AD(numeric(n))
+  for (k in seq_along(z)) {
+    sel <- which(x == k)
+    if (length(sel) > 0) out[sel] <- z[[k]][sel] - lse[sel]
+  }
+  if (any(!x %in% seq_along(z))) out[!x %in% seq_along(z)] <- -Inf
+  out
+}
 
 ord_cols <- function(x, eta, cuts, link) {
   "[<-" <- RTMB::ADoverload("[<-")
