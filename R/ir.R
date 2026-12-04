@@ -563,6 +563,107 @@ ir_est_elems <- function(ir, v) {
   which(!(defined & !stoch))
 }
 
+# 變數 v 沒有觀測的隨機列（同 nimble 的 expandNodeNames(v) 再取 isStoch 且不是 isData）
+ir_latent_rows <- function(ir, v) {
+  rows <- ir_var_rows(ir, v)
+  rows[ir$row_stoch[rows] & !ir$row_obs[rows]]
+}
+
+# 列的分配名稱（決定性列是 NA）
+ir_row_dist <- function(ir, g) {
+  vapply(ir$decls, `[[`, character(1), "distributionName")[ir$row_decl[g]]
+}
+
+# 列定義的元素（左邊變數內的位置）
+ir_row_elems <- function(ir, g) {
+  d <- ir$decls[[ir$row_decl[g]]]
+  which(ir$def[[d$target]] == g)
+}
+
+# 列 g 的分配參數 name 在目前值下的數值（同 nimble 的 getParam）；算不出來是 NA
+ir_row_param <- function(ir, g, name, values = ir$values) {
+  k <- ir$row_decl[g]
+  d <- ir$decls[[k]]
+  e <- ir_dist_args(d)[[name]]
+  if (is.null(e)) return(NA_real_)
+  index <- as.list(as.data.frame(d$grid[g - ir$gid0[k], , drop = FALSE]))
+  env <- list2env(c(ir$inputs, values), parent = list2env(vec_fun, parent = baseenv()))
+  val <- tryCatch(as.numeric(eval(e, index, env)), error = function(err) NA_real_)
+  if (length(val) == 0) NA_real_ else val
+}
+
+# 隨機列 g 在 values 下的對數密度（同 nimble 對單一節點的 calculate()；不含截斷）
+ir_row_logdens <- function(ir, g, values = ir$values) {
+  d <- ir$decls[[ir$row_decl[g]]]
+  arg_names <- names(ir_dist_args(d))
+  args <- lapply(stats::setNames(arg_names, arg_names), \(nm) ir_row_param(ir, g, nm, values))
+  x <- values[[d$target]][ir_row_elems(ir, g)]
+  sum(do.call(vec_dist[[d$distributionName]], c(list(x), args)))
+}
+
+# 變數 vars 往下（經過隨機列也繼續）碰到的資料列（同 nimble 的 getDependencies(dataOnly = TRUE, downstream = TRUE)）
+ir_data_dependents <- function(ir, vars, elems = NULL) {
+  seed <- ir_var_rows(ir, vars, elems)
+  rows <- ir_dependents(ir, seed, ir_var_readers(ir, vars, elems), through_stoch = TRUE)
+  rows[ir$row_obs[rows]]
+}
+
+# 資料元素的個數（同 nimble 的 getNodeNames(dataOnly = TRUE, returnScalarComponents = TRUE)）
+ir_n_data_elems <- function(ir) {
+  sum(vapply(names(ir$def), \(v) {
+    d <- ir$def[[v]]
+    sum(!is.na(d) & ir$row_obs[d], na.rm = TRUE)
+  }, numeric(1)))
+}
+
+# 元素名稱（"b[2]"、"S[1, 2]"、"a"）→ 變數與位置
+ir_parse_elem <- function(ir, name) {
+  v <- sub("\\[.*$", "", name)
+  if (is.null(ir$vars[[v]])) return(NULL)
+  if (!grepl("[", name, fixed = TRUE)) return(list(var = v, elem = 1L))
+  sub_txt <- sub("^[^[]+\\[(.*)\\]$", "\\1", name)
+  sub_val <- as.integer(trimws(strsplit(sub_txt, ",")[[1]]))
+  dims <- ir$vars[[v]]$dims
+  if (anyNA(sub_val) || length(sub_val) != length(dims)) return(NULL)
+  list(var = v, elem = as.integer(1 + sum((sub_val - 1) * cumprod(c(1, dims[-length(dims)])))))
+}
+
+# 上游所有的列（經過隨機列也繼續往上），不含 rows 本身
+ir_ancestors <- function(ir, rows) {
+  parent <- ir_adjacency(ir, "up")
+  seen <- logical(ir_n_rows(ir))
+  frontier <- unique(rows)
+  while (length(frontier) > 0) {
+    ups <- unlist(parent[frontier], use.names = FALSE)
+    ups <- unique(ups[!seen[ups]])
+    seen[ups] <- TRUE
+    frontier <- ups
+  }
+  setdiff(which(seen), rows)
+}
+
+# 決定性列的值（同 nimble 的 calculate()）：依拓撲順序逐列算 valueExpr，寫進 values 後回傳。
+# values 預設是 IR 的現值；上游要先算的列由呼叫者一起給（見 ir_ancestors()）
+ir_calculate <- function(ir, rows, values = ir$values) {
+  rows <- unique(rows)
+  rows <- rows[!ir$row_stoch[rows]]
+  if (length(rows) == 0) return(values)
+  rows <- rows[ir_topo_order(ir, rows)]
+  fun_env <- list2env(utils::modifyList(vec_fun, .jaba_reg$fun %||% list()), parent = baseenv())
+  env <- list2env(c(ir$inputs[setdiff(names(ir$inputs), names(values))], values), parent = fun_env)
+  for (g in rows) {
+    k <- ir$row_decl[g]
+    d <- ir$decls[[k]]
+    index <- as.list(as.data.frame(d$grid[g - ir$gid0[k], , drop = FALSE]))
+    val <- eval(d$valueExpr, index, env)
+    x <- env[[d$target]]
+    x[ir_row_elems(ir, g)] <- as.vector(val)
+    assign(d$target, x, envir = env)
+  }
+  for (v in names(values)) values[[v]] <- env[[v]]
+  values
+}
+
 # 被讀到、卻沒有宣告定義也沒有觀測值的元素（nimble 的 RHSonly 節點），回傳元素名稱
 ir_undefined_reads <- function(ir) {
   rd <- ir$reads

@@ -48,14 +48,15 @@ test_that("hierarchical and discrete unknowns become latent, hyperparameters sta
   consts <- list(N = 4, G = 2, g = c(1, 1, 2, 2), alpha = c(1, 1))
   dat <- list(y = c(1, 2, 3, 4))
   m <- make_nimble_model(code, consts, dat, list())$m
-  lay <- auto_layers(m, nimble_ir(m, c(consts, dat)), "y", character(), bayes = FALSE)
+  ir <- nimble_ir(m, c(consts, dat))
+  lay <- auto_layers(ir, "y", character(), bayes = FALSE)
   expect_setequal(lay$fixed, c("pi", "mu", "s", "tau"))
   expect_equal(lay$marginalize, "z")
   expect_equal(lay$log_par, "tau")
-  fill_inits(m, lay$fixed)
-  expect_equal(as.numeric(m$pi), c(0.5, 0.5))
-  expect_equal(m$s, 5)
-  expect_equal(m$tau, 1)
+  ir <- fill_inits(ir, lay$fixed)
+  expect_equal(as.numeric(ir$values$pi), c(0.5, 0.5))
+  expect_equal(as.numeric(ir$values$s), 5)
+  expect_equal(as.numeric(ir$values$tau), 1)
 })
 
 test_that("a per-person unknown with a known prior warns unless named in latent", {

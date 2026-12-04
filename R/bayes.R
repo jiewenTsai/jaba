@@ -283,15 +283,13 @@ check_bayes_result <- function(x, caller) {
 outer_labels <- function(model) {
   nm <- names(model$obj$par)
   lab <- nm
-  m <- model$nimble
+  ir <- model$ir
   for (v in unique(nm)) {
     sel <- which(nm == v)
     elem <- v
     if (length(sel) > 1 || !is.null(model$obj$env$map[[v]])) {
-      nodes <- tryCatch({
-        nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
-        nd[m$isStoch(nd)]
-      }, error = function(e) character())
+      # 估計元素的名稱（依參數向量的順序）
+      nodes <- if (is.null(ir) || is.null(ir$vars[[v]])) character() else ir_elem_names(ir, v, model$idx[[v]])
       pos <- free_positions(model$obj, v)
       elem <- if (length(pos) == length(sel) && length(nodes) >= max(pos) &&
         !v %in% c(model$layers$pd_par, model$layers$simplex_par)) {
@@ -530,9 +528,9 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
 
 # 外層有平坦（improper）先驗
 has_flat_prior <- function(model) {
-  m <- model$nimble
-  if (is.null(m)) return(FALSE)
-  nodes <- tryCatch(m$expandNodeNames(model$layers$fixed), error = function(e) character())
-  nodes <- nodes[m$isStoch(nodes)]
-  any(vapply(nodes, m$getDistribution, character(1)) %in% c("dflat", "dhalfflat"))
+  ir <- model$ir
+  if (is.null(ir)) return(FALSE)
+  rows <- ir_var_rows(ir, intersect(model$layers$fixed, names(ir$vars)))
+  rows <- rows[ir$row_stoch[rows]]
+  any(ir_row_dist(ir, rows) %in% c("dflat", "dhalfflat"))
 }

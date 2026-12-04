@@ -13,15 +13,14 @@
 #' @export
 nobs.jaba_fit <- function(object, ...) {
   model <- object$model
-  m <- model$nimble
-  if (is.null(m)) stop("nobs: needs a model built from BUGS code", call. = FALSE)
+  if (is.null(model$ir)) stop("nobs: needs a model built from BUGS code", call. = FALSE)
   lay <- model$layers
   latent <- c(lay$random, lay$sr)
   if (length(c(latent, lay$marginalize)) > 0) {
     ul <- unit_labels(model$ir, latent, lay$marginalize, model$idx)
     return(as.integer(ul$n_unit))
   }
-  as.integer(length(m$getNodeNames(dataOnly = TRUE)))
+  as.integer(sum(model$ir$row_obs))
 }
 
 #' Likelihood-ratio tests of nested fits

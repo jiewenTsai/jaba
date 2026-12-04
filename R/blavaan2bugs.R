@@ -136,26 +136,24 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   args1$map <- c(input$map[setdiff(names(input$map), "parvec")], list(parvec = factor(free_pos)))
   m1 <- do.call(jaba, args1, quote = TRUE)
   fit1 <- jaba_ml(m1, start = m1$obj$par, control = control)
-  nm <- m1$nimble
+  ir1 <- m1$ir
   vals <- jaba_values(fit1)
-  for (v in names(vals)) nm[[v]] <- vals[[v]]
+  values <- utils::modifyList(ir1$values, vals)
   if (length(lay$random) > 0) {
     rv <- lay$random[1]
-    re_val <- nm[[rv]]
-    re_val[m1$idx[[rv]]] <- m1$obj$env$parList(fit1$par, m1$obj$env$last.par.best)[[rv]]
-    nm[[rv]] <- re_val
+    values[[rv]][m1$idx[[rv]]] <- m1$obj$env$parList(fit1$par, m1$obj$env$last.par.best)[[rv]]
   }
-  invisible(nm$calculate(nm$getNodeNames(determOnly = TRUE)))
+  values <- ir_calculate(ir1, which(!ir1$row_stoch), values)
   obs <- names(data_all)
   y_mat <- sapply(obs, \(v) data_all[[v]])
-  resid <- y_mat - nm$mu[, seq_along(obs)]
+  resid <- y_mat - values$mu[, seq_along(obs)]
   rho0 <- apply(rho_tab, 1, \(rw) suppressWarnings(stats::cor(resid[, rw[["row"]]], resid[, rw[["col"]]],
     use = "pairwise.complete.obs")))
   rho0[is.na(rho0)] <- 0.05
   inits2 <- merged_input(input, "inits")
   for (v in names(vals)) inits2[[v]] <- vals[[v]]
   inits2$parvec[rho_tab[, "k"]] <- (shrink * rho0 + 1) / 2
-  if (length(lay$random) > 0) inits2[[lay$random[1]]] <- nm[[lay$random[1]]]
+  if (length(lay$random) > 0) inits2[[lay$random[1]]] <- values[[lay$random[1]]]
   m2 <- do.call(jaba, utils::modifyList(input, list(inits = inits2, bayes = isTRUE(model$bayes),
     lower = model$lower, upper = model$upper)), quote = TRUE)
   m2$source <- model$source
@@ -186,10 +184,8 @@ blavaan_estimates <- function(fit, par = NULL) {
     fit <- structure(list(model = fit$model, par = par), class = "jaba_fit")
   }
   model <- fit$model
-  nm <- model$nimble
-  vals <- jaba_values(fit)
-  for (v in names(vals)) nm[[v]] <- vals[[v]]
-  invisible(nm$calculate(param_nodes(model)))
+  ir <- model$ir
+  values <- ir_calculate(ir, param_rows(model), utils::modifyList(ir$values, jaba_values(fit)))
   pt <- model$source$partable
   # 只留 lavaan 使用者層的列：去掉幻影變數與 *star 矩陣（殘差共變拆出幻影後剩下的部分），
   # 同一參數重複出現時保留 lavaan 的 theta/psi 那一列
@@ -197,8 +193,8 @@ blavaan_estimates <- function(fit, par = NULL) {
   pt <- pt[!grepl("star$", pt$mat) & !grepl("^\\.phant", pt$lhs) & !grepl("^\\.phant", pt$rhs), ]
   pt <- pt[!duplicated(pt[, c("lhs", "op", "rhs", "group")], fromLast = TRUE), ]
   node_val <- function(mat, r, cc, g) {
-    if (!mat %in% nm$getVarNames()) return(NA_real_)
-    a <- nm[[mat]]
+    if (!mat %in% names(ir$vars)) return(NA_real_)
+    a <- values[[mat]]
     if (length(dim(a)) == 3) return(a[r, cc, g])
     if (length(dim(a)) == 2) return(a[r, cc])
     a[r]
@@ -225,18 +221,18 @@ blavaan_estimates <- function(fit, par = NULL) {
   data.frame(lhs = pt$lhs, op = pt$op, rhs = pt$rhs, group = pt$group, free = pt$free, est = est)
 }
 
-# 只算 lavaan 參數矩陣（lambda、theta、psi、rho …）與它們上游的決定性節點；結果快取在模型環境
-param_nodes <- function(model) {
+# 只算 lavaan 參數矩陣（lambda、theta、psi、rho …）與它們上游的決定性列；結果快取在模型環境
+param_rows <- function(model) {
   env <- environment(model$f)
-  if (!is.null(env$.param_nodes)) return(env$.param_nodes)
-  nm <- model$nimble
+  if (!is.null(env$.param_rows)) return(env$.param_rows)
+  ir <- model$ir
   mats <- c("lambda", "theta", "psi", "rho", "lvrho", "nu", "alpha", "beta", "thetastar", "psistar", "lambdastar")
-  targets <- nm$expandNodeNames(intersect(mats, nm$getVarNames()))
-  targets <- targets[nm$isDeterm(targets)]
-  upstream <- nm$getParents(targets, determOnly = TRUE, upstream = TRUE)
-  nodes <- nm$topologicallySortNodes(unique(c(upstream, targets)))
-  assign(".param_nodes", nodes, envir = env)
-  nodes
+  targets <- ir_var_rows(ir, intersect(mats, names(ir$vars)))
+  targets <- targets[!ir$row_stoch[targets]]
+  upstream <- ir_ancestors(ir, targets)
+  rows <- unique(c(upstream[!ir$row_stoch[upstream]], targets))
+  assign(".param_rows", rows, envir = env)
+  rows
 }
 
 #' Posterior summaries of a blavaan-translated model in lavaan's names

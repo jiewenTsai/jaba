@@ -3,19 +3,22 @@
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
                      map = list(), silent = TRUE, marginalize = character(), pd_par = character(),
-                     dcat_sum_one = FALSE, sr_adaptive = FALSE, nimble_model = NULL) {
+                     dcat_sum_one = FALSE, sr_adaptive = FALSE, nimble_model = NULL, ir = NULL) {
   # pd_par：fixed 裡的正定矩陣參數（例如 ibpsi[1:3, 1:3, 1] ~ dwish(...)），用 log-Cholesky 估計：
   #   每個 p × p 節點 p(p + 1)/2 個參數，M = L L'，L 下三角、對角在 log 尺度
   # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
   # integrate：直接給 MakeADFun 的 integrate 清單（例如 TMB::SR(1:K, discrete = TRUE)），會覆蓋 sr_grid
   # nimble_model：jaba() 自動分層時已經建好的 nimble 模式（list(m =, sec =)），不再重建
   # 模式描述只讀中介表示（R/ir.R）。過渡期由 nimble 的剖析結果轉過來（nimble_ir()）
+  # ir：jaba() 已經建好（含從先驗補的起始值）的中介表示
   if (is.null(nimble_model)) nimble_model <- make_nimble_model(code, constants, data, inits)
   m <- nimble_model$m
   sec_parse <- nimble_model$sec
-  t_ir <- proc.time()[["elapsed"]]
-  ir <- nimble_ir(m, c(constants, data))
-  sec_parse <- sec_parse + proc.time()[["elapsed"]] - t_ir
+  if (is.null(ir)) {
+    t_ir <- proc.time()[["elapsed"]]
+    ir <- nimble_ir(m, c(constants, data))
+    sec_parse <- sec_parse + proc.time()[["elapsed"]] - t_ir
+  }
   check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
   check_missing(ir, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
@@ -600,17 +603,6 @@ loop_size_names <- function(code) {
   unique(out)
 }
 
-# nimble 節點名稱 → 變數內的線性位置
-node_index <- function(m, var, nodes) {
-  dims <- dim(m[[var]])
-  if (is.null(dims)) dims <- length(m[[var]])
-  if (all(nodes == var)) return(seq_len(prod(dims)))
-  idx_txt <- sub("^[^[]+\\[(.*)\\]$", "\\1", nodes)
-  sub_mat <- do.call(rbind, lapply(strsplit(idx_txt, ","), \(s) as.integer(trimws(s))))
-  if (length(dims) == 1) return(as.vector(sub_mat))
-  as.vector(1 + (sub_mat - 1) %*% cumprod(c(1, dims[-length(dims)])))
-}
-
 # 分層的輸入檢查：名稱存在、各層互斥、log_par／pd_par 屬於 fixed、
 # 影響資料的隨機節點都有放進某一層（否則會被當成常數，固定在 inits 的值）
 check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_par) {
@@ -695,11 +687,7 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
 }
 
 # 潛在變數 v 的隨機宣告（定義它沒有觀測到的元素的宣告）
-latent_decls <- function(ir, v) {
-  rows <- ir_var_rows(ir, v)
-  rows <- rows[ir$row_stoch[rows] & !ir$row_obs[rows]]
-  unique(ir$row_decl[rows])
-}
+latent_decls <- function(ir, v) unique(ir$row_decl[ir_latent_rows(ir, v)])
 
 # 一個隨機宣告的支撐（所有列共同的範圍）：分配本身（正值分配、dbeta、dunif）與 T(L, U) 的界
 # T() 的界不是常數時 lo/hi 是 NA（有界，但不知道在哪）

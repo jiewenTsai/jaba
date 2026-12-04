@@ -27,7 +27,7 @@ test_that("the Gibbs prior of a discrete parameter is added (non-uniform dcat)",
   pi1 <- c(0.9, rep(0.1 / 4, 4))
   md <- jaba(code, data = list(y = rnorm(5), cp = 3), constants = list(N = 5, K = 5, pi = pi1),
     inits = list(m1 = 0, m2 = 0), fixed = c("m1", "m2"))
-  expect_equal(jaba:::gibbs_log_prior(md$nimble, "cp"), log(pi1[3]), tolerance = 1e-12)
+  expect_equal(jaba:::gibbs_log_prior(md$ir, "cp"), log(pi1[3]), tolerance = 1e-12)
 })
 
 test_that("marginalize sums only the missing classes and refuses a fully observed variable", {

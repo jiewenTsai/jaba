@@ -81,12 +81,13 @@ prior_roles <- function(code, vars) {
 # 參數 v 影響到的資料是常態時，用資料的 SD 當尺度 U，否則 `link`（連結函數的尺度，例如 logit）
 # 先驗用 link = 3：P(SD > 1) = 0.01 在 logit 尺度上太強（150 群的 logistic 模式實測，tau 的後驗中位數
 # 1.73，ML 1.93，half-normal(0, 5) 1.99）。起始值仍用 1
-prior_scale <- function(m, v, data, link = 1) {
-  deps <- tryCatch(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE), error = function(e) character())
+prior_scale <- function(ir, v, data, link = 1) {
+  if (is.null(ir$vars[[v]])) return(link)
+  deps <- ir_data_dependents(ir, v)
   if (length(deps) == 0) return(link)
-  dists <- unique(vapply(deps, m$getDistribution, character(1)))
+  dists <- unique(ir_row_dist(ir, deps))
   if (!all(dists %in% c("dnorm", "dt"))) return(link)
-  dvars <- unique(sub("\\[.*$", "", deps))
+  dvars <- unique(vapply(ir$decls[unique(ir$row_decl[deps])], `[[`, character(1), "target"))
   vals <- unlist(lapply(data[intersect(dvars, names(data))], as.numeric))
   s <- stats::sd(vals, na.rm = TRUE)
   if (is.finite(s) && s > 0) signif(s, 3) else link
@@ -117,7 +118,7 @@ indexed_names <- function(code) {
 }
 
 # 補上的先驗：BUGS 文字（向量用迴圈）、要加的常數、給使用者看的說明
-default_priors <- function(code, m, data, vars) {
+default_priors <- function(code, ir, data, vars) {
   roles <- prior_roles(code, vars)
   bad <- names(roles)[roles == "var"]
   if (length(bad) > 0) {
@@ -128,9 +129,8 @@ default_priors <- function(code, m, data, vars) {
   shown <- character()
   extra <- list()
   for (v in vars) {
-    val <- m[[v]]
-    dims <- if (is.null(dim(val))) length(val) else dim(val)
-    u <- prior_scale(m, v, data, link = 3)
+    dims <- ir$vars[[v]]$dims
+    u <- prior_scale(ir, v, data, link = 3)
     role <- roles[[v]]
     rhs <- switch(role,
       sd = sprintf("dpc_sd(%s, 0.01)", format(u)),
@@ -159,7 +159,7 @@ default_priors <- function(code, m, data, vars) {
       shown <- c(shown, sprintf("%s[1:%d] ~ ddirch(rep(1, %d))   # %s", v, dims[1], dims[1], note))
       next
     }
-    if (length(dims) == 1 && dims == 1 && is.null(dim(val))) {
+    if (length(dims) == 1 && dims == 1) {
       lines <- c(lines, sprintf("%s ~ %s", v, rhs))
       shown <- c(shown, sprintf("%s ~ %s   # %s", v, rhs, note))
       next

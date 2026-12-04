@@ -38,7 +38,7 @@
 #' @export
 jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_casewise: needs a jaba_fit from jaba_ml()", call. = FALSE)
-  if (is.null(fit$model$nimble)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
+  if (is.null(fit$model$ir)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
   model <- fit$model
   # adaptive 的配適：格點用建模時的 Laplace 目標函數（atomic 版的目標函數裡沒有 sr 參數）
   model_lap <- model
@@ -89,7 +89,6 @@ unit_table <- function(ul) {
 # marginalize 的離散變數在 f_unit 裡已經加總掉
 unit_grid <- function(model, par, q, max_points, caller) {
   obj <- model$obj
-  m <- model$nimble
   lay <- model$layers
   latent <- c(lay$random, lay$sr)
   if (length(c(latent, lay$marginalize)) == 0) {
@@ -240,7 +239,7 @@ weighted_tape <- function(g, par, w) {
 # H 是加權擬概似的 Hessian（固定格點下的 AD），s_b 是單位 b 的 score
 weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL, max_rounds = 10, tol = 1e-6) {
   t0 <- proc.time()[["elapsed"]]
-  if (is.null(model$nimble)) stop("jaba_ml: `weights` needs a model built from BUGS code", call. = FALSE)
+  if (is.null(model$ir)) stop("jaba_ml: `weights` needs a model built from BUGS code", call. = FALSE)
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
   if (is.null(q)) q <- if (is.null(model$sr_adaptive)) 7 else model$sr_adaptive
   if (q < 2) {
@@ -476,7 +475,6 @@ adaptive_obj <- function(model, par, q) {
   # L 是下三角：單位內排第 k 的元素用到 x_1..x_k，所以每筆資料的格點維度由它用到的元素中排最後的決定。
   # 資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
   # 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
-  m <- model$nimble
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
@@ -516,7 +514,6 @@ adaptive_obj <- function(model, par, q) {
 # L 是下三角，單位內依資料筆數排序後，只依賴排第 k 個元素的資料要在 q^k 個點上計算；
 # 這裡假設 L 是滿的（第 2 輪以後通常如此），所以是上界。資料筆數逐元素算（缺失的作答不算）
 quad_memory_evals <- function(model, q) {
-  m <- model$nimble
   sr <- model$layers$sr
   ul <- unit_labels(model$ir, sr, character(), model$idx)
   elem_dep <- elem_data_counts(model$ir, ul)
@@ -600,7 +597,6 @@ memory_limit_gb <- function(avail = available_memory_gb()) {
 adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   lay <- model$layers
   sr <- lay$sr
-  m <- model$nimble
   ul <- unit_labels(model$ir, sr, character(), model$idx)
   n_unit <- ul$n_unit
   k_sr <- length(ul$elem_unit)
