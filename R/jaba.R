@@ -157,6 +157,17 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one,
     sr_adaptive = sr_adaptive, latent = latent)
   source_info <- list(type = "bugs")
+  # R 內嵌語法（dsl.R）：先翻成 BUGS；integrate() 指定的積分方式當作 latent
+  if (inherits(code, "jaba_dsl")) {
+    tr <- dsl_to_bugs(code, c(constants, data))
+    source_info <- list(type = "dsl", bugs = tr$code)
+    code <- tr$code
+    if (is.null(latent) && length(c(fixed, random, sr, marginalize)) == 0) {
+      latent <- tr$latent
+      # print() 不再說明使用者自己指定積分方式的變數（同 latent = 給的）
+      input$latent <- latent
+    }
+  }
   if (is.character(code)) code <- bugs_text_to_code(code)
   if (inherits(code, "jaba_bugs")) {
     spec <- code
