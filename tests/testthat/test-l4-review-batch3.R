@@ -128,3 +128,18 @@ test_that("derived symmetric matrices list their lower triangle", {
   expect_false("Om[1, 2]" %in% tab$par)
   expect_true("Sig[2, 1]" %in% tab$par)
 })
+
+test_that("original-scale table keeps SEs of other parameters when a SD is at 0", {
+  set.seed(1)
+  g <- rep(1:200, each = 5)
+  x <- rnorm(1000)
+  u <- rnorm(200, 0, 0.5)
+  y <- rbinom(1000, 1, plogis(-1 + 0.5 * x + u[g]))
+  fit <- suppressWarnings(jaba_ml(glmm_code, list(y = y, x = x, g = g, N = 1000, G = 200),
+    latent = list(laplace = "u")))
+  tab <- suppressWarnings(summary(fit, scale = "original"))
+  est <- suppressWarnings(summary(fit))
+  expect_true(is.na(tab$se[tab$par == "tau"]))
+  expect_equal(tab$se[tab$par == "b0"], est$se[est$par == "b0"], tolerance = 1e-6)
+  expect_true(is.finite(tab$se[tab$par == "b1"]))
+})

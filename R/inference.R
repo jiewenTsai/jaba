@@ -74,7 +74,8 @@ delta_core <- function(fit, fun, level = 0.95, strict = TRUE) {
   v <- vcov(fit)
   # 用到的參數（導數不是 0）才需要有共變異；其他參數的 NA 不影響
   used <- which(colSums(abs(jac)) > 0)
-  bad <- used[!vapply(used, \(k) all(is.finite(v[k, used])), logical(1))]
+  # 沒有 SE 的參數看對角線：fit_cov() 把它整列整行設成 NA，所以只看列會把其他參數也算進去
+  bad <- used[!is.finite(diag(v)[used])]
   if (length(bad) > 0 && strict) {
     stop(sprintf(paste0("jaba_delta: `fun` depends on %s, which %s no standard error (see the warnings of ",
       "summary(fit))"), paste(labels[bad], collapse = ", "), if (length(bad) == 1) "has" else "have"), call. = FALSE)

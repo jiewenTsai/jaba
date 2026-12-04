@@ -78,6 +78,13 @@ Workflow additions (nothing renamed; old calls work as before):
   chi-square needs normal outcomes); a posterior-mode search that stopped
   with a small gradient no longer warns.
 
+- `jaba_delta()` and the original-scale table treated every parameter as
+  lacking an SE when one parameter (a SD estimated at 0) had none; now only
+  functions that depend on that parameter lose their SE.
+- `bench/sim_quadrature/`: ADEMP simulation of Laplace, adaptive quadrature
+  (5 and 10 points) and a fixed grid for a logit random intercept with 5 to
+  40 observations per unit.
+
 Internal clean-up (same results; the full test suite is unchanged):
 
 - One per-unit Gauss–Hermite grid (`unit_quadrature()`) for case-wise
