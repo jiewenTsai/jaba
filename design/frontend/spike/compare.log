@@ -1,0 +1,76 @@
+Loading required package: nimble
+nimble version 1.4.1 is loaded.
+For more information on NIMBLE and a User Manual,
+please visit https://R-nimble.org.
+
+Attaching package: ‘nimble’
+
+The following object is masked from ‘package:stats’:
+
+    simulate
+
+The following object is masked from ‘package:base’:
+
+    declare
+
+
+==== 兩個前端的差（自製 - nimble）====
+    model pt joint_jaba   joint_diff laplace_jaba laplace_diff
+    Seeds  1    220.308  0.00000e+00      85.6869  2.84217e-13
+    Seeds  2    175.927 -5.68434e-14      85.6885  1.70530e-13
+    Seeds  3    228.609  0.00000e+00      88.6719 -2.84217e-14
+    Seeds  4    260.803  0.00000e+00      90.1594  0.00000e+00
+    Seeds  5    244.794 -5.68434e-14      86.4569  5.68434e-13
+      HPV  1   6167.064  0.00000e+00     159.7560 -3.44187e-11
+      HPV  2   4534.547  9.09495e-13     159.4637  0.00000e+00
+      HPV  3   9149.146  0.00000e+00     161.0565  0.00000e+00
+      HPV  4  11742.935  1.81899e-12     159.4233 -4.26326e-13
+      HPV  5   6402.590  9.09495e-13     166.8552  5.68434e-14
+ 2PL wide  1   3422.610  1.36424e-12    2597.2541 -4.79758e-10
+ 2PL wide  2   3109.817  4.54747e-13    2168.2741 -1.05501e-09
+ 2PL wide  3   3323.015  9.09495e-13    2498.7595  8.77662e-11
+ 2PL wide  4   3264.176  4.54747e-13    2354.8580 -1.82490e-09
+ 2PL wide  5   3949.128  0.00000e+00    2795.7174  9.09495e-12
+ 2PL long  1   3422.610  0.00000e+00    2597.2541 -4.82032e-10
+ 2PL long  2   3109.817 -4.54747e-13    2168.2741 -1.05274e-09
+ 2PL long  3   3323.015  9.09495e-13    2498.7595  8.32188e-11
+ 2PL long  4   3264.176  0.00000e+00    2354.8580 -1.82490e-09
+ 2PL long  5   3949.128  0.00000e+00    2795.7174  7.73070e-12
+
+最大 |聯合密度差|： 1.82e-12 
+最大 |Laplace 目標差|： 1.82e-09 
+
+==== HPV 的中介表示 ====
+ id  kind target   dist link rows loops          uses
+  1 prior      u dlogis <NA>   13     i              
+  2   det    phi   <NA> <NA>   13     i             u
+  3   lik      Z   dbin <NA>   13     i         phi,N
+  4   lik      Y  dpois <NA>   13     i T,th1,th2,phi
+  5 prior    th1  dnorm <NA>    1                    
+  6 prior    th2  dnorm <NA>    1                    
+
+==== HPV：自製前端產生的 RTMB 程式碼 ====
+function(pars) {
+  .ll <- 0
+  phi <- RTMB::AD(numeric(13))
+  u <- pars[["u"]]
+  th1 <- pars[["th1"]]
+  th2 <- pars[["th2"]]
+  phi[.ix1] <- plogis(u[.ix2])
+  .ll <- .ll + sum(.dens$dlogis(x = u[.ix3], location = 0, scale = 1/1))
+  .ll <- .ll + sum(.dens$dbin(x = Z[.ix4], prob = phi[.ix5], size = N[.ix6]))
+  .ll <- .ll + sum(.dens$dpois(x = Y[.ix7], lambda = T[.ix8] * exp(th1 + th2 * phi[.ix9])))
+  .ll <- .ll + sum(.dens$dnorm(x = th1, mean = 0, sd = 100))
+  .ll <- .ll + sum(.dens$dnorm(x = th2, mean = 0, sd = 100))
+  -.ll
+}
+
+==== 建模式的時間與記憶體（2PL 長格式，20 題）====
+   rows frontend total_sec parse_sec generate_sec tape_sec peak_mb
+  10000   nimble     2.982     2.196        0.285    0.064   451.6
+  10000    spike     0.161     0.031        0.001    0.129   304.2
+  40000   nimble    11.043     7.989        1.212    0.264   501.8
+  40000    spike     0.597     0.077        0.002    0.518   380.8
+ 100000   nimble    28.320    20.341        3.265    0.672   717.2
+ 100000    spike     1.711     0.217        0.002    1.492   542.0
+exit status 0
