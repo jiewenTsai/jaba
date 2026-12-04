@@ -96,7 +96,7 @@ unit_grid <- function(model, par, q, max_points, caller) {
     stop(caller, ": the model has no latent variable (`random`, `sr` or `marginalize`), so it has no units",
       call. = FALSE)
   }
-  ul <- unit_labels(m, latent, lay$marginalize, model$idx)
+  ul <- unit_labels(model$ir, latent, lay$marginalize, model$idx)
   n_unit <- ul$n_unit
   f_unit <- model$make_unit_f(ul$unit_gid, n_unit)
   k_lat <- length(ul$elem_unit)
@@ -377,61 +377,51 @@ gh_rule <- function(q) {
 
 # 單位標記：潛在節點經由確定性節點與資料連起來的群組（union-find）。
 # 從潛在節點沿邊往下傳；資料或外層參數這類隨機節點不往下傳（它們的值是常數）
-unit_labels <- function(m, latent, marginalize, idx) {
-  mp <- m$modelDef$maps
-  n_g <- length(mp$types)
-  is_stoch <- mp$types == "stoch"
-  # 每個潛在變數估計的元素（依參數向量的順序）對應的圖節點
+unit_labels <- function(ir, latent, marginalize, idx) {
+  n_g <- ir_n_rows(ir)
+  # 每個潛在變數估計的元素（依參數向量的順序）所在的列；沒有隨機宣告的元素是 NA
   elem_gid <- integer(0)
   elem_name <- character(0)
   for (v in latent) {
-    nodes <- m$expandNodeNames(v)
-    nodes <- nodes[m$isStoch(nodes)]
-    pos_gid <- integer(0)
-    pos_name <- character(0)
-    for (nd in nodes) {
-      sc <- m$expandNodeNames(nd, returnScalarComponents = TRUE)
-      pos <- node_index(m, v, sc)
-      pos_gid[as.character(pos)] <- m$modelDef$nodeName2GraphIDs(nd)
-      pos_name[as.character(pos)] <- sc
-    }
-    elem_gid <- c(elem_gid, pos_gid[as.character(idx[[v]])])
-    elem_name <- c(elem_name, pos_name[as.character(idx[[v]])])
+    el <- idx[[v]]
+    g <- ir$def[[v]][el] %||% rep(NA_integer_, length(el))
+    g[!is.na(g) & !ir$row_stoch[g]] <- NA_integer_
+    elem_gid <- c(elem_gid, g)
+    elem_name <- c(elem_name, ir_elem_names(ir, v, el))
   }
-  z_gid <- integer(0)
-  if (length(marginalize) > 0) z_gid <- m$modelDef$nodeName2GraphIDs(m$expandNodeNames(marginalize))
-  seeds <- unique(c(elem_gid, z_gid))
-  is_latent <- seq_len(n_g) %in% seeds
-  lab <- rep(NA_integer_, n_g)
-  lab[seeds] <- seeds
+  z_gid <- if (length(marginalize) > 0) ir_var_rows(ir, marginalize) else integer(0)
+  seeds <- unique(c(elem_gid[!is.na(elem_gid)], z_gid))
+  # 標記會傳到的列：潛在列往下，經過決定性列；資料或外層參數這類隨機列收到標記但不往下傳
+  labeled <- logical(n_g)
+  labeled[ir_dependents(ir, seeds)] <- TRUE
+  passes <- labeled & (!ir$row_stoch | seq_len(n_g) %in% seeds)
+  e <- ir$edges[passes[ir$edges$from], , drop = FALSE]
+  # union-find：沿這些邊連起來的列是同一個單位
   parent <- seq_len(n_g)
   find <- function(x) {
     while (parent[x] != x) x <- parent[x]
     x
   }
-  ord <- order(mp$edgesFrom)
-  vf <- mp$edgesFrom[ord]
-  vt <- mp$edgesTo[ord]
-  for (e in seq_along(vf)) {
-    a <- vf[e]
-    if (is.na(lab[a]) || (is_stoch[a] && !is_latent[a])) next
-    b <- vt[e]
-    ra <- find(lab[a])
-    if (is.na(lab[b])) {
-      lab[b] <- ra
-    } else {
-      rb <- find(lab[b])
-      if (ra != rb) parent[rb] <- ra
-    }
+  for (j in seq_len(nrow(e))) {
+    ra <- find(e$from[j])
+    rb <- find(e$to[j])
+    if (ra != rb) parent[rb] <- ra
   }
-  root <- vapply(seq_len(n_g), \(g) if (is.na(lab[g])) NA_real_ else as.numeric(find(lab[g])), numeric(1))
+  root <- rep(NA_real_, n_g)
+  lab_rows <- which(labeled)
+  root[lab_rows] <- vapply(lab_rows, \(g) as.numeric(find(g)), numeric(1))
   # 單位編號依潛在元素出現的順序（每人一個 theta 時，單位 i 就是第 i 人）
   unit_root <- unique(root[c(elem_gid, z_gid)])
   unit_gid <- match(root, unit_root)
-  seed_name <- c(elem_name, m$expandNodeNames(marginalize))
+  z_names <- if (length(marginalize) > 0) {
+    unlist(lapply(z_gid, \(g) ir_row_name(ir, g)))
+  } else {
+    character(0)
+  }
+  seed_name <- c(elem_name, z_names)
   seed_gid <- c(elem_gid, z_gid)
   list(unit_gid = unit_gid, n_unit = length(unit_root), elem_unit = unit_gid[elem_gid], elem_name = elem_name,
-    unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid])
+    elem_gid = elem_gid, unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid])
 }
 
 # 由外層參數 th（可以是 AD）與潛在值 u 組出目標函數的參數清單；有 map 時照因子水準展開
@@ -481,7 +471,7 @@ adaptive_obj <- function(model, par, q) {
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
   mode <- lp[rnd][pos]
   h_sr <- hess[pos, pos]
-  ul <- unit_labels(model$nimble, sr, character(), model$idx)
+  ul <- unit_labels(model$ir, sr, character(), model$idx)
   elems <- split(seq_len(k_sr), ul$elem_unit)
   # L 是下三角：單位內排第 k 的元素用到 x_1..x_k，所以每筆資料的格點維度由它用到的元素中排最後的決定。
   # 資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
@@ -490,7 +480,7 @@ adaptive_obj <- function(model, par, q) {
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
-  elem_dep <- elem_data_counts(m, ul$elem_name)
+  elem_dep <- elem_data_counts(model$ir, ul)
   n_fallback <- 0
   trip <- lapply(elems, \(e) {
     e <- e[order(-elem_dep[e])]
@@ -528,8 +518,8 @@ adaptive_obj <- function(model, par, q) {
 quad_memory_evals <- function(model, q) {
   m <- model$nimble
   sr <- model$layers$sr
-  ul <- unit_labels(m, sr, character(), model$idx)
-  elem_dep <- elem_data_counts(m, ul$elem_name)
+  ul <- unit_labels(model$ir, sr, character(), model$idx)
+  elem_dep <- elem_data_counts(model$ir, ul)
   per_unit <- vapply(split(elem_dep, ul$elem_unit), \(d) {
     d <- sort(d, decreasing = TRUE)
     sum(d * q^seq_along(d))
@@ -538,8 +528,11 @@ quad_memory_evals <- function(model, q) {
 }
 
 # 每個潛在元素（純量節點名稱）直接影響的資料節點數。NA 的作答不是資料，不算
-elem_data_counts <- function(m, elem_name) {
-  vapply(elem_name, \(nd) length(m$getDependencies(nd, dataOnly = TRUE)), numeric(1), USE.NAMES = FALSE)
+elem_data_counts <- function(ir, ul) {
+  vapply(ul$elem_gid, \(g) {
+    if (is.na(g)) return(0)
+    sum(ir$row_obs[ir_dependents(ir, g)])
+  }, numeric(1), USE.NAMES = FALSE)
 }
 
 # 估計前先粗估求積要多少記憶體，超過可用記憶體的一半就警告（TMB 記憶體不夠時不報錯，只回 NaN）。
@@ -608,7 +601,7 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
   lay <- model$layers
   sr <- lay$sr
   m <- model$nimble
-  ul <- unit_labels(m, sr, character(), model$idx)
+  ul <- unit_labels(model$ir, sr, character(), model$idx)
   n_unit <- ul$n_unit
   k_sr <- length(ul$elem_unit)
   uq <- unit_quadrature(mode, hess[pos, pos], ul$elem_unit, n_unit, q)
@@ -792,7 +785,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
   if (check_q && is.finite(fit$nll)) {
     q <- model$sr_adaptive
-    ul <- unit_labels(model$nimble, model$layers$sr, character(), model$idx)
+    ul <- unit_labels(model$ir, model$layers$sr, character(), model$idx)
     dim_u <- max(tabulate(ul$elem_unit))
     # 二維以上時點數是 (2q)^d，記憶體吃不消（2 維 GRM 的 20 × 20 點已超過 20 GB）：只在一維時加倍重估，
     # 二維時改用一半的點數比較，差很多就提醒

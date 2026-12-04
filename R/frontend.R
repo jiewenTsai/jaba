@@ -67,7 +67,7 @@ stoch_unobserved <- function(m, v) {
 discrete_latent_dists <- c("dcat", "dbern")
 
 # 自動分層。回傳 fixed、random、sr、marginalize、log_par、pd_par、sr_adaptive 與說明用的 auto
-auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
+auto_layers <- function(m, ir, data_names, latent, bayes, sr_points = 10) {
   unknown <- unknown_vars(m, data_names)
   bad <- setdiff(latent, m$getVarNames(includeLogProb = FALSE))
   if (length(bad) > 0) {
@@ -107,7 +107,7 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
       node_index(m, v, sc)
     })
     unit_dim <- function(vars) {
-      ul <- unit_labels(m, vars, marginalize, idx[vars])
+      ul <- unit_labels(ir, vars, marginalize, idx[vars])
       max(tabulate(ul$elem_unit))
     }
     # 分層規則（RTMB 心計引擎的規則）：每單位資訊少的（每人的 theta）用求積，資訊多的（題目、學校、評分者）
@@ -126,10 +126,10 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     # 潛在變數，被拆成兩種方法，求積的重新置中會失敗（Blimp 6.12：梯度 1e11、-logLik 錯）。
     # 這時把 s 也交給 Laplace，重複到沒有變動
     per_unit <- function(vars, s) {
-      ul <- unit_labels(m, vars, marginalize, idx[vars])
+      ul <- unit_labels(ir, vars, marginalize, idx[vars])
       max(tabulate(ul$elem_unit[seq_along(idx[[s]])]))
     }
-    n_unit_of <- function(vars) unit_labels(m, vars, marginalize, idx[vars])$n_unit
+    n_unit_of <- function(vars) unit_labels(ir, vars, marginalize, idx[vars])$n_unit
     repeat {
       moved <- character()
       for (v in random) {

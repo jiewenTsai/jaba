@@ -18,7 +18,7 @@ nobs.jaba_fit <- function(object, ...) {
   lay <- model$layers
   latent <- c(lay$random, lay$sr)
   if (length(c(latent, lay$marginalize)) > 0) {
-    ul <- unit_labels(m, latent, lay$marginalize, model$idx)
+    ul <- unit_labels(model$ir, latent, lay$marginalize, model$idx)
     return(as.integer(ul$n_unit))
   }
   as.integer(length(m$getNodeNames(dataOnly = TRUE)))

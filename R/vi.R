@@ -130,7 +130,7 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
     stop("jaba_vi: the names vi_m, vi_logd and vi_off are used internally; rename those variables", call. = FALSE)
   }
   psi0 <- if (is.null(start)) obj$par else start
-  ul <- unit_labels(m, latent, lay$marginalize, model$idx)
+  ul <- unit_labels(model$ir, latent, lay$marginalize, model$idx)
   elem_unit <- ul$elem_unit
   k <- length(elem_unit)
   dims <- tabulate(elem_unit, ul$n_unit)
@@ -312,23 +312,29 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
 # 3 = 其他用到潛在元素的項，NA = 不含潛在變數。回傳 NULL 表示不分類（全部用乘積規則）
 vi_node_plan <- function(model, ul, latent) {
   if (length(model$layers$marginalize) > 0 || isTRUE(model$bayes) || is.null(model$make_unit_f)) return(NULL)
-  m <- model$nimble
-  mp <- m$modelDef$maps
-  n_g <- length(mp$types)
-  # 每個節點用到幾個潛在元素：從每個元素往下找到下一層隨機節點（含自己的宣告節點）
+  ir <- model$ir
+  n_g <- ir_n_rows(ir)
+  # 每列用到幾個潛在元素：從每個元素往下找到下一層隨機列（含自己的列）。
+  # 從元素本身出發（讀到這個元素的列），不從它所在的列出發：z[i, 1:2] 是一列，但 z[i, 1] 只被一部分的項讀到
+  elem_var <- rep(latent, lengths(model$idx[latent]))
+  elem_el <- unlist(model$idx[latent], use.names = FALSE)
   n_dep <- integer(n_g)
-  for (nd in ul$elem_name) {
-    ids <- unique(m$getDependencies(nd, stochOnly = TRUE, returnType = "ids"))
+  for (e in seq_along(elem_var)) {
+    readers <- ir_var_readers(ir, elem_var[e], elem_el[e])
+    ids <- ir_dependents(ir, integer(), first = readers, stoch_only = TRUE)
+    own <- ul$elem_gid[e]
+    if (!is.na(own)) ids <- union(own, ids)
     n_dep[ids] <- n_dep[ids] + 1L
   }
   cls <- rep(NA_integer_, n_g)
   cls[n_dep == 1] <- 1L
   multi <- which(n_dep > 1)
+  target_of <- vapply(ir$decls, `[[`, character(1), "target")
   for (g in multi) {
-    nm <- mp$graphID_2_nodeName[g]
     quad <- FALSE
-    if (!m$isData(nm) && grepl("^dm?norm", m$getDistribution(nm))) {
-      par_vars <- sub("\\[.*$", "", m$getParents(nm, stochOnly = TRUE))
+    dist <- ir$decls[[ir$row_decl[g]]]$distributionName
+    if (!ir$row_obs[g] && grepl("^dm?norm", dist)) {
+      par_vars <- target_of[ir$row_decl[ir_stoch_parents(ir, g)]]
       quad <- !any(par_vars %in% latent)
     }
     cls[g] <- if (quad) 2L else 3L
@@ -338,7 +344,7 @@ vi_node_plan <- function(model, ul, latent) {
 
 # 磁帶大小粗估：每次模式計算的位元組數約為隨機節點數乘 1.5 KB（同 quad_memory_estimate() 沒有 Laplace 層時）
 vi_memory_gb <- function(model, n_eval) {
-  n_stoch <- sum(model$nimble$modelDef$maps$types == "stoch")
+  n_stoch <- sum(model$ir$row_stoch)
   n_eval * n_stoch * 1500 / 2^30
 }
 

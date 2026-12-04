@@ -191,6 +191,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
       priors_added <- dp$shown
     }
     m <- nimble_model$m
+    ir_auto <- nimble_ir(m, c(constants, data))
     if (is.list(latent)) {
       ok <- c("sr", "random", "marginalize")
       # 別名：印出來的方法名稱也可以用（laplace、sum、grid、quadrature）
@@ -207,12 +208,12 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
         stop(paste0("jaba: a list `latent` must be named by method: list(quadrature = ..., grid = ..., ",
           "laplace = ..., sum = ...) (or sr = fixed grid, random = Laplace, marginalize = sum)"), call. = FALSE)
       }
-      auto <- auto_layers(m, names(data), unlist(latent, use.names = FALSE), bayes)
+      auto <- auto_layers(m, ir_auto, names(data), unlist(latent, use.names = FALSE), bayes)
       user_all <- unlist(latent, use.names = FALSE)
       auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
       if (!want_quad) auto$sr_adaptive <- NULL
     } else {
-      auto <- auto_layers(m, names(data), as.character(latent), bayes)
+      auto <- auto_layers(m, ir_auto, names(data), as.character(latent), bayes)
     }
     fixed <- auto$fixed
     random <- auto$random
@@ -311,7 +312,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
     bounds[[b]] <- rep_len(val, n_par)
   }
-  model <- structure(list(obj = br$obj, nimble = br$model, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
+  model <- structure(list(obj = br$obj, nimble = br$model, ir = br$ir, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),

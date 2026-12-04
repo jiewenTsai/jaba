@@ -1,4 +1,4 @@
-# 程式產生：nimble 的宣告（declInfo）→ 向量化的 RTMB 程式文字
+# 程式產生：中介表示的宣告（R/ir.R）→ 向量化的 RTMB 程式文字
 
 # 式子裡有沒有範圍索引（1:K）或非逐元素函數
 expr_vectorizable <- function(e) {
@@ -118,19 +118,9 @@ scc_topo <- function(n, from, to) {
   rev(comps)
 }
 
-# 宣告實際展開的索引變數名稱（lifted 純量節點會繼承迴圈情境，但沒有展開的索引）
-decl_index_names <- function(d) {
-  um <- d$unrolledIndicesMatrix
-  if (NCOL(um) == 0 || NROW(um) == 0) return(character(0))
-  nm <- vapply(d$indexVariableExprs, deparse, character(1))
-  if (!is.null(colnames(um))) return(intersect(nm, colnames(um)))
-  nm[seq_len(min(length(nm), ncol(um)))]
-}
-index_col <- function(d, ix) {
-  um <- d$unrolledIndicesMatrix
-  if (!is.null(colnames(um))) return(match(ix, colnames(um)))
-  match(ix, decl_index_names(d))
-}
+# IR 宣告的迴圈索引名稱與它在格點（d$grid）裡的欄
+decl_index_names <- function(d) d$index_names
+index_col <- function(d, ix) match(ix, colnames(d$grid))
 
 # ---- dcat 向量化：x 是資料、prob 是 v[..., a:b]（恰好一個範圍索引）----
 # log p(x) = log v[..., x] − log Σ_k v[..., k]；向量化後是一行，不再逐列
@@ -210,7 +200,7 @@ eval_index_expr <- function(e, env) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], eval_index_expr, env = env)))
 }
 
-mvn_group_plan <- function(d, value, gids, mp, cenv) {
+mvn_group_plan <- function(d, value, rows, cenv) {
   if (!identical(d$distributionName, "dmnorm")) return(NULL)
   x <- d$targetExpr
   if (!is.call(x) || !identical(x[[1]], as.name("["))) return(NULL)
@@ -218,11 +208,10 @@ mvn_group_plan <- function(d, value, gids, mp, cenv) {
   drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
   args <- args[!drop]
   idx_names <- decl_index_names(d)
-  rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
   plan <- tryCatch({
-    lapply(seq_along(gids), \(r) {
+    lapply(seq_along(rows), \(r) {
       env <- new.env(parent = cenv)
-      for (ix in idx_names) assign(ix, d$unrolledIndicesMatrix[rows[r], index_col(d, ix)], envir = env)
+      for (ix in idx_names) assign(ix, d$grid[rows[r], index_col(d, ix)], envir = env)
       arg_r <- lapply(args, eval_index_expr, env = env)
       x_idx <- lapply(as.list(x)[-(1:2)], \(ix) as.integer(eval(ix, env)))
       list(key = paste(deparse(arg_r, width.cutoff = 500), collapse = ""), args = arg_r, x_idx = x_idx)
@@ -442,21 +431,19 @@ subst_range <- function(e) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_range)))
 }
 
-marg_setup <- function(m, mp, decls, z) {
-  z_nodes <- m$expandNodeNames(z)
-  z_gid <- m$modelDef$nodeName2GraphIDs(z_nodes)
-  z_decl <- unique(mp$graphID_2_declID[z_gid])
+marg_setup <- function(ir, z) {
+  decls <- ir$decls
+  z_gid <- ir_var_rows(ir, z)
+  z_decl <- unique(ir$row_decl[z_gid])
   if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
   dz <- decls[[z_decl]]
   multi <- identical(dz$distributionName, "dbern")
   if (!multi && !identical(dz$distributionName, "dcat")) {
     stop("marginalize: ", z, " must be dcat() (one class per unit) or dbern() (several binary attributes per unit)")
   }
-  # 組別編號 = z 宣告的展開列順序
-  z_row <- mp$graphID_2_unrolledIndicesMatrixRow[z_gid]
-  z_gid <- z_gid[order(z_row)]
-  z_row <- sort(z_row)
-  n_gid <- length(mp$types)
+  # 組別編號 = z 宣告的展開列順序（列編號已依列順序排好）
+  z_row <- z_gid - ir$gid0[z_decl]
+  n_gid <- ir_n_rows(ir)
   label <- rep(NA_integer_, n_gid)
   state_tab <- NULL
   attr_of <- NULL
@@ -469,7 +456,7 @@ marg_setup <- function(m, mp, decls, z) {
     if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
       stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
     }
-    um <- dz$unrolledIndicesMatrix[z_row, , drop = FALSE]
+    um <- dz$grid[z_row, , drop = FALSE]
     unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
     attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
     n_attr <- length(unique(attr_of))
@@ -484,28 +471,34 @@ marg_setup <- function(m, mp, decls, z) {
     dimnames(state_tab) <- NULL
     n_class <- nrow(state_tab)
   } else {
-    n_class <- length(m$getParam(z_nodes[1], "prob"))
+    # 類別數 = prob 在第一列的長度
+    env <- list2env(c(ir$inputs, ir$values), parent = list2env(vec_fun, parent = baseenv()))
+    prob <- as.list(dz$valueExpr)[["prob"]]
+    n_class <- length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env))
     label[z_gid] <- seq_along(z_gid)
   }
-  ord <- order(mp$edgesFrom)
-  vf <- mp$edgesFrom[ord]
-  vt <- mp$edgesTo[ord]
-  is_stoch <- mp$types == "stoch"
-  for (e in seq_along(vf)) {
-    a <- vf[e]
-    if (is.na(label[a])) next
-    if (is_stoch[a] && !(a %in% z_gid)) next
-    b <- vt[e]
-    if (!is.na(label[b]) && label[b] != label[a]) {
-      stop("marginalize: node ", mp$graphID_2_nodeName[b], " depends on more than one ", z, "[i]")
+  # 從 z 的列往下標記組別：經過決定性列繼續傳，遇到其他隨機列就停；一列收到兩個不同組別就報錯
+  child <- ir_adjacency(ir, "down")
+  frontier <- z_gid
+  while (length(frontier) > 0) {
+    to <- unlist(child[frontier], use.names = FALSE)
+    from <- rep(frontier, lengths(child[frontier]))
+    la <- label[from]
+    n_lab <- tapply(la, to, \(x) length(unique(x)))
+    clash <- c(to[!is.na(label[to]) & label[to] != la], as.integer(names(n_lab)[n_lab > 1]))
+    if (length(clash) > 0) {
+      stop("marginalize: node ", ir_row_name(ir, clash[1]), " depends on more than one ", z, "[i]")
     }
-    label[b] <- label[a]
+    new <- is.na(label[to])
+    label[to[new]] <- la[new]
+    fresh <- unique(to[new])
+    frontier <- fresh[!ir$row_stoch[fresh]]
   }
   labeled <- which(!is.na(label))
-  block_decl <- setdiff(unique(mp$graphID_2_declID[labeled]), c(0, z_decl))
+  block_decl <- setdiff(unique(ir$row_decl[labeled]), z_decl)
   for (k in block_decl) {
     d <- decls[[k]]
-    if (d$type == "stoch" && anyNA(label[d$graphIDs])) {
+    if (d$type == "stoch" && anyNA(label[ir_decl_rows(ir, k)])) {
       stop("marginalize: declaration mixes rows with and without ", z, ": ", deparse(d$code)[1])
     }
   }

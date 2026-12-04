@@ -45,9 +45,10 @@ test_that("hierarchical and discrete unknowns become latent, hyperparameters sta
     s ~ dunif(0, 10)
     tau ~ dgamma(1, 1)
   })
-  m <- make_nimble_model(code, list(N = 4, G = 2, g = c(1, 1, 2, 2), alpha = c(1, 1)), list(y = c(1, 2, 3, 4)),
-    list())$m
-  lay <- auto_layers(m, "y", character(), bayes = FALSE)
+  consts <- list(N = 4, G = 2, g = c(1, 1, 2, 2), alpha = c(1, 1))
+  dat <- list(y = c(1, 2, 3, 4))
+  m <- make_nimble_model(code, consts, dat, list())$m
+  lay <- auto_layers(m, nimble_ir(m, c(consts, dat)), "y", character(), bayes = FALSE)
   expect_setequal(lay$fixed, c("pi", "mu", "s", "tau"))
   expect_equal(lay$marginalize, "z")
   expect_equal(lay$log_par, "tau")

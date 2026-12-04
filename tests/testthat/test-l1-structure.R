@@ -175,10 +175,10 @@ test_that("sr memory estimate counts data per unit and random elements touched",
   md <- jaba(code, data = list(y = y), constants = list(P = 20, J = 5),
     inits = list(mu = 0, b = rep(0, 5), theta = rep(0, 20)), fixed = "mu", random = "b", sr = "theta",
     sr_grid = seq(-6, 6, 0.2))
-  est_gb <- jaba:::sr_memory_gb(md$nimble, "theta", "b", seq(-6, 6, 0.2))
+  est_gb <- jaba:::sr_memory_gb(md$ir, "theta", "b", seq(-6, 6, 0.2))
   # 20 個 θ × 60 個格點 × (5 筆資料 + 5²) × 280 bytes
   expect_equal(est_gb, 20 * 60 * (5 + 25) * 280 / 1024^3)
-  expect_equal(jaba:::sr_memory_gb(md$nimble, "theta", character(), seq(-6, 6, 0.2)), 0)
+  expect_equal(jaba:::sr_memory_gb(md$ir, "theta", character(), seq(-6, 6, 0.2)), 0)
 })
 
 test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error", {

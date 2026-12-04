@@ -9,59 +9,35 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # sr_grid：一個格點向量（所有 sr 變數共用），或以變數名稱命名的格點清單
   # integrate：直接給 MakeADFun 的 integrate 清單（例如 TMB::SR(1:K, discrete = TRUE)），會覆蓋 sr_grid
   # nimble_model：jaba() 自動分層時已經建好的 nimble 模式（list(m =, sec =)），不再重建
+  # 模式描述只讀中介表示（R/ir.R）。過渡期由 nimble 的剖析結果轉過來（nimble_ir()）
   if (is.null(nimble_model)) nimble_model <- make_nimble_model(code, constants, data, inits)
   m <- nimble_model$m
   sec_parse <- nimble_model$sec
-  check_layers(m, data, fixed, random, sr, marginalize, log_par, pd_par)
-  check_missing(m, data, c(fixed, random, sr, marginalize))
+  t_ir <- proc.time()[["elapsed"]]
+  ir <- nimble_ir(m, c(constants, data))
+  sec_parse <- sec_parse + proc.time()[["elapsed"]] - t_ir
+  check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
+  check_missing(ir, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
-  mp <- m$modelDef$maps
-  decls <- m$modelDef$declInfo
+  decls <- ir$decls
   n_decl <- length(decls)
   vars_est <- c(fixed, random, sr)
-  stoch <- lapply(setNames(vars_est, vars_est), \(v) {
-    nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
-    # 部分觀測的變數（缺失的共變數放 random／sr）：只有缺失的元素是參數，觀測到的照資料
-    nd[m$isStoch(nd) & !m$isData(nd)]
-  })
-  idx <- lapply(setNames(vars_est, vars_est), \(v) {
-    if (length(stoch[[v]]) > 0) return(node_index(m, v, stoch[[v]]))
-    # 沒有先驗宣告的外層參數：全部元素都估計，但扣掉有確定性宣告的元素（例如 mi[1] <- 0，mi[2] 估計）
-    all_idx <- node_index(m, v, v)
-    nd <- m$expandNodeNames(v, returnScalarComponents = TRUE)
-    det <- nd[m$isDeterm(nd)]
-    if (length(det) == 0) all_idx else setdiff(all_idx, node_index(m, v, det))
-  })
-  calc_nodes <- m$getDependencies(vars_est)
-  if (!bayes) calc_nodes <- setdiff(calc_nodes, m$expandNodeNames(fixed))
-  calc_gid <- m$modelDef$nodeName2GraphIDs(calc_nodes)
+  # 估計的元素（變數內行優先的位置）
+  idx <- lapply(setNames(vars_est, vars_est), \(v) ir_est_elems(ir, v))
+  # 估計的隨機元素所在的列
+  est_rows <- unlist(lapply(vars_est, \(v) {
+    r <- ir$def[[v]][idx[[v]]]
+    r[!is.na(r) & ir$row_stoch[r]]
+  }), use.names = FALSE)
+  calc <- logical(ir_n_rows(ir))
+  calc[ir_var_dependents(ir, vars_est)] <- TRUE
+  if (!bayes) calc[ir_var_rows(ir, fixed)] <- FALSE
 
-  # 宣告之間的邊
-  # declID 0 的頂點是多變量節點的元素（如 Q[p, j, 1:3] 的 Q[1, 1, 2]）或只在右邊出現的量；
-  # 把經過它們的邊接起來：上游宣告 → 元素 → 下游宣告，變成上游宣告 → 下游宣告
-  decl_of <- mp$graphID_2_declID
-  decl_of[!is.na(decl_of) & decl_of == 0] <- NA
-  vf <- mp$edgesFrom
-  vt <- mp$edgesTo
-  for (pass in 1:5) {
-    open_v <- unique(vf[is.na(decl_of[vf])])
-    if (length(open_v) == 0) break
-    into <- vt %in% open_v
-    parents <- split(vf[into], vt[into])
-    out <- vf %in% open_v
-    if (!any(out)) break
-    new_from <- unlist(lapply(seq_along(vf)[out], \(e) parents[[as.character(vf[e])]]))
-    new_to <- unlist(lapply(seq_along(vf)[out], \(e) rep(vt[e], length(parents[[as.character(vf[e])]]))))
-    vf <- c(vf[!out], new_from)
-    vt <- c(vt[!out], new_to)
-  }
-  e_from <- decl_of[vf]
-  e_to <- decl_of[vt]
-  keep <- !is.na(e_from) & !is.na(e_to)
-  e_from <- e_from[keep]
-  e_to <- e_to[keep]
+  # 宣告之間的邊（列層級的邊對應到宣告；同一宣告內的邊是自我遞迴）
+  e_from <- ir$row_decl[ir$edges$from]
+  e_to <- ir$row_decl[ir$edges$to]
   self_ref <- unique(e_from[e_from == e_to])
-  cross <- e_from != e_to
+  cross <- e_from != e_to & !duplicated(e_from * (n_decl + 1) + e_to)
   comps <- scc_topo(n_decl, e_from[cross], e_to[cross])
 
   # 使用者用 jaba_register() 加的分配與函數覆蓋內建的
@@ -78,21 +54,21 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 逐項的 log-sum-exp（向量化版，見 expand_ranges）：每個引數是一個向量，逐元素相加
   assign(".lse_n", function(...) Reduce(RTMB::logspace_add, list(...)), envir = cenv)
   for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
-  for (nm in names(data)) assign(nm, m[[nm]], envir = cenv)
+  for (nm in names(data)) assign(nm, ir$values[[nm]] %||% data[[nm]], envir = cenv)
 
   # 邊際化的離散索引節點
   mz <- NULL
   if (length(marginalize) > 1) stop("marginalize: one variable at a time for now")
   if (length(marginalize) == 1) {
     if (marginalize %in% vars_est) stop("marginalize: ", marginalize, " must not be in fixed/random/sr")
-    mz <- marg_setup(m, mp, decls, marginalize)
+    mz <- marg_setup(ir, marginalize)
     # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰。
     # 實測（2 類 GMM，隨機截距與斜率放 random）：-logLik 多 170，參數也錯，而且沒有任何警告。
     # sr 沒有這個問題（格點加總對混合一樣準），所以只擋 random
     # 用圖的相依性判斷（經過中間的確定性節點也算；也包括影響 z 先驗的情形）
     lap_in_block <- Filter(\(v) {
-      deps <- m$getDependencies(m$expandNodeNames(v), self = FALSE)
-      any(!is.na(mz$label[m$modelDef$nodeName2GraphIDs(deps)]))
+      deps <- ir_var_dependents(ir, v, self = FALSE)
+      any(!is.na(mz$label[deps]))
     }, random)
     if (length(lap_in_block) > 0) {
       stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
@@ -104,12 +80,13 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   in_block <- function(kk) !is.null(mz) && kk %in% mz$block_decl
   # 一個宣告要用的節點：一般只取 calc_nodes 裡的；邊際化區塊內全取（給定 z 時它們不再是常數）
   # 不是資料、也不估計的隨機節點（例如資料裡的 NA）積分為 1，不算
-  keep_gid <- m$modelDef$nodeName2GraphIDs(c(m$getNodeNames(dataOnly = TRUE), unlist(stoch)))
+  keep_row <- ir$row_obs
+  keep_row[est_rows] <- TRUE
   decl_gids <- function(kk) {
-    g <- decls[[kk]]$graphIDs
+    g <- ir_decl_rows(ir, kk)
     if (decls[[kk]]$type != "stoch") return(g)
-    if (!in_block(kk)) g <- g[g %in% calc_gid]
-    g[g %in% keep_gid]
+    if (!in_block(kk)) g <- g[calc[g]]
+    g[keep_row[g]]
   }
 
   chol_map <- lifted_chol_map(decls)
@@ -218,10 +195,10 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       if (blk) value <- subst_marg(value, mz)
       is_dcat <- identical(d$distributionName, "dcat")
       dcat_dens <- NULL
-      if (single && is_dcat && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
+      if (single && is_dcat && all(ir$row_obs[gids])) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
       # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
       is_ord <- d$distributionName %in% c("dordlogit", "dordprobit")
-      if (single && is_ord && all(m$isData(mp$graphID_2_nodeName[gids]))) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
+      if (single && is_ord && all(ir$row_obs[gids])) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
       st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
       value_parts <- if (!is.null(dcat_dens)) {
         if (is_ord) as.list(dcat_dens)[-1] else list(dcat_dens)
@@ -235,16 +212,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       lev_plan <- NULL
       if (!vec_ok && !blk && length(comp) == 1 && comp %in% self_ref && d$type == "determ" && parts_vec &&
           length(gids) > 1) {
-        lev_plan <- row_levels(gids, vf, vt)
+        lev_plan <- ir_row_levels(ir, gids)
         if (max(lev_plan) > 100) lev_plan <- NULL
       }
       if (!is.null(lev_plan)) {
         n_vec <- n_vec + 1
-        rows_all <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+        rows_all <- gids - ir$gid0[k]
         line <- character(0)
         for (lev in sort(unique(lev_plan))) {
           sub <- list()
-          um <- d$unrolledIndicesMatrix[rows_all[lev_plan == lev], , drop = FALSE]
+          um <- d$grid[rows_all[lev_plan == lev], , drop = FALSE]
           for (ix in idx_names) {
             cname <- sprintf(".i%d_%s_L%d", k, ix, lev)
             assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
@@ -255,9 +232,9 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       } else if (vec_ok) {
         n_vec <- n_vec + 1
         sub <- list()
-        rows <- mp$graphID_2_unrolledIndicesMatrixRow[gids]
+        rows <- gids - ir$gid0[k]
         if (length(idx_names) > 0) {
-          um <- d$unrolledIndicesMatrix[rows, , drop = FALSE]
+          um <- d$grid[rows, , drop = FALSE]
           for (ix in idx_names) {
             cname <- sprintf(".i%d_%s", k, ix)
             assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
@@ -272,7 +249,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         }
         if (!blk && unit_mode && d$type == "stoch") assign(g_name, unit_matrix(gids), envir = cenv)
         line <- paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " ")
-      } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids, mp, cenv))) {
+      } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids - ir$gid0[k], cenv))) {
         # 多變量常態分組：參數式子相同的列一次算
         n_vec <- n_vec + 1
         ukeys <- unique(mvn$keys)
@@ -301,15 +278,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           }
         }
       } else {
-        # 逐列：把分量內所有宣告的節點依圖順序排好
+        # 逐列：把分量內所有宣告的列依拓撲順序排好
         n_row <- n_row + 1
         tab <- do.call(rbind, lapply(comp, \(kk) {
           g <- decl_gids(kk)
           if (length(g) == 0) return(NULL)
-          data.frame(gid = g, decl = kk, row = mp$graphID_2_unrolledIndicesMatrixRow[g])
+          data.frame(gid = g, decl = kk, row = g - ir$gid0[kk])
         }))
         if (is.null(tab)) next
-        tab <- tab[order(tab$gid), ]
+        tab <- tab[ir_topo_order(ir, tab$gid), ]
         if (blk) tab$grp <- mz$label[tab$gid]
         if (unit_mode) tab$unit <- unit_gid[tab$gid]
         tname <- sprintf(".rows%d", ci)
@@ -318,7 +295,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           dd <- decls[[kk]]
           inames <- decl_index_names(dd)
           set_idx <- vapply(inames, \(ix) sprintf("%s <- .um%d[.r, %dL]", ix, kk, index_col(dd, ix)), character(1))
-          if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$unrolledIndicesMatrix, envir = cenv)
+          if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$grid, envir = cenv)
           body <- paste(c(set_idx, paste(deparse(stmt_row(dd, if (blk) "grp_row" else if (unit_mode) "unit_row" else "ll"), width.cutoff = 500),
             collapse = " ")), collapse = "; ")
           sprintf("if (.k == %dL) { %s }", kk, body)
@@ -331,14 +308,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
 
     # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
-    lines <- c(lines, censor_lines(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
+    lines <- c(lines, censor_lines(ir, chol_map, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
     if (!is.null(mz)) {
       dz <- decls[[mz$z_decl]]
       sub <- list()
-      z_rows <- mp$graphID_2_unrolledIndicesMatrixRow[mz$z_gid]
+      z_rows <- mz$z_gid - ir$gid0[mz$z_decl]
       for (ix in decl_index_names(dz)) {
         cname <- sprintf(".iz_%s", ix)
-        assign(cname, as.integer(dz$unrolledIndicesMatrix[z_rows, index_col(dz, ix)]), envir = cenv)
+        assign(cname, as.integer(dz$grid[z_rows, index_col(dz, ix)]), envir = cenv)
         sub[[ix]] <- as.name(cname)
       }
       if (isTRUE(mz$multi)) {
@@ -367,7 +344,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           ".pz_tot <- Reduce(`+`, .pz)")
         start_line <- "  .lzk <- log(.pz[[.kz]]) - log(.pz_tot)"
       }
-      mask <- marg_mask(m, mp, mz, data)
+      mask <- marg_mask(ir, mz, data)
       if (!is.null(mask)) {
         assign(".zmask", mask, envir = cenv)
         start_line <- c(start_line, "  .lzk <- .lzk + .zmask[, .kz]")
@@ -399,12 +376,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   n_row <- gl$n_row
 
   # 參數寫入與 AD 初始化
-  model_vars <- setdiff(m$getVarNames(includeLogProb = FALSE), setdiff(names(data), vars_est))
+  model_vars <- setdiff(names(ir$vars), setdiff(names(data), vars_est))
   # 只出現在右邊、沒有宣告的名稱（例如 pi）不是模式變數：不要初始化成 0，讓它從環境取值
   target_vars <- unique(vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1)))
   model_vars <- intersect(model_vars, union(target_vars, vars_est))
   init_vals <- lapply(setNames(model_vars, model_vars), \(v) {
-    x <- m[[v]]
+    x <- ir$values[[v]]
     x[is.na(x)] <- 0
     x
   })
@@ -420,9 +397,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   head_lines <- vapply(model_vars, \(v) sprintf("%s <- RTMB::AD(.init[[\"%s\"]])", v, v), character(1))
   # 正定矩陣參數：每個多變量節點一段
   pd_info <- lapply(setNames(pd_par, pd_par), \(v) {
-    nodes <- m$expandNodeNames(v)
-    lapply(nodes, \(nd) {
-      pos <- node_index(m, v, m$expandNodeNames(nd, returnScalarComponents = TRUE))
+    lapply(ir_node_elems(ir, v), \(pos) {
       p <- round(sqrt(length(pos)))
       lt <- which(lower.tri(diag(p), diag = TRUE))
       list(pos = pos, p = p, lt = lt, dg = which(lt %in% ((seq_len(p) - 1) * (p + 1) + 1)))
@@ -433,9 +408,10 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
   # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
   simplex_par <- Filter(\(v) {
-    nd <- m$expandNodeNames(v)
-    nd <- nd[m$isStoch(nd)]
-    length(nd) > 0 && all(vapply(nd, m$getDistribution, character(1)) == "ddirch")
+    rows <- ir_var_rows(ir, v)
+    rows <- rows[ir$row_stoch[rows]]
+    dists <- vapply(unique(ir$row_decl[rows]), \(k) decls[[k]]$distributionName, character(1))
+    length(rows) > 0 && all(dists == "ddirch")
   }, setdiff(fixed, pd_par))
   bad_log <- intersect(simplex_par, log_par)
   if (length(bad_log) > 0) {
@@ -444,11 +420,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
   bad_map <- intersect(simplex_par, names(map))
   if (length(bad_map) > 0) stop("jaba: `map` is not supported for the ddirch() parameter `", bad_map[1], "`", call. = FALSE)
-  sx_info <- lapply(setNames(simplex_par, simplex_par), \(v) {
-    nodes <- m$expandNodeNames(v)
-    nodes <- nodes[m$isStoch(nodes)]
-    lapply(nodes, \(nd) node_index(m, v, m$expandNodeNames(nd, returnScalarComponents = TRUE)))
-  })
+  sx_info <- lapply(setNames(simplex_par, simplex_par), \(v) ir_node_elems(ir, v, stoch_only = TRUE))
   assign(".sx", sx_info, envir = cenv)
   par_lines <- vapply(vars_est, \(v) {
     if (v %in% simplex_par) {
@@ -493,7 +465,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   par0 <- lapply(setNames(vars_est, vars_est), \(v) {
     if (v %in% simplex_par) {
       th <- unlist(lapply(sx_info[[v]], \(pos) {
-        p <- as.numeric(m[[v]])[pos]
+        p <- as.numeric(ir$values[[v]])[pos]
         if (anyNA(p) || any(p <= 0)) {
           stop("jaba: `", v, "` (ddirch) needs positive starting values in `inits`", call. = FALSE)
         }
@@ -503,7 +475,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
     if (v %in% pd_par) {
       th <- unlist(lapply(pd_info[[v]], \(bi) {
-        mat <- matrix(as.numeric(m[[v]])[bi$pos], bi$p, bi$p)
+        mat <- matrix(as.numeric(ir$values[[v]])[bi$pos], bi$p, bi$p)
         low <- t(chol(mat))
         out <- low[bi$lt]
         out[bi$dg] <- log(out[bi$dg])
@@ -511,15 +483,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       }))
       return(th)
     }
-    x <- as.numeric(m[[v]])[idx[[v]]]
+    x <- as.numeric(ir$values[[v]])[idx[[v]]]
     # random 與 sr 沒給 inits 時從 0 開始（內層每次評估都會重新找眾數或加總）
     if (v %in% c(random, sr)) x[is.na(x)] <- 0
     if (v %in% log_par) log(x) else x
   })
   check_start(par0, log_par)
   # sr_adaptive：先用 Laplace 錄帶，jaba_ml() 再換成適應性 Gauss–Hermite（見 adaptive_obj()）
-  check_latent_support(m, sr, random, sr_grid, sr_adaptive)
-  if (is.null(integrate) && !sr_adaptive) check_sr_memory(m, sr, random, sr_grid)
+  check_latent_support(ir, sr, random, sr_grid, sr_adaptive)
+  if (is.null(integrate) && !sr_adaptive) check_sr_memory(ir, sr, random, sr_grid)
   integ <- NULL
   if (length(sr) > 0 && !sr_adaptive) {
     grids <- lapply(setNames(sr, sr), \(v) sr_grid_of(sr_grid, v))
@@ -550,26 +522,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines), "  .llu", "}")
     eval(parse(text = txt), envir = cenv)
   }
-  list(obj = obj, model = m, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
-    sec_tape = sec_tape, n_nodes = length(calc_nodes), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
-}
-
-# 同一個宣告內的相依深度：沒有同宣告父節點的列在第 1 層，其餘是父節點最深一層 + 1。
-# nimble 的 graphID 依拓撲排序，所以邊照起點由小到大處理一次就夠
-row_levels <- function(gids, vf, vt) {
-  inside <- vf %in% gids & vt %in% gids
-  ef <- vf[inside]
-  et <- vt[inside]
-  ord <- order(ef)
-  ef <- ef[ord]
-  et <- et[ord]
-  pos_f <- match(ef, gids)
-  pos_t <- match(et, gids)
-  lev <- rep(1L, length(gids))
-  for (j in seq_along(ef)) {
-    lev[pos_t[j]] <- max(lev[pos_t[j]], lev[pos_f[j]] + 1L)
-  }
-  lev
+  list(obj = obj, model = m, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
+    sec_tape = sec_tape, n_nodes = sum(calc), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
 }
 
 # 這個 R 行程到目前為止的峰值記憶體（Linux）（MB，/proc 的 VmHWM）
@@ -659,8 +613,8 @@ node_index <- function(m, var, nodes) {
 
 # 分層的輸入檢查：名稱存在、各層互斥、log_par／pd_par 屬於 fixed、
 # 影響資料的隨機節點都有放進某一層（否則會被當成常數，固定在 inits 的值）
-check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_par) {
-  var_names <- m$getVarNames(includeLogProb = FALSE)
+check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_par) {
+  var_names <- names(ir$vars)
   var_names <- var_names[!startsWith(var_names, "lifted_")]
   layers <- list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
     pd_par = pd_par)
@@ -702,12 +656,11 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   if (length(both_tr) > 0) stop("jaba: ", paste(both_tr, collapse = ", "), " is in both `log_par` and `pd_par`",
     call. = FALSE)
   placed <- unlist(main)
-  stoch_nodes <- m$getNodeNames(stochOnly = TRUE, includeData = FALSE)
-  stoch_vars <- unique(sub("\\[.*$", "", stoch_nodes))
+  target_of <- vapply(ir$decls, `[[`, character(1), "target")
+  stoch_vars <- unique(target_of[unique(ir$row_decl[ir$row_stoch & !ir$row_obs])])
   loose <- setdiff(stoch_vars, c(placed, names(data)))
   # 不影響資料的節點（例如預測用的 y_new）不必分層：它們的密度積分為 1
-  affects_data <- vapply(loose, \(v) length(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE)) > 0,
-    logical(1))
+  affects_data <- vapply(loose, \(v) any(ir$row_obs[ir_var_dependents(ir, v, through_stoch = TRUE)]), logical(1))
   loose <- loose[affects_data]
   if (length(loose) > 0) {
     stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",
@@ -716,8 +669,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   }
   # 只有部分元素有先驗的變數（b[1] ~ dnorm(...)，但模型也用到 b[2]）：沒有先驗的元素不是節點，
   # 會靜靜地固定在 inits 的值，印出來卻還是「estimated」
-  rhs_only <- setdiff(m$getNodeNames(includeRHSonly = TRUE), m$getNodeNames())
-  rhs_only <- rhs_only[!m$isData(rhs_only)]
+  rhs_only <- ir_undefined_reads(ir)
   rhs_var <- sub("\\[.*$", "", rhs_only)
   half <- rhs_only[rhs_var %in% intersect(placed, stoch_vars)]
   if (length(half) > 0) {
@@ -728,8 +680,7 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
       paste(unique(sub("\\[.*$", "", half)), collapse = ", ")), call. = FALSE)
   }
   # 決定性變數也一樣：mu[1] <- a，但模型也用到 mu[2]。沒有定義的元素會是 0（實測：收斂碼 0、沒有警告）
-  determ_nodes <- m$getNodeNames(determOnly = TRUE)
-  determ_vars <- unique(sub("\\[.*$", "", determ_nodes))
+  determ_vars <- unique(target_of[unique(ir$row_decl[!ir$row_stoch])])
   determ_vars <- determ_vars[!startsWith(determ_vars, "lifted_")]
   # 其餘元素是待估參數（a[1] <- 1 而 a[2:J] 在 fixed）的不算
   half_d <- rhs_only[rhs_var %in% setdiff(determ_vars, c(names(data), placed))]
@@ -743,10 +694,19 @@ check_layers <- function(m, data, fixed, random, sr, marginalize, log_par, pd_pa
   invisible(TRUE)
 }
 
-# 潛在變數節點的支撐：分配本身（正值分配、dbeta、dunif）與 T(L, U) 的界
+# 潛在變數 v 的隨機宣告（定義它沒有觀測到的元素的宣告）
+latent_decls <- function(ir, v) {
+  rows <- ir_var_rows(ir, v)
+  rows <- rows[ir$row_stoch[rows] & !ir$row_obs[rows]]
+  unique(ir$row_decl[rows])
+}
+
+# 一個隨機宣告的支撐（所有列共同的範圍）：分配本身（正值分配、dbeta、dunif）與 T(L, U) 的界
 # T() 的界不是常數時 lo/hi 是 NA（有界，但不知道在哪）
-node_support <- function(m, nd) {
-  dist <- m$getDistribution(nd)
+decl_support <- function(ir, k) {
+  d <- ir$decls[[k]]
+  dist <- d$distributionName
+  va <- as.list(d$valueExpr)
   lo <- -Inf
   hi <- Inf
   if (dist %in% positive_dists) lo <- 0
@@ -755,13 +715,17 @@ node_support <- function(m, nd) {
     hi <- 1
   }
   if (dist == "dunif") {
-    lo <- tryCatch(as.numeric(m$getParam(nd, "min")), error = function(e) NA_real_)
-    hi <- tryCatch(as.numeric(m$getParam(nd, "max")), error = function(e) NA_real_)
+    # 範圍式子在各列的值（用資料、常數與目前的值）；算不出來是 NA
+    env <- list2env(c(ir$inputs, ir$values), parent = list2env(vec_fun, parent = baseenv()))
+    at_rows <- function(e) {
+      v <- tryCatch(as.numeric(eval(e, as.list(as.data.frame(d$grid)), env)), error = function(err) NA_real_)
+      if (length(v) == 0) NA_real_ else v
+    }
+    lo <- max(at_rows(va$min))
+    hi <- min(at_rows(va$max))
   }
-  di <- tryCatch(m$getDeclInfo(nd)[[1]], error = function(e) NULL)
-  truncated <- !is.null(di) && isTRUE(di$truncated)
+  truncated <- isTRUE(d$truncated)
   if (truncated) {
-    va <- as.list(di$valueExpr)
     bound_of <- function(b) {
       if (is.null(b)) return(NULL)
       if (is.numeric(b)) return(as.numeric(b))
@@ -780,15 +744,11 @@ node_support <- function(m, nd) {
 #   （T(dnorm(0, 1), 0, ) 的密度式在負值也是正的：實測 -logLik 41.05，正確值 48.92）
 # - random（Laplace）與適應性求積：在整條實數線上積分。T() 截斷與 dunif 的密度式在支撐外不是 0，
 #   積出來是錯的：拒絕
-check_latent_support <- function(m, sr, random, sr_grid, sr_adaptive) {
-  stoch_nodes <- function(v) {
-    nodes <- m$expandNodeNames(v)
-    nodes[m$isStoch(nodes) & !m$isData(nodes)]
-  }
+check_latent_support <- function(ir, sr, random, sr_grid, sr_adaptive) {
   whole_line <- c(random, if (sr_adaptive) sr)
   for (v in whole_line) {
-    for (nd in stoch_nodes(v)) {
-      sp <- node_support(m, nd)
+    for (k in latent_decls(ir, v)) {
+      sp <- decl_support(ir, k)
       if (sp$truncated || sp$dist == "dunif") {
         how <- if (v %in% random) "the Laplace approximation" else "adaptive quadrature"
         what <- if (sp$truncated) sprintf("a truncated %s prior, T()", sp$dist) else "a dunif() prior"
@@ -803,8 +763,8 @@ check_latent_support <- function(m, sr, random, sr_grid, sr_adaptive) {
   for (v in sr) {
     grid <- sr_grid_of(sr_grid, v)
     if (is.null(grid)) next
-    for (nd in stoch_nodes(v)) {
-      sp <- node_support(m, nd)
+    for (k in latent_decls(ir, v)) {
+      sp <- decl_support(ir, k)
       if (is.na(sp$lo) || is.na(sp$hi)) {
         stop(sprintf(paste0("jaba: `%s` has a truncation T() whose bounds are not constants; the sr grid cannot ",
           "be checked against them. Give the bounds as numbers"), v), call. = FALSE)
@@ -825,32 +785,38 @@ check_latent_support <- function(m, sr, random, sr_grid, sr_adaptive) {
 # 記憶體約為 sr 單位數 × 格點數 × (n + r²) × 280 bytes，n 是一個 sr 單位的資料筆數，
 # r 是它碰到的 random 元素數（實測：交叉 2PL r = J，巢狀 θ 在學校效果下 r = 1；
 # P 100–2000、J 10–20、Q 30–120，常數 250–330 bytes）
-sr_memory_gb <- function(m, sr, random, sr_grid, n_probe = 20) {
+sr_memory_gb <- function(ir, sr, random, sr_grid, n_probe = 20) {
   if (length(sr) == 0 || length(random) == 0) return(0)
-  random_nodes <- m$expandNodeNames(random, returnScalarComponents = TRUE)
+  # random 變數的隨機列各有幾個元素
+  rand_size <- integer(ir_n_rows(ir))
+  for (v in random) {
+    d <- ir$def[[v]]
+    if (is.null(d)) next
+    cnt <- tabulate(d[!is.na(d)], ir_n_rows(ir))
+    rand_size <- rand_size + cnt * ir$row_stoch
+  }
   total <- 0
   for (v in sr) {
     grid <- sr_grid_of(sr_grid, v)
     if (is.null(grid)) next
     n_grid <- length(grid) - 1
-    nodes <- m$expandNodeNames(v)
-    probe <- unique(nodes[round(seq(1, length(nodes), length.out = min(n_probe, length(nodes))))])
-    cost <- vapply(probe, \(nd) {
-      deps <- m$getDependencies(nd, self = FALSE, stochOnly = TRUE)
-      parents <- m$getParents(c(nd, deps), stochOnly = TRUE)
-      parents <- m$expandNodeNames(parents, returnScalarComponents = TRUE)
-      r <- length(intersect(parents, random_nodes))
+    rows <- ir_var_rows(ir, v)
+    probe <- unique(rows[round(seq(1, length(rows), length.out = min(n_probe, length(rows))))])
+    cost <- vapply(probe, \(g) {
+      deps <- ir_dependents(ir, g, self = FALSE, stoch_only = TRUE)
+      parents <- ir_stoch_parents(ir, c(g, deps))
+      r <- sum(rand_size[parents])
       length(deps) + r^2
     }, numeric(1))
-    total <- total + length(nodes) * n_grid * mean(cost) * 280
+    total <- total + length(rows) * n_grid * mean(cost) * 280
   }
   total / 1024^3
 }
 
 # 可用記憶體（GB，Linux 的 MemAvailable）；讀不到時回傳 NA
 # 預估超過可用記憶體的一半（讀不到時超過 8 GB）就警告；TMB 在記憶體不足時只會回傳 NaN
-check_sr_memory <- function(m, sr, random, sr_grid) {
-  need <- sr_memory_gb(m, sr, random, sr_grid)
+check_sr_memory <- function(ir, sr, random, sr_grid) {
+  need <- sr_memory_gb(ir, sr, random, sr_grid)
   avail <- available_memory_gb()
   limit <- memory_limit_gb(avail)
   if (!is.finite(avail)) avail <- NA_real_
@@ -922,7 +888,8 @@ dist_cdf <- function(dist, args, q, d, what) {
 # y 觀測到的列照常算密度（dinterval 的機率是 1）；y 是 NA 的列換成區間機率
 # log(F(上界) - F(下界))，界限由觀測的 c 與 cut 決定（nimble 的定義：c = 0 若 y <= cut[1]，
 # c = k 若 cut[k] < y <= cut[k + 1]，c = K 若 y > cut[K]）。左設限、右設限、區間設限分三行向量化
-censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
+censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
+  decls <- ir$decls
   out <- character(0)
   dk <- which(vapply(decls, \(d) identical(d$distributionName, "dinterval"), logical(1)))
   for (k in dk) {
@@ -945,17 +912,19 @@ censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid = 
     }
     if (!is.null(mz) && k %in% mz$block_decl) stop("jaba: dinterval() inside a marginalized block is not supported")
     # 每列：t 對應的節點是否缺失、觀測的區間與界限
-    um <- d$unrolledIndicesMatrix
+    um <- d$grid
     idx_names <- decl_index_names(d)
     env_vals <- new.env(parent = cenv)
     for (v in setdiff(all.vars(c(t_expr, c_expr, d$targetExpr)), idx_names)) {
-      if (!exists(v, envir = cenv, inherits = FALSE)) assign(v, m[[v]], envir = env_vals)
+      if (!exists(v, envir = cenv, inherits = FALSE)) assign(v, ir$values[[v]] %||% ir$inputs[[v]], envir = env_vals)
     }
-    rows <- lapply(seq_len(max(nrow(um), 1)), \(r) {
+    y_dims <- ir$vars[[y_var]]$dims
+    rows <- lapply(seq_len(nrow(um)), \(r) {
       for (ix in idx_names) assign(ix, um[r, index_col(d, ix)], envir = env_vals)
-      y_node <- paste0(y_var, "[", paste(vapply(as.list(t_expr)[-(1:2)], \(e) eval(e, env_vals), numeric(1)),
-        collapse = ", "), "]")
-      list(na = !m$isData(y_node), cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals), node = y_node)
+      y_sub <- lapply(as.list(t_expr)[-(1:2)], \(e) as.integer(eval(e, env_vals)))
+      y_elem <- ir_linear_index(y_sub, y_dims)
+      list(na = !ir$observed[[y_var]][y_elem], cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals),
+        elem = y_elem)
     })
     na_rows <- which(vapply(rows, `[[`, logical(1), "na"))
     if (length(na_rows) == 0) next
@@ -986,7 +955,7 @@ censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid = 
       st <- call("<-", as.name(".ll"), call("+", as.name(".ll"), call("sum", call("log", mass))))
       if (!is.null(unit_gid)) {
         u_name <- sprintf(".Uc%d_%s", k, gname)
-        y_gid <- m$modelDef$nodeName2GraphIDs(vapply(rows[sel], `[[`, character(1), "node"))
+        y_gid <- ir$def[[y_var]][vapply(rows[sel], `[[`, integer(1), "elem")]
         assign(u_name, Matrix::sparseMatrix(i = unit_gid[y_gid], j = seq_along(sel), x = 1,
           dims = c(unit_dim, length(sel))), envir = cenv)
         st <- call("<-", as.name(".llu"), call("+", as.name(".llu"),
@@ -1003,34 +972,34 @@ censor_lines <- function(m, decls, chol_map, lv, cenv, mz, vars_est, unit_gid = 
 # 其他情形之前會讓目標函數變 NA 而沒有說明：
 #   - 多變量節點（dmnorm 的一列）部分缺失；
 #   - 缺失的元素還影響其他節點（缺失的共變數或中介變數）。
-check_missing <- function(m, data, layer_vars) {
+check_missing <- function(ir, data, layer_vars) {
   for (nm in setdiff(names(data), layer_vars)) {
     x <- data[[nm]]
     if (!is.numeric(x) || !anyNA(x)) next
-    nodes <- m$expandNodeNames(nm)
-    if (length(nodes) == 0) next
-    stoch <- m$isStoch(nodes)
-    if (!any(stoch)) {
+    if (is.null(ir$vars[[nm]])) next
+    d <- ir$def[[nm]]
+    rows <- if (is.null(d)) integer() else sort(unique(d[!is.na(d)]))
+    stoch_rows <- rows[ir$row_stoch[rows]]
+    if (length(stoch_rows) == 0) {
       stop("jaba: data `", nm, "` has missing values but is not modeled (no `", nm, " ~ ...` declaration). ",
         "Model it, or remove the rows with missing values.", call. = FALSE)
     }
-    multi <- nodes[stoch & m$isMultivariate(nodes)]
-    part <- multi[vapply(multi, \(nd) {
-      v <- m[[nd]]
-      anyNA(v) && !all(is.na(v))
-    }, logical(1))]
+    obs <- ir$observed[[nm]]
+    elems <- split(seq_along(d), factor(d, levels = stoch_rows))
+    part <- stoch_rows[vapply(elems, \(e) length(e) > 1 && any(obs[e]) && !all(obs[e]), logical(1))]
     if (length(part) > 0) {
-      stop("jaba: multivariate data node ", part[1], " is partly missing; this is not supported. ",
+      stop("jaba: multivariate data node ", ir_row_name(ir, part[1]), " is partly missing; this is not supported. ",
         "Write the rows as conditional univariate declarations, or remove them.", call. = FALSE)
     }
-    na_nodes <- nodes[stoch & !m$isData(nodes)]
-    if (length(na_nodes) == 0) next
-    deps <- m$getDependencies(na_nodes, self = FALSE, stochOnly = TRUE)
+    na_rows <- stoch_rows[!ir$row_obs[stoch_rows]]
+    if (length(na_rows) == 0) next
+    deps <- ir_dependents(ir, na_rows, self = FALSE, stoch_only = TRUE)
     # 設限：缺失值只連到 dinterval 節點，由 censor_lines() 換成區間機率
-    if (length(deps) > 0) deps <- deps[m$getDistribution(deps) != "dinterval"]
+    dep_dist <- vapply(ir$decls[ir$row_decl[deps]], \(dd) dd$distributionName, character(1))
+    deps <- deps[dep_dist != "dinterval"]
     if (length(deps) > 0) {
-      stop("jaba: missing values of `", nm, "` (for example ", na_nodes[1], ") affect other nodes (",
-        deps[1], "). Put `", nm, "` in `random` or `sr` so its missing elements are integrated out, ",
+      stop("jaba: missing values of `", nm, "` (for example ", ir_row_name(ir, na_rows[1]), ") affect other nodes (",
+        ir_row_name(ir, deps[1]), "). Put `", nm, "` in `random` or `sr` so its missing elements are integrated out, ",
         "or remove the rows.", call. = FALSE)
     }
   }
@@ -1058,11 +1027,10 @@ call_args <- function(e) {
 # 部分觀測的邊際化變數：觀測到的單位只保留和觀測值相符的類別（聯合狀態）。
 # 回傳 n_grp × n_class 的 0／-1e12 矩陣，加在每一類的 log 項上；沒有觀測值時回傳 NULL。
 # 用很大的有限負數而不是 -Inf：兩個 -Inf 做 logspace_add 在帶子上是 NaN
-marg_mask <- function(m, mp, mz, data) {
+marg_mask <- function(ir, mz, data) {
   zv_all <- data[[mz$z]]
   if (is.null(zv_all) || all(is.na(zv_all))) return(NULL)
-  nodes <- mp$graphID_2_nodeName[mz$z_gid]
-  zv <- as.vector(zv_all)[node_index(m, mz$z, nodes)]
+  zv <- as.vector(zv_all)[match(mz$z_gid, ir$def[[mz$z]])]
   # 觀測值不在可能的類別裡（例如 dcat 的 0）：每一類都被遮掉，目標函數是 5e12 而收斂碼是 0。直接停
   ok_vals <- if (isTRUE(mz$multi)) c(0, 1) else seq_len(mz$n_class)
   bad_obs <- !is.na(zv) & !zv %in% ok_vals

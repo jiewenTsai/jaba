@@ -24,8 +24,8 @@ recentred_ff <- function(model, par, q) {
   k_sr <- sum(lengths(start[sr]))
   rnd_names <- names(lp)[rnd]
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
-  ul <- unit_labels(model$nimble, sr, character(), model$idx)
-  elem_dep <- elem_data_counts(model$nimble, ul$elem_name)
+  ul <- unit_labels(model$ir, sr, character(), model$idx)
+  elem_dep <- elem_data_counts(model$ir, ul)
   # 每個單位的元素順序（資料多的在前，和 adaptive_obj() 相同）與 L 的非零位置：只看資料，和外層值無關
   units <- lapply(split(seq_len(k_sr), ul$elem_unit), \(e) e[order(-elem_dep[e])])
   one_dim <- all(lengths(units) == 1)
