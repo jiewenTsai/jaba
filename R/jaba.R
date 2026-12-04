@@ -777,6 +777,10 @@ derived_vars <- function(m, model) {
 #' @export
 logLik.jaba_fit <- function(object, ...) {
   if (isTRUE(object$model$bayes)) stop("logLik: the model was built with bayes = TRUE; its objective is not a likelihood")
+  if (inherits(object, "jaba_vi")) {
+    stop("logLik: a jaba_vi() fit maximizes the ELBO, a lower bound on the log-likelihood (fit$elbo); ",
+      "use jaba_ml() for logLik, AIC and likelihood-ratio tests", call. = FALSE)
+  }
   if (!is.null(object$weights)) {
     warning("logLik: a weighted fit gives a pseudo-log-likelihood; do not use it for likelihood-ratio tests or AIC",
       call. = FALSE)

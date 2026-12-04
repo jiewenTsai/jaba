@@ -1,5 +1,30 @@
 # jaba (development version)
 
+New estimator (2026-12-04):
+
+- `jaba_vi()`: Gaussian variational approximation of the continuous latent
+  variables, one `q_i = N(m_i, L_i L_i')` per unit with a full covariance,
+  estimated with the outer parameters by maximizing the ELBO. Expectations
+  use nodes shared by all units. With `method = "gh"` each density term gets
+  its own rule: a 1-D Gauss–Hermite rule on the marginal of `q` when it uses
+  one latent element, `2 d` sigma points for a normal prior whose parameters
+  contain no latent variables (exact, it is quadratic), and the `q^d`
+  product rule only for terms that use several latent elements. A
+  between-item MGRM is then `q + 2K` model evaluations for any `K` (K = 4,
+  q = 15: 23 evaluations, 1.3 GB, ELBO within 1e-8 of a hand-written GVAQ;
+  the product rule needed 15^4). `method = "draws"` uses fixed
+  standard-normal draws for every term (DADVI). The tape size is estimated
+  before taping, with a warning above half the available memory. Starts from the Laplace
+  mode and curvature at the given outer values (pass a `jaba_ml()` fit).
+  Standard errors invert the Schur complement of the -ELBO Hessian in the
+  outer parameters. `summary()`, `vcov()`, `jaba_delta()` and
+  `summary(scale = "original")` work as for `jaba_ml()`; `logLik()` and
+  `anova()` refuse (the ELBO is a lower bound). `$vi$latent` gives the mean
+  and SD of `q` for every latent element. Checks: for Gaussian random
+  intercept and random intercept-and-slope models the ELBO equals the
+  log-likelihood (1e-13) and the estimates and SEs equal `jaba_ml()`; for a
+  logit GLMM the ELBO is 0.013 below the adaptive-quadrature log-likelihood.
+
 Fixes from a review of the whole package (2026-12-04). Each of these gave a
 wrong number without a warning before:
 

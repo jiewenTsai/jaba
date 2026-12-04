@@ -48,6 +48,7 @@ anova.jaba_fit <- function(object, ...) {
     if (!inherits(f, "jaba_fit")) stop("anova: every argument must be a jaba_ml() fit", call. = FALSE)
     if (isTRUE(f$model$bayes)) stop("anova: a fit built with bayes = TRUE has no likelihood", call. = FALSE)
     if (!is.null(f$weights)) stop("anova: weighted fits give a pseudo-likelihood; the test does not apply", call. = FALSE)
+    if (inherits(f, "jaba_vi")) stop("anova: a jaba_vi() fit has an ELBO, not a log-likelihood", call. = FALSE)
   }
   how <- vapply(fits, integration_label, character(1))
   if (length(unique(how)) > 1) {
@@ -74,6 +75,7 @@ anova.jaba_fit <- function(object, ...) {
 integration_label <- function(fit) {
   model <- fit$model
   lay <- model$layers
+  if (inherits(fit, "jaba_vi")) return("variational")
   parts <- c(
     if (length(lay$sr) > 0) {
       if (!is.null(model$sr_adaptive)) sprintf("quadrature %d pts", model$sr_adaptive) else

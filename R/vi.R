@@ -1,0 +1,442 @@
+# 變分層：每個單位的連續潛在變數用一個完整共變異的高斯分配 q_i(z) = N(m_i, L_i L_i') 近似，
+# 外層參數與 (m, L) 一起最大化 ELBO。內層積分的三種做法是同一個式子：節點 z_ik = c_i + L_i x_k，
+#   sr（固定格點）：c = 0、L 固定，log sum w exp(l)          → 邊際概似
+#   sr_adaptive：c = 眾數、L = chol(H^-1)，log sum w exp(l)  → 邊際概似
+#   jaba_vi：c = m、L 都是參數，sum w l + log|L| + 常數        → ELBO（下界）
+# -ELBO = sum_k w_k f(psi, z = m + L x_k) - sum log diag(L) - K / 2 (1 + log 2 pi)，f = -log p(y, z | psi)。
+# 節點 x_k 所有單位共用（K 維 GH 乘積格點，或固定的標準常態抽樣），所以期望值就是 f 在每個節點的加權和
+
+#' Variational estimation of the outer parameters (Gaussian q per unit)
+#'
+#' Replaces the integral over the continuous latent variables (`random` and
+#' `sr`) by a Gaussian variational approximation: each unit (the smallest
+#' group of latent variables that the data connect, a person in an IRT model)
+#' gets its own `q_i(z) = N(m_i, L_i L_i')` with a full covariance, and the
+#' outer parameters are estimated together with all `m_i` and `L_i` by
+#' maximizing the evidence lower bound (ELBO). The likelihood is the one jaba
+#' generates from the BUGS code; nothing is written by hand.
+#'
+#' The expectation over `q` is computed with nodes shared by all units, and
+#' each term of the model (each density in the BUGS code) gets the cheapest
+#' rule that is exact enough for it. With `method = "gh"`:
+#' \itemize{
+#'   \item a term that uses one latent element `z_e` (an item loading on one
+#'     dimension) is averaged over the marginal `N(m_e, Sigma_ee)` with a 1-D
+#'     Gauss–Hermite rule of `q` points;
+#'   \item a normal prior of the latent variables whose parameters contain no
+#'     latent variables is quadratic in `z`, and `2 d` sigma points give its
+#'     expectation exactly;
+#'   \item any other term (for example an item loading on several
+#'     dimensions) uses the `d`-dimensional product rule, `q^d` points.
+#' }
+#' The model is evaluated `q + 2 d` times when there are no terms of the last
+#' kind, whatever `d` is. Write the model with the latent variable that the
+#' data use (`theta[i, 1:K] ~ dmnorm(mu, cov = Sigma)`) rather than as a
+#' linear map of standard-normal variables: the ELBO is the same, but each
+#' item then depends on one element. `method = "draws"` uses `S` fixed
+#' standard-normal draws for every term (DADVI, Giordano et al., 2024): the
+#' estimates are conditional on the draws (`seed`). The rules are exact for a
+#' Gaussian model with `q >= 2`.
+#'
+#' The ELBO is a lower bound on the log-likelihood, so `logLik()`, `AIC()` and
+#' `anova()` do not apply. The standard errors invert the Schur complement of
+#' the Hessian of -ELBO in the outer parameters (the curvature of the ELBO
+#' profiled over `m` and `L`). For a Gaussian model `q` is the exact
+#' posterior, and the estimates, the ELBO and the standard errors equal those
+#' of maximum likelihood.
+#'
+#' Starting values: the outer parameters from `start`, from the `jaba_fit`
+#' given as `model`, or from the model; `m_i` and `L_i` from the Laplace
+#' approximation at those values (the conditional mode and the Cholesky factor
+#' of the inverse Hessian of each unit). Starting from `jaba_ml()` avoids local
+#' optima in which a loading collapses to 0.
+#'
+#' @param model A model from [jaba()], a `jaba_fit` from [jaba_ml()] (its
+#'   model, with its estimates as the start), or BUGS code.
+#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
+#' @param method `"gh"` (Gauss–Hermite product nodes) or `"draws"` (fixed
+#'   standard-normal draws).
+#' @param q Gauss–Hermite points per dimension for `method = "gh"`.
+#' @param S Number of draws for `method = "draws"`.
+#' @param seed Seed of the draws.
+#' @param start Optional start for `model$obj$par`.
+#' @param control Extra `nlminb()` settings.
+#' @param se Compute standard errors (default `TRUE`).
+#' @param max_nodes Refuse product rules or draws larger than this (the model
+#'   is evaluated at every node, so memory and time grow with it).
+#' @return An object of class `c("jaba_vi", "jaba_fit")`: `par` (outer
+#'   estimates; `summary()`, `vcov()`, `jaba_delta()` and
+#'   `summary(scale = "original")` work as for `jaba_ml()`), `elbo`,
+#'   `convergence`, `max_grad`, `cov`, and `vi` with the settings and the
+#'   table `latent` (mean and SD of `q` for every latent element, with its
+#'   unit).
+#' @export
+jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S = 200, seed = 1, start = NULL,
+                    control = list(), se = TRUE, max_nodes = 3000) {
+  method <- match.arg(method)
+  ff <- from_fit(model, start, "jaba_vi")
+  model <- model_or_build(ff$model, data, list(...), "jaba_vi")
+  start <- check_outer_start(model, ff$start, "jaba_vi")
+  t0 <- proc.time()[["elapsed"]]
+  setup <- vi_setup(model, start, method, q, S, seed, max_nodes)
+  obj_vi <- setup$obj
+  n_outer <- setup$n_outer
+  lower <- c(model$lower, rep(-Inf, length(obj_vi$par) - n_outer))
+  upper <- c(model$upper, rep(Inf, length(obj_vi$par) - n_outer))
+  opt <- outer_nlminb(obj_vi$par, obj_vi$fn, obj_vi$gr, lower, upper,
+    utils::modifyList(list(iter.max = 5000, eval.max = 10000), control), caller = "jaba_vi")
+  sec <- proc.time()[["elapsed"]] - t0
+  if (!is.finite(opt$objective)) {
+    stop("jaba_vi: the ELBO is not finite at the end of the optimization; try other starting values", call. = FALSE)
+  }
+  x <- opt$par
+  outer_idx <- seq_len(n_outer)
+  psi <- stats::setNames(x[outer_idx], names(model$obj$par))
+  grad <- as.numeric(obj_vi$gr(x))
+  free <- c(!at_bound(psi, model$lower, model$upper, tol = 1e-4), rep(TRUE, length(x) - n_outer))
+  max_grad <- if (any(free)) max(abs(grad[free])) else 0
+  cov <- if (se) vi_cov(setup, x, model) else matrix(NA_real_, n_outer, n_outer)
+  lat <- vi_latent_table(setup, x)
+  fit <- structure(list(model = model, opt = opt, par = psi, nll = NA_real_, elbo = -opt$objective,
+    convergence = opt$convergence, max_grad = max_grad, sec_fit = sec, cov = cov, n_nan_eval = opt$n_nan_eval,
+    vi = list(method = method, q = if (method == "gh") q else NA, S = if (method == "draws") S else NA,
+      seed = if (method == "draws") seed else NA, n_nodes = setup$n_t, d_max = setup$d_max, latent = lat,
+      par_vi = x[-outer_idx])),
+    class = c("jaba_vi", "jaba_fit"))
+  if (opt$convergence != 0) {
+    warning("jaba_vi: nlminb did not report convergence (", opt$message, "); give control = list(iter.max = ) ",
+      "a larger value or start from jaba_ml()", call. = FALSE)
+  }
+  fit
+}
+
+# 建立變分目標函數：單位、起始值（Laplace）、節點、RTMB 物件
+vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
+  m <- model$nimble
+  if (is.null(m)) stop("jaba_vi: needs a model built from BUGS code", call. = FALSE)
+  lay <- model$layers
+  latent <- c(lay$random, lay$sr)
+  if (length(latent) == 0) {
+    stop("jaba_vi: the model has no continuous latent variables (`random` or `sr`) to approximate", call. = FALSE)
+  }
+  obj <- model$obj
+  map <- obj$env$map
+  if (any(latent %in% names(map))) {
+    stop("jaba_vi: latent variables with `map` are not supported", call. = FALSE)
+  }
+  vi_names <- c("vi_m", "vi_logd", "vi_off")
+  base <- obj$env$parList(obj$par)
+  if (any(vi_names %in% names(base))) {
+    stop("jaba_vi: the names vi_m, vi_logd and vi_off are used internally; rename those variables", call. = FALSE)
+  }
+  psi0 <- if (is.null(start)) obj$par else start
+  ul <- unit_labels(m, latent, lay$marginalize, model$idx)
+  elem_unit <- ul$elem_unit
+  k <- length(elem_unit)
+  dims <- tabulate(elem_unit, ul$n_unit)
+  d_max <- max(dims)
+
+  # 起始值：在 psi0 下的 Laplace 眾數與每個單位 H^-1 的 Cholesky
+  st <- obj$env$parList(psi0)
+  for (v in latent) st[[v]][is.na(st[[v]])] <- 0
+  lap <- RTMB::MakeADFun(model$f, st, random = latent, map = map, silent = TRUE)
+  val <- tryCatch(as.numeric(lap$fn(psi0)), error = function(e) NaN)
+  if (!is.finite(val)) {
+    stop("jaba_vi: the Laplace approximation used for the starting values is not finite at the start; give ",
+      "`start` (for example a jaba_ml() fit)", call. = FALSE)
+  }
+  lp <- lap$env$last.par
+  mode_list <- lap$env$parList(psi0, lp)
+  mode <- unlist(lapply(latent, \(v) as.vector(mode_list[[v]])), use.names = FALSE)
+  rnd_names <- names(lp)[lap$env$random]
+  pos <- unlist(lapply(latent, \(v) which(rnd_names == v)))
+  hess <- lap$env$spHess(lp, random = TRUE)[pos, pos]
+  if (length(mode) != k) stop("jaba_vi: internal error, latent elements and units do not match", call. = FALSE)
+
+  elems <- split(seq_len(k), factor(elem_unit, levels = seq_len(ul$n_unit)))
+  logd <- numeric(k)
+  pos_in_unit <- integer(k)
+  off_row <- integer(0)
+  off_col <- integer(0)
+  off_val <- numeric(0)
+  n_fallback <- 0
+  for (e in elems) {
+    if (length(e) == 0) next
+    uc <- unit_chol(as.matrix(hess[e, e]))
+    n_fallback <- n_fallback + uc$fallback
+    logd[e] <- log(diag(uc$l))
+    pos_in_unit[e] <- seq_along(e)
+    if (length(e) > 1) {
+      lt <- which(lower.tri(uc$l), arr.ind = TRUE)
+      off_row <- c(off_row, e[lt[, 1]])
+      off_col <- c(off_col, e[lt[, 2]])
+      off_val <- c(off_val, uc$l[lt])
+    }
+  }
+  note_fallback(n_fallback, "jaba_vi")
+  n_off <- length(off_val)
+
+  # 每個密度項依它用到幾個潛在元素分成三類，各用最省的規則取 E_q（見 vi_node_plan()）：
+  #   1：只用到一個元素 z_e → 對 z_e 的邊際 N(m_e, Sigma_ee) 取一維 GH（q 次模式計算，不論單位有幾維）
+  #   2：常態先驗、參數不含潛在變數 → 對 z 是二次式，2 d_max 個 sigma 點就精確
+  #   3：其餘（例如題目內多向度）→ d_max 維乘積規則或固定抽樣
+  # 不屬於任何單位的項（不含潛在變數）在第一次計算時取一次。method = "draws"、marginalize、bayes 時全部歸第 3 類
+  plan <- if (method == "gh") vi_node_plan(model, ul, latent) else NULL
+  if (is.null(plan)) {
+    f_model <- model$f
+    # c(0, AD) 會掉 AD 類別（RTMB），所以用 AD 值乘上 0/1
+    f_cls <- function(pars) {
+      v <- -f_model(pars)
+      c(v, v, v, v) * c(0, 0, 1, 0)
+    }
+    has <- c(FALSE, FALSE, TRUE)
+  } else {
+    f_cls <- model$make_unit_f(plan$cls, 3)
+    has <- plan$n_cls > 0
+  }
+  gh <- gh_rule(q)
+  if (has[3] && method == "gh") {
+    n_prod <- q^d_max
+    if (n_prod > max_nodes) {
+      stop(sprintf(paste0("jaba_vi: some terms depend on %d latent variables of a unit, so the product rule has ",
+        "%d^%d = %s nodes. If the data use linear combinations of standard-normal variables, write the model ",
+        "with the latent variable the data use (theta ~ dmnorm(mu, cov = Sigma)); otherwise use ",
+        "method = \"draws\", a smaller `q`, or raise `max_nodes`"), d_max, q, d_max,
+        format(n_prod, big.mark = ",")), call. = FALSE)
+    }
+    grid_idx <- as.matrix(expand.grid(rep(list(seq_len(q)), d_max)))
+    x_nodes <- matrix(gh$nodes[grid_idx], ncol = d_max)
+    w <- apply(matrix(gh$weights[grid_idx], ncol = d_max), 1, prod)
+  } else if (has[3]) {
+    if (S > max_nodes) stop("jaba_vi: S is larger than `max_nodes`", call. = FALSE)
+    local_seed(seed)
+    x_nodes <- matrix(stats::rnorm(S * d_max), S, d_max)
+    w <- rep(1 / S, S)
+  } else {
+    x_nodes <- matrix(0, 0, d_max)
+    w <- numeric(0)
+  }
+  # sigma 點：±sqrt(d_max) e_j，權重 1 / (2 d_max)。維度 d < d_max 的單位在 j > d 時落在中心，
+  # 一、二、三階動差仍然正確，所以對二次式精確
+  x_sig <- sqrt(d_max) * rbind(diag(d_max), -diag(d_max))
+  w_sig <- rep(1 / (2 * d_max), 2 * d_max)
+  n_prod_t <- nrow(x_nodes)
+  # 每個元素在每個節點上的標準化值（元素 × 節點）
+  x_elem <- t(x_nodes[, pos_in_unit, drop = FALSE])
+  x_sig_elem <- t(x_sig[, pos_in_unit, drop = FALSE])
+  agg <- if (n_off > 0) Matrix::sparseMatrix(i = off_row, j = seq_len(n_off), x = 1, dims = c(k, n_off)) else NULL
+  n_t <- (if (has[1]) q else 0) + (if (has[2]) 2 * d_max else 0) + n_prod_t
+  if (n_t == 0) n_t <- 1
+  vi_memory_check(model, n_t)
+
+  outer_vars <- setdiff(names(base), latent)
+  lat_len <- vapply(latent, \(v) length(st[[v]]), integer(1))
+  lat_off <- cumsum(c(0, lat_len))
+  const <- k / 2 * (1 + log(2 * pi))
+  f_vi <- function(p) {
+    pars <- p[outer_vars]
+    sd_e <- exp(p$vi_logd)
+    # 不含潛在變數的項（第 4 格）只取第一次計算的值
+    other <- NULL
+    acc <- 0
+    eval_at <- function(z) {
+      for (j in seq_along(latent)) pars[[latent[j]]] <- z[lat_off[j] + seq_len(lat_len[j])]
+      ll <- f_cls(pars)
+      if (is.null(other)) other <<- ll[4]
+      ll
+    }
+    l_times <- function(x_t) {
+      lx <- sd_e * x_t
+      if (n_off > 0) lx <- lx + as.vector(agg %*% (p$vi_off * x_t[off_col]))
+      lx
+    }
+    if (has[1]) {
+      var_e <- sd_e^2
+      if (n_off > 0) var_e <- var_e + as.vector(agg %*% (p$vi_off^2))
+      s_marg <- sqrt(var_e)
+      for (t in seq_len(q)) acc <- acc - gh$weights[t] * eval_at(p$vi_m + s_marg * gh$nodes[t])[1]
+    }
+    if (has[2]) {
+      for (t in seq_len(2 * d_max)) acc <- acc - w_sig[t] * eval_at(p$vi_m + l_times(x_sig_elem[, t]))[2]
+    }
+    for (t in seq_len(n_prod_t)) acc <- acc - w[t] * eval_at(p$vi_m + l_times(x_elem[, t]))[3]
+    if (is.null(other)) eval_at(p$vi_m)
+    acc - other - sum(p$vi_logd) - const
+  }
+  par_list <- c(obj$env$parList(psi0)[outer_vars], list(vi_m = mode, vi_logd = logd))
+  if (n_off > 0) par_list$vi_off <- off_val
+  map_outer <- map[intersect(names(map), outer_vars)]
+  obj_vi <- RTMB::MakeADFun(f_vi, par_list, map = if (length(map_outer) > 0) map_outer else NULL, silent = TRUE)
+  n_outer <- length(obj$par)
+  if (!identical(names(obj_vi$par)[seq_len(n_outer)], names(obj$par))) {
+    stop("jaba_vi: internal error, the outer parameters are not in the model's order", call. = FALSE)
+  }
+  list(obj = obj_vi, f_vi = f_vi, par_list = par_list, map_outer = map_outer, n_outer = n_outer, k = k,
+    n_off = n_off, off_row = off_row, off_col = off_col, agg = agg, ul = ul, n_t = n_t, d_max = d_max,
+    latent = latent, n_cls = if (is.null(plan)) NULL else plan$n_cls)
+}
+
+# 每個隨機圖節點（密度項）的類別：1 = 只用到一個潛在元素，2 = 常態先驗且參數不含潛在變數（對 z 二次），
+# 3 = 其他用到潛在元素的項，NA = 不含潛在變數。回傳 NULL 表示不分類（全部用乘積規則）
+vi_node_plan <- function(model, ul, latent) {
+  if (length(model$layers$marginalize) > 0 || isTRUE(model$bayes) || is.null(model$make_unit_f)) return(NULL)
+  m <- model$nimble
+  mp <- m$modelDef$maps
+  n_g <- length(mp$types)
+  # 每個節點用到幾個潛在元素：從每個元素往下找到下一層隨機節點（含自己的宣告節點）
+  n_dep <- integer(n_g)
+  for (nd in ul$elem_name) {
+    ids <- unique(m$getDependencies(nd, stochOnly = TRUE, returnType = "ids"))
+    n_dep[ids] <- n_dep[ids] + 1L
+  }
+  cls <- rep(NA_integer_, n_g)
+  cls[n_dep == 1] <- 1L
+  multi <- which(n_dep > 1)
+  for (g in multi) {
+    nm <- mp$graphID_2_nodeName[g]
+    quad <- FALSE
+    if (!m$isData(nm) && grepl("^dm?norm", m$getDistribution(nm))) {
+      par_vars <- sub("\\[.*$", "", m$getParents(nm, stochOnly = TRUE))
+      quad <- !any(par_vars %in% latent)
+    }
+    cls[g] <- if (quad) 2L else 3L
+  }
+  list(cls = cls, n_cls = tabulate(cls[!is.na(cls)], 3))
+}
+
+# 磁帶大小粗估：每次模式計算的位元組數約為隨機節點數乘 1.5 KB（同 quad_memory_estimate() 沒有 Laplace 層時）
+vi_memory_check <- function(model, n_eval) {
+  m <- model$nimble
+  n_stoch <- sum(m$modelDef$maps$types == "stoch")
+  gb <- n_eval * n_stoch * 1500 / 2^30
+  avail <- available_memory_gb()
+  limit <- memory_limit_gb(avail)
+  if (gb > limit) {
+    warning(sprintf(paste0("jaba_vi: the model is evaluated %d times on the tape, which may need about %s GB (a rough ",
+      "estimate)%s. If TMB prints std::bad_alloc or the ELBO becomes NaN, memory ran out: use a smaller `q`, or ",
+      "method = \"draws\" with a smaller `S`."), n_eval, format(signif(gb, 2)),
+      if (is.finite(avail)) sprintf(", and %s GB is available", format(signif(avail, 3))) else ""), call. = FALSE)
+  }
+  gb
+}
+
+# 外層的共變異：-ELBO 的 Hessian 對外層的 Schur 補數之反矩陣（等於 profile 掉 m、L 後的曲率）。
+# H_psi,psi 與 H_lambda,psi 用梯度的中央差分（外層參數不多），H_lambda,lambda 用 TMB 的稀疏 Hessian
+vi_cov <- function(setup, x, model) {
+  obj <- setup$obj
+  n_outer <- setup$n_outer
+  n_all <- length(x)
+  outer_idx <- seq_len(n_outer)
+  lam_idx <- setdiff(seq_len(n_all), outer_idx)
+  psi <- x[outer_idx]
+  free <- which(!at_bound(psi, model$lower, model$upper))
+  cov <- matrix(NA_real_, n_outer, n_outer)
+  if (length(free) == 0) return(cov)
+  cols <- lapply(free, \(j) {
+    h <- 1e-5 * max(1, abs(x[j]))
+    xp <- x
+    xm <- x
+    xp[j] <- xp[j] + h
+    xm[j] <- xm[j] - h
+    (as.numeric(obj$gr(xp)) - as.numeric(obj$gr(xm))) / (2 * h)
+  })
+  obj$fn(x)
+  h_cols <- do.call(cbind, cols)
+  h_pp <- h_cols[free, , drop = FALSE]
+  h_pp <- (h_pp + t(h_pp)) / 2
+  h_lp <- h_cols[lam_idx, , drop = FALSE]
+  h_ll <- vi_hess_lambda(setup, x, lam_idx)
+  schur <- tryCatch({
+    sol <- as.matrix(Matrix::solve(h_ll, h_lp))
+    h_pp - crossprod(h_lp, sol)
+  }, error = function(e) NULL)
+  if (is.null(schur)) {
+    warning("jaba_vi: the Hessian of -ELBO in m and L is singular; no standard errors", call. = FALSE)
+    return(cov)
+  }
+  schur <- (schur + t(schur)) / 2
+  inv <- tryCatch(solve(schur), error = function(e) NULL)
+  if (is.null(inv) || any(!is.finite(diag(inv))) || any(diag(inv) <= 0)) {
+    warning("jaba_vi: the profiled Hessian of -ELBO is not positive definite; standard errors are unreliable",
+      call. = FALSE)
+    if (is.null(inv)) return(cov)
+  }
+  cov[free, free] <- inv
+  cov
+}
+
+# H_lambda,lambda：不同單位的 (m, L) 在 -ELBO 裡互不相干（目標是各單位之和），所以 Hessian 是單位區塊對角。
+# 把所有單位的同一個局部座標一起擾動，一次梯度差分就得到每個區塊的那一欄（著色差分）：
+# 梯度計算次數是單位內參數個數的兩倍（K = 4 時 28 次），不必錄 TMB 的 Hessian 磁帶
+# （200 個節點、K = 4 的 MGRM 用 spHess 時 std::bad_alloc）
+vi_hess_lambda <- function(setup, x, lam_idx) {
+  obj <- setup$obj
+  k <- setup$k
+  eu <- setup$ul$elem_unit
+  pos <- integer(k)
+  for (e in split(seq_len(k), eu)) pos[e] <- seq_along(e)
+  d_max <- setup$d_max
+  # 每個 lambda 參數的單位與局部編號（m：1..d，logd：d_max + 1..d，off：2 d_max + 單位內序號）
+  unit_l <- c(eu, eu)
+  local_l <- c(pos, d_max + pos)
+  if (setup$n_off > 0) {
+    off_unit <- eu[setup$off_row]
+    off_pos <- stats::ave(seq_along(off_unit), off_unit, FUN = seq_along)
+    unit_l <- c(unit_l, off_unit)
+    local_l <- c(local_l, 2 * d_max + off_pos)
+  }
+  n_lam <- length(lam_idx)
+  if (length(unit_l) != n_lam) stop("jaba_vi: internal error in the Hessian", call. = FALSE)
+  ii <- integer(0)
+  jj <- integer(0)
+  vv <- numeric(0)
+  for (r in sort(unique(local_l))) {
+    cols <- which(local_l == r)
+    h <- 1e-5 * pmax(1, abs(x[lam_idx[cols]]))
+    xp <- x
+    xm <- x
+    xp[lam_idx[cols]] <- xp[lam_idx[cols]] + h
+    xm[lam_idx[cols]] <- xm[lam_idx[cols]] - h
+    dg <- (as.numeric(obj$gr(xp)) - as.numeric(obj$gr(xm)))[lam_idx]
+    # 第 i 列屬於單位 unit_l[i]：它的值是該單位第 r 個座標那一欄
+    col_of_unit <- cols[match(unit_l, unit_l[cols])]
+    h_of_unit <- h[match(unit_l, unit_l[cols])]
+    ok <- !is.na(col_of_unit)
+    ii <- c(ii, which(ok))
+    jj <- c(jj, col_of_unit[ok])
+    vv <- c(vv, dg[ok] / (2 * h_of_unit[ok]))
+  }
+  h_ll <- Matrix::sparseMatrix(i = ii, j = jj, x = vv, dims = c(n_lam, n_lam))
+  Matrix::forceSymmetric((h_ll + Matrix::t(h_ll)) / 2)
+}
+
+# q 的平均與 SD，每個潛在元素一列
+vi_latent_table <- function(setup, x) {
+  pl <- setup$obj$env$parList(x)
+  var_e <- exp(2 * pl$vi_logd)
+  if (setup$n_off > 0) var_e <- var_e + as.vector(setup$agg %*% (pl$vi_off^2))
+  data.frame(node = setup$ul$elem_name, unit = setup$ul$elem_unit, mean = pl$vi_m, sd = sqrt(var_e),
+    row.names = NULL)
+}
+
+#' @export
+print.jaba_vi <- function(x, ...) {
+  v <- x$vi
+  how <- if (v$method == "gh") sprintf("Gauss-Hermite, %d points per dimension", v$q) else
+    sprintf("%d fixed draws, seed %d", v$S, v$seed)
+  cat(sprintf("jaba variational fit: ELBO %.6f (a lower bound on logLik), convergence %d, max |gradient| %.2g, %.2f s\n",
+    x$elbo, x$convergence, x$max_grad, x$sec_fit))
+  cat(sprintf("  q: Gaussian per unit with full covariance (up to %d dimensions); E_q by %s (%d model evaluations)\n",
+    v$d_max, how, v$n_nodes))
+  # 模式的層次說明照印，但連續潛在變數不是用 Laplace 或格點積掉，而是由 q 近似
+  lay_txt <- utils::capture.output(describe_layers(x$model))
+  lay_txt <- lay_txt[!grepl("^  integrated out \\((Laplace|quadrature|grid)", lay_txt)]
+  cat(paste0(lay_txt, "\n"), sep = "")
+  lay <- x$model$layers
+  cat(sprintf("  approximated by q:                 %s\n", paste(c(lay$random, lay$sr), collapse = ", ")))
+  if (is.finite(x$max_grad) && x$max_grad > 1e-3) {
+    cat("  note: the gradient is not near 0, so this may not be the maximum of the ELBO\n")
+  }
+  cat("  summary() for estimates and standard errors; $vi$latent for the means and SDs of q\n")
+  invisible(x)
+}
