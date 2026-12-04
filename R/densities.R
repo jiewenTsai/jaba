@@ -96,6 +96,15 @@ vec_dist <- list(
     do.call(pcm_cols, c(list(x, eta, disc), lapply(seq_along(cut), \(k) cut[k])))
   },
   dpcm_cols = function(x, eta, disc, ...) pcm_cols(x, eta, disc, ...),
+  # 兩參數部分給分（TPPCM；Yu 1991）：每個步驟自己的斜率，z_k = z_{k-1} + disc[k - 1] * (eta - cut[k - 1])
+  dtppcm = function(x, eta, cut, disc) {
+    do.call(tppcm_cols, c(list(x, eta), lapply(seq_along(cut), \(k) cut[k]), lapply(seq_along(disc), \(k) disc[k])))
+  },
+  # 向量化版：前一半是切點、後一半是斜率
+  dtppcm_cols = function(x, eta, ...) tppcm_cols(x, eta, ...),
+  # 類別 logit（nominal response model、多項 logit）：log P(x) = z[x] - log sum exp(z)，類別 1..K
+  dcatlogit = function(x, z) do.call(catlogit_cols, c(list(x), lapply(seq_along(z), \(k) z[k]))),
+  dcatlogit_cols = function(x, ...) catlogit_cols(x, ...),
   # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
   dcat_sum_one = function(x, prob) {
     p <- prob[x]
@@ -221,15 +230,38 @@ ord_links <- list(
 
 # 部分給分的對數機率：z_1 = 0、z_k = z_{k-1} + disc * (eta - cut[k - 1])，log P(x) = z_x - log sum exp(z)
 pcm_cols <- function(x, eta, disc, ...) {
-  "[<-" <- RTMB::ADoverload("[<-")
   cuts <- list(...)
-  n <- max(length(x), length(eta), length(disc), vapply(cuts, length, integer(1)))
+  pcm_core(x, eta, rep(list(disc), length(cuts)), cuts)
+}
+
+# TPPCM：... 是 K - 1 個切點接著 K - 1 個斜率
+tppcm_cols <- function(x, eta, ...) {
+  a <- list(...)
+  h <- length(a) / 2
+  pcm_core(x, eta, a[h + seq_len(h)], a[seq_len(h)])
+}
+
+pcm_core <- function(x, eta, discs, cuts) {
+  n <- max(length(x), length(eta), vapply(c(discs, cuts), length, integer(1)))
   full <- function(v) if (length(v) == 1) v[rep(1, n)] else v
-  x <- rep_len(as.numeric(x), n)
   eta <- full(eta)
-  disc <- full(disc)
   z <- list(0 * eta)
-  for (k in seq_along(cuts)) z[[k + 1]] <- z[[k]] + disc * (eta - full(cuts[[k]]))
+  for (k in seq_along(cuts)) z[[k + 1]] <- z[[k]] + full(discs[[k]]) * (eta - full(cuts[[k]]))
+  logit_pick(x, z, n)
+}
+
+# 類別 logit：每個類別一個 logit（長度 1 或 n）
+catlogit_cols <- function(x, ...) {
+  z <- list(...)
+  n <- max(length(x), vapply(z, length, integer(1)))
+  full <- function(v) if (length(v) == 1) v[rep(1, n)] else v
+  logit_pick(x, lapply(z, full), n)
+}
+
+# log P(x) = z_x - log sum exp(z)；x 不是 1..K 的列給 -Inf
+logit_pick <- function(x, z, n) {
+  "[<-" <- RTMB::ADoverload("[<-")
+  x <- rep_len(as.numeric(x), n)
   lse <- Reduce(RTMB::logspace_add, z)
   out <- RTMB::AD(numeric(n))
   for (k in seq_along(z)) {

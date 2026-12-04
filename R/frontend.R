@@ -58,6 +58,8 @@ unknown_vars <- function(ir, data_names) {
     miss <- ir_latent_rows(ir, v)
     if (length(miss) == 0) return(FALSE)
     below <- ir_dependents(ir, miss, through_stoch = TRUE, self = FALSE)
+    # 設限（dinterval）的節點不算：缺失值由 censor_lines() 換成區間機率
+    if (length(below) > 0) below <- below[!ir$row_stoch[below] | ir_row_dist(ir, below) != "dinterval"]
     !any(ir$row_obs[below])
   }, logical(1))
   setdiff(vars, partly[leaf_only])

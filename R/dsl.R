@@ -26,6 +26,12 @@
 # （PCM／GPCM）、bernoulli(probit =)（常態肩形）、dim = c(n, K) 的引數依長度對到列或欄（alpha ~ bernoulli(pk, ...)）、
 # 彙總函數裡的整列 prod(alpha[person, ]^Q[item, ])（DINA）、inprod(a[item, ], theta[person, ])（補償型 MIRT）。
 # 反應類別是 1..K
+# - ordered_probit(mu[g], cut, scale = s[g])：HETOP（eta 和切點都除以 scale）
+# - partial_credit(eta, b[item, ], disc = a[item, ])：disc 是整列時為 TPPCM（每個步驟各自的鑑別度）
+# - categorical(logit = a[item, ] * theta[person] + c[item, ])：名義反應模式（每個類別一個 logit）
+# - shash(mu, sigma, skew, tail)、asymmetric_laplace(mu, sigma, p)：SHASH 殘差與第 p 分位數迴歸
+# - R ~ lkj_corr(eta, dim = K)：相關矩陣（對角為 1），由典型偏相關建 Cholesky，再接 multi_normal(cov = R)
+# - y ~ 分配(...) |> censor(lower =, upper =)：設限資料（例如作答時間上限）；y 不能有 NA
 #
 # R 剖析時就把 x |> f(m) 改寫成 f(x, m)，所以這裡看到的是 quadrature(分配, points = 15)
 
@@ -53,18 +59,30 @@ dsl_dists <- list(
   bernoulli = list(args = c("p", "logit", "probit"), bugs = \(a) call("dbern", dsl_prob(a, "bernoulli"))),
   binomial = list(args = c("n", "p", "logit", "probit"), bugs = \(a) call("dbin", dsl_prob(a, "binomial"), a$n)),
   # 序位反應（GRM、累積 logit／probit）：類別 1..K，P(y <= k) = F(cutpoints[k] - eta)
-  ordered_logistic = list(args = c("eta", "cutpoints"), vec = "cutpoints",
-    bugs = \(a) call("dordlogit", a$eta, a$cutpoints)),
-  ordered_probit = list(args = c("eta", "cutpoints"), vec = "cutpoints",
-    bugs = \(a) call("dordprobit", a$eta, a$cutpoints)),
-  # 部分給分（PCM；給 disc 就是 GPCM）：類別 1..K，log P(y = k) ∝ disc * sum_{h < k} (eta - steps[h])
-  partial_credit = list(args = c("eta", "steps", "disc"), vec = "steps",
-    bugs = \(a) call("dpcm", a$eta, a$steps, a$disc %||% 1)),
+  # scale =（HETOP、異質序位）：P(y <= k) = F((cutpoints[k] - eta) / scale)
+  ordered_logistic = list(args = c("eta", "cutpoints", "scale"), vec = "cutpoints",
+    bugs = \(a) dsl_ord("dordlogit", a)),
+  ordered_probit = list(args = c("eta", "cutpoints", "scale"), vec = "cutpoints",
+    bugs = \(a) dsl_ord("dordprobit", a)),
+  # 部分給分（PCM；給 disc 就是 GPCM）：類別 1..K，log P(y = k) ∝ sum_{h < k} disc * (eta - steps[h])；
+  # disc 是整列（a[item, ]）時每個步驟一個斜率（TPPCM）
+  partial_credit = list(args = c("eta", "steps", "disc"), vec = "steps", vec_maybe = "disc",
+    bugs = \(a) if (dsl_has_range(a$disc)) call("dtppcm", a$eta, a$steps, a$disc) else call("dpcm", a$eta, a$steps, a$disc %||% 1)),
+  # sinh-arcsinh（Jones & Pewsey 2009）：skew 偏態（0 對稱）、tail 尾部（1 常態，< 1 厚尾）
+  shash = list(args = c("mu", "sigma", "skew", "tail"), bugs = \(a) call("dshash", a$mu, a$sigma, a$skew %||% 0, a$tail %||% 1)),
+  # 非對稱 Laplace（分量迴歸的工作概似）：mu 是 p 分量
+  asymmetric_laplace = list(args = c("mu", "sigma", "p"), bugs = \(a) call("dald", a$mu, a$sigma, a$p)),
   poisson = list(args = c("mu", "log"), bugs = \(a) {
     dsl_one_of(a, c("mu", "log"), "poisson")
     call("dpois", if (is.null(a$log)) a$mu else call("exp", a$log))
   }),
-  categorical = list(args = "p", vec = "p", bugs = \(a) call("dcat", a$p)),
+  # 類別：p = 機率（會正規化），或 logit = 每個類別的 logit（nominal response model、多項 logit）
+  categorical = list(args = c("p", "logit"), vec = c("p", "logit"), bugs = \(a) {
+    dsl_one_of(a, c("p", "logit"), "categorical")
+    if (is.null(a$logit)) call("dcat", a$p) else call("dcatlogit", a$logit)
+  }),
+  # 相關矩陣（LKJ；Lewandowski et al. 2009）：R ~ lkj_corr(eta, dim = K)，用典型偏相關（CPC）建構，見 dsl_lkj()
+  lkj_corr = list(args = "eta", out = "corr"),
   dirichlet = list(args = "alpha", vec = "alpha", out = "vector", bugs = \(a) call("ddirch", a$alpha)),
   multi_normal = list(args = c("mu", "cov", "prec"), vec = "mu", mat = c("cov", "prec"), out = "vector", bugs = \(a) {
     dsl_one_of(a, c("cov", "prec"), "multi_normal")
@@ -99,6 +117,24 @@ dsl_prob <- function(a, dist) {
   if (!is.null(a$logit)) return(call("ilogit", a$logit))
   if (!is.null(a$probit)) return(call("phi", a$probit))
   a$p
+}
+
+# 序位分配加 scale：eta 和切點都除以 scale
+dsl_ord <- function(dist, a) {
+  if (is.null(a$scale)) return(call(dist, a$eta, a$cutpoints))
+  call(dist, call("/", a$eta, a$scale), call("/", a$cutpoints, a$scale))
+}
+
+dsl_has_range <- function(e) {
+  if (!is.call(e)) return(FALSE)
+  if (identical(e[[1]], as.name(":"))) return(TRUE)
+  any(vapply(as.list(e)[-1], \(x) !dsl_is_empty(x) && dsl_has_range(x), logical(1)))
+}
+
+dsl_has_empty <- function(e) {
+  if (!is.call(e)) return(FALSE)
+  if (identical(e[[1]], as.name("[")) && any(vapply(as.list(e)[-(1:2)], dsl_is_empty, logical(1)))) return(TRUE)
+  any(vapply(as.list(e)[-1], \(x) !dsl_is_empty(x) && dsl_has_empty(x), logical(1)))
 }
 
 # 列內的彙總函數：引數裡可以寫整列 x[rows, ]（翻成 x[rows[i], 1:K]），例如 DINA 的
@@ -178,6 +214,17 @@ dsl_statement <- function(s) {
     fix <- rhs[[3]]
     rhs <- rhs[[2]]
   }
+  # |> censor(lower =, upper =)：資料在界限上或超出界限的值只知道「至少／至多」（時間限制、偵測極限）
+  censor <- NULL
+  if (is.call(rhs) && identical(rhs[[1]], as.name("censor"))) {
+    cargs <- as.list(rhs)[-(1:2)]
+    if (length(cargs) == 0 || is.null(names(cargs)) || !all(names(cargs) %in% c("lower", "upper")) ||
+        anyDuplicated(names(cargs))) {
+      stop(sprintf("jaba_model: write `%s ~ dist(...) |> censor(lower =, upper =)` (one or both)", name), call. = FALSE)
+    }
+    censor <- cargs
+    rhs <- rhs[[2]]
+  }
   if (is.call(rhs) && is.name(rhs[[1]]) && as.character(rhs[[1]]) %in% c(names(dsl_methods), "integrate")) {
     method <- dsl_method(rhs, name)
     rhs <- rhs[[2]]
@@ -195,7 +242,10 @@ dsl_statement <- function(s) {
   if (!is_dist) stop("jaba_model: the right side of `~` must be a distribution: ", deparse1(s), call. = FALSE)
   m <- dsl_match(rhs)
   m$args <- lapply(m$args, dsl_rename_funs)
-  c(list(kind = "stoch", name = name, method = method, fix = fix), m)
+  if (!is.null(censor) && (!is.null(method) || !is.null(fix))) {
+    stop(sprintf("jaba_model: censor() is for observed data; `%s` cannot also be fixed or integrated out", name), call. = FALSE)
+  }
+  c(list(kind = "stoch", name = name, method = method, fix = fix, censor = censor), m)
 }
 
 # 分配呼叫的引數依名稱對好（位置引數依 dsl_dists 的順序），dim 另外取出
@@ -341,6 +391,7 @@ dsl_constant <- function(e, ctx, label) {
 
 # 向量引數 → list(expr, K)：名稱是整個向量；v[rows, ] 每列一個向量；只用到資料的式子先算出來
 dsl_vec_arg <- function(e, ctx, n, i, label) {
+  if (is.call(e) && !identical(e[[1]], as.name("[")) && dsl_has_empty(e)) return(dsl_vec_expr(e, ctx, n, i, label))
   if (is.call(e) && !identical(e[[1]], as.name("["))) {
     cn <- dsl_constant(e, ctx, label)
     if (is.null(cn)) stop(sprintf("jaba_model: write the vector `%s` as a name, v[rows, ], or an expression of data only", label),
@@ -366,6 +417,37 @@ dsl_vec_arg <- function(e, ctx, n, i, label) {
   stop(sprintf("jaba_model: write the vector `%s` as a name, v[rows, ], or an expression of data only", label), call. = FALSE)
 }
 
+# 向量的式子（a[item, ] * theta[person] + c[item, ]）：整列 v[rows, ] 照上面，長度 n 的名稱加 [i]，
+# 長度 K（不等於 n）的名稱是整個向量
+dsl_vec_expr <- function(e, ctx, n, i, label) {
+  K <- integer()
+  walk <- function(x) {
+    if (is.call(x) && identical(x[[1]], as.name("["))) {
+      if (!any(vapply(as.list(x)[-(1:2)], dsl_is_empty, logical(1)))) return(dsl_index(x, ctx$dims, n, i))
+      r <- dsl_vec_arg(x, ctx, n, i, label)
+      K <<- c(K, r$K)
+      return(r$expr)
+    }
+    if (is.name(x)) {
+      d <- ctx$dims[[as.character(x)]]
+      if (!is.null(d) && length(d) == 1 && d != 1L && d != n) {
+        K <<- c(K, as.integer(d))
+        return(call("[", x, call(":", 1L, as.integer(d))))
+      }
+      return(dsl_index(x, ctx$dims, n, i))
+    }
+    if (!is.call(x)) return(x)
+    for (k in seq_along(x)[-1]) x[[k]] <- walk(x[[k]])
+    x
+  }
+  out <- walk(e)
+  if (length(unique(K)) != 1) {
+    stop(sprintf("jaba_model: the rows in the vector `%s` have different lengths (%s)", label, paste(unique(K), collapse = ", ")),
+      call. = FALSE)
+  }
+  list(expr = out, K = K[1])
+}
+
 # 矩陣引數 → list(expr, K)：K × K 的名稱，或只用到資料的式子
 dsl_mat_arg <- function(e, ctx, label) {
   if (is.call(e)) {
@@ -389,7 +471,7 @@ dsl_dist_args <- function(s, ctx, n, i) {
   for (nm in names(s$args)) {
     e <- s$args[[nm]]
     label <- paste0(s$name, "_", nm)
-    if (nm %in% spec$vec) {
+    if (nm %in% spec$vec || nm %in% spec$vec_maybe && dsl_has_empty(e)) {
       r <- dsl_vec_arg(e, ctx, n, i, label)
       K <- c(K, r$K)
       out[[nm]] <- r$expr
@@ -430,6 +512,7 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   if (!is.null(dim) && (anyNA(dim) || any(dim < 1) || length(dim) > 2)) {
     stop(sprintf("jaba_model: dim of `%s` must be one or two positive numbers", s$name), call. = FALSE)
   }
+  if (out_type == "corr") return(dsl_lkj(s, ctx, dim))
   if (out_type == "scalar") {
     if (length(dim) == 2) {
       if (s$kind == "obs") stop(sprintf("jaba_model: observed `%s` must be a vector for %s()", s$name, s$dist), call. = FALSE)
@@ -505,6 +588,91 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   Filter(Negate(is.null), list(first, dsl_loop(step, t, dim, from = 2L)))
 }
 
+dsl_new_name <- function(ctx, v) {
+  while (v %in% ctx$taken) v <- paste0(v, "_")
+  ctx$taken <- c(ctx$taken, v)
+  v
+}
+
+# lkj_corr(eta, dim = K)：K(K - 1) / 2 個典型偏相關 z = 2u - 1，u ~ Beta(b, b)，第 c 欄 b = eta + (K - 1 - c) / 2
+# （LKJ 密度正好是這些 Beta 的乘積；Lewandowski et al. 2009）。Cholesky 因子 L 逐列建：
+# L[r, c] = z[r, c] * sqrt(1 - sum_{m < c} L[r, m]^2)，對角 L[r, r] = sqrt(1 - sum_{m < r} L[r, m]^2)；R = L L'。
+# K 小，展開成純量敘述
+dsl_lkj <- function(s, ctx, dim) {
+  if (s$kind == "obs") stop(sprintf("jaba_model: lkj_corr() is for a parameter; `%s` is in `data`", s$name), call. = FALSE)
+  if (length(dim) != 1 || dim < 2) stop(sprintf("jaba_model: lkj_corr() needs dim = K (K >= 2) for `%s`", s$name), call. = FALSE)
+  K <- as.integer(dim)
+  eta <- eval(s$args$eta %||% 1, ctx$env)
+  u <- as.name(dsl_new_name(ctx, paste0(s$name, "_cpc")))
+  L <- as.name(dsl_new_name(ctx, paste0(s$name, "_L")))
+  b_name <- dsl_new_name(ctx, paste0(s$name, "_shape"))
+  m_var <- as.name(dsl_new_name(ctx, "m"))
+  R <- as.name(s$name)
+  pairs <- which(lower.tri(diag(K)), arr.ind = TRUE)
+  pairs <- pairs[order(pairs[, 1], pairs[, 2]), , drop = FALSE]
+  M <- nrow(pairs)
+  ctx$constants[[b_name]] <- eta + (K - 1 - pairs[, 2]) / 2
+  ctx$dims[[b_name]] <- M
+  b <- call("[", as.name(b_name), m_var)
+  out <- list(call("for", m_var, call(":", 1L, M), call("~", call("[", u, m_var), call("dbeta", b, b))))
+  el <- function(r, c) call("[", L, r, c)
+  sumsq <- function(r, upto) Reduce(\(a, b) call("+", a, b), lapply(seq_len(upto), \(m) call("^", el(r, m), 2L)))
+  for (r in seq_len(K)) {
+    for (c in seq_len(K)) {
+      val <- if (c > r) {
+        0
+      } else if (r == 1) {
+        1
+      } else if (c == r) {
+        call("sqrt", call("-", 1, sumsq(r, r - 1)))
+      } else {
+        z <- call("-", call("*", 2, call("[", u, which(pairs[, 1] == r & pairs[, 2] == c))), 1)
+        if (c == 1) z else call("*", z, call("sqrt", call("-", 1, sumsq(r, c - 1))))
+      }
+      out <- c(out, list(call("<-", el(r, c), val)))
+    }
+  }
+  for (r in seq_len(K)) {
+    for (c in seq_len(K)) {
+      val <- if (r == c) 1 else Reduce(\(a, b) call("+", a, b), lapply(seq_len(min(r, c)), \(m) call("*", el(r, m), el(c, m))))
+      out <- c(out, list(call("<-", call("[", R, r, c), val)))
+    }
+  }
+  ctx$dims[[s$name]] <- c(K, K)
+  out
+}
+
+# censor()：在界限上或超出界限的值換成 NA，另加 y_cens[i] ~ dinterval(y[i], y_limits[i, 1:2])
+# （0 = 左設限 y <= lower、1 = 觀測到、2 = 右設限 y >= upper）。jaba 把 NA 的列換成 log F(lower) 或 log(1 - F(upper))
+dsl_censor <- function(s, ctx, iv, y) {
+  if (!is.null(dsl_dists[[s$dist]]$out) || !is.null(dim(y))) {
+    stop(sprintf("jaba_model: censor() is for univariate distributions and vector data (`%s`)", s$name), call. = FALSE)
+  }
+  if (anyNA(y)) stop(sprintf("jaba_model: censor(): `%s` has missing values; drop those rows (long format)", s$name), call. = FALSE)
+  n <- length(y)
+  lim <- function(b, inf) {
+    if (is.null(b)) return(rep(inf, n))
+    v <- eval(b, ctx$env)
+    if (!is.numeric(v) || !length(v) %in% c(1, n)) {
+      stop(sprintf("jaba_model: censor() limits of `%s` must be numbers of length 1 or %d", s$name, n), call. = FALSE)
+    }
+    rep_len(v, n)
+  }
+  lo <- lim(s$censor$lower, -Inf)
+  hi <- lim(s$censor$upper, Inf)
+  if (any(lo >= hi)) stop(sprintf("jaba_model: censor() for `%s`: lower must be below upper", s$name), call. = FALSE)
+  code <- ifelse(y <= lo, 0, ifelse(y >= hi, 2, 1))
+  y_new <- y
+  y_new[!is.na(code) & code != 1] <- NA
+  c_name <- dsl_new_name(ctx, paste0(s$name, "_cens"))
+  l_name <- dsl_new_name(ctx, paste0(s$name, "_limits"))
+  ctx$constants[[l_name]] <- cbind(lo, hi, deparse.level = 0)
+  i <- iv$i
+  stmt <- call("~", call("[", as.name(c_name), i), call("dinterval", call("[", as.name(s$name), i),
+    call("[", as.name(l_name), i, call(":", 1L, 2L))))
+  list(code = list(dsl_loop(stmt, i, n)), data = stats::setNames(list(y_new, code), c(s$name, c_name)))
+}
+
 #' The embedded syntax to BUGS code
 #'
 #' @param model A `jaba_dsl` object.
@@ -535,6 +703,7 @@ dsl_to_bugs <- function(model, data) {
   opts <- list()
   fixes <- list()
   maps <- list()
+  overrides <- list()
   for (s in stmts) {
     if (s$kind == "stoch") s$kind <- if (is.null(data[[s$name]])) "unknown" else "obs"
     if (identical(s$dist, "loglik")) {
@@ -565,6 +734,12 @@ dsl_to_bugs <- function(model, data) {
       out <- c(out, list(if (n == 1L) stmt else dsl_loop(stmt, iv$i, n)))
     } else {
       out <- c(out, dsl_dist_stmt(s, ctx, iv))
+    }
+    if (!is.null(s$censor)) {
+      if (s$kind != "obs") stop(sprintf("jaba_model: censor() is for observed data; give `%s` in `data`", s$name), call. = FALSE)
+      cs <- dsl_censor(s, ctx, iv, data[[s$name]])
+      out <- c(out, cs$code)
+      overrides <- c(overrides, cs$data)
     }
     if (!is.null(s$fix)) {
       if (!is.null(dsl_dists[[s$dist]]$out)) {
@@ -620,5 +795,5 @@ dsl_to_bugs <- function(model, data) {
     vi <- vi[!vapply(vi, is.null, logical(1))]
   }
   list(code = as.call(c(list(as.name("{")), out)), latent = if (length(latent) > 0) latent, constants = ctx$constants,
-    sr_adaptive = sr_adaptive, sr_grid = sr_grid, vi = vi, fix = fixes, map = maps)
+    sr_adaptive = sr_adaptive, sr_grid = sr_grid, vi = vi, fix = fixes, map = maps, data = overrides)
 }

@@ -154,26 +154,59 @@ log_pos_call <- function(p) {
   call("log", call("*", 0.5, call("+", p, call("sqrt", call("+", call("*", p, p), 1e-30)))))
 }
 
-# ---- dordlogit 向量化：cut 是 v[..., a:b]（恰好一個範圍索引），拆成每個切點一個引數 ----
+# ---- 序位、部分給分、類別 logit 的向量化：向量引數拆成每欄一個引數 ----
 # y[i] ~ dordlogit(eta[i], cut[item[i], 1:K]) → .d_dordlogit_cols(y[i], eta[i], cut[item[i], 1], ..., cut[item[i], K])
+# 向量引數可以是式子（kappa[item[i], 1:K] / s[g[i]]、a[item[i], 1:K] * theta[p[i]] + c[item[i], 1:K]）：
+# 式子裡每個範圍索引換成它的第 k 個值。範圍要能用常數算出，長度一致
+vec_cols_args <- list(
+  dordlogit = list(scalar = "eta", vec = "cut"),
+  dordprobit = list(scalar = "eta", vec = "cut"),
+  dpcm = list(scalar = c("eta", "disc"), vec = "cut"),
+  dtppcm = list(scalar = "eta", vec = c("cut", "disc")),
+  dcatlogit = list(scalar = character(), vec = "z")
+)
+
+split_cols <- function(e, cenv) {
+  lens <- integer()
+  walk <- function(x, k) {
+    if (!is.call(x)) return(x)
+    if (identical(x[[1]], as.name("["))) {
+      for (p in seq_along(x)[-(1:2)]) {
+        ix <- x[[p]]
+        if (is.call(ix) && identical(ix[[1]], as.name(":"))) {
+          r <- eval(ix, cenv)
+          lens <<- c(lens, length(r))
+          if (!is.null(k)) x[[p]] <- as.integer(r[k])
+        } else if (!identical(ix, quote(expr = ))) {
+          x[[p]] <- walk(ix, k)
+        }
+      }
+      return(x)
+    }
+    for (p in seq_along(x)[-1]) x[[p]] <- walk(x[[p]], k)
+    x
+  }
+  ok <- tryCatch({
+    walk(e, NULL)
+    TRUE
+  }, error = \(err) FALSE)
+  if (!ok || length(lens) == 0 || length(unique(lens)) != 1) return(NULL)
+  lapply(seq_len(lens[1]), \(k) walk(e, k))
+}
+
 ordlogit_vec_dens <- function(d, value, cenv) {
+  spec <- vec_cols_args[[d$distributionName]]
   args <- as.list(value)[-1]
-  cut <- args[["cut"]]
-  if (is.null(cut) || !is.call(cut) || !identical(cut[[1]], as.name("["))) return(NULL)
-  idx <- as.list(cut)[-(1:2)]
-  is_range <- vapply(idx, \(i) is.call(i) && identical(i[[1]], as.name(":")), logical(1))
-  if (sum(is_range) != 1) return(NULL)
-  pos <- which(is_range)
-  rng <- tryCatch(eval(idx[[pos]], cenv), error = \(e) NULL)
-  if (is.null(rng)) return(NULL)
-  picks <- lapply(rng, \(k) {
-    idx_k <- idx
-    idx_k[[pos]] <- as.integer(k)
-    as.call(c(list(as.name("["), cut[[2]]), idx_k))
-  })
+  cols <- list()
+  for (nm in spec$vec) {
+    if (is.null(args[[nm]])) return(NULL)
+    sp <- split_cols(args[[nm]], cenv)
+    if (is.null(sp)) return(NULL)
+    cols <- c(cols, sp)
+  }
+  scal <- args[intersect(spec$scalar, names(args))]
   dens_name <- paste0(".d_", d$distributionName, "_cols")
-  extra <- if (!is.null(args[["disc"]])) list(disc = args[["disc"]])
-  as.call(c(list(as.name(dens_name), x = d$targetExpr, eta = args[["eta"]]), extra, picks))
+  as.call(c(list(as.name(dens_name), x = d$targetExpr), scal, unname(cols)))
 }
 
 # ---- 多變量常態逐列宣告的分組 ----

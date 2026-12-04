@@ -53,6 +53,8 @@ dist_spec <- list(
   dordprobit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
   # 部分給分（PCM／GPCM）：類別 1..K，log P(k) ∝ disc * sum_{h < k} (eta - cut[h])
   dpcm = list(pos = c("eta", "cut", "disc"), canon = c("eta", "cut", "disc"), alt = list()),
+  dtppcm = list(pos = c("eta", "cut", "disc"), canon = c("eta", "cut", "disc"), alt = list()),
+  dcatlogit = list(pos = "z", canon = "z", alt = list()),
   dshash = list(pos = c("mu", "sigma", "nu", "tau"), canon = c("mu", "sigma", "nu", "tau"), alt = list()),
   dald = list(pos = c("mu", "sigma", "tau"), canon = c("mu", "sigma", "tau"), alt = list()),
   dpc_sd = list(pos = c("u", "alpha"), canon = c("u", "alpha"), alt = list()),

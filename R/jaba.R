@@ -162,6 +162,10 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     tr <- dsl_to_bugs(code, c(constants, data))
     # 只用到資料的式子（例如 rep(1, K)）算好的常數
     constants <- c(constants, tr$constants)
+    # censor()：設限值換成 NA 的資料與設限代碼
+    for (v in names(tr$data)) {
+      if (!is.null(constants[[v]])) constants[[v]] <- tr$data[[v]] else data[[v]] <- tr$data[[v]]
+    }
     source_info <- list(type = "dsl", bugs = tr$code)
     code <- tr$code
     # fix()：固定的元素用 inits 給值，map 讓它們不估計；其餘元素照常（沒給 inits 時從先驗取起始值）
