@@ -37,6 +37,8 @@ vec_dist <- list(
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
   dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
+  # 自訂對數概似：x 只是佔位，每列的對數密度直接給
+  dloglik = function(x, ll) ll + 0 * x,
   dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),
   # nimble 把 dinvgamma 標準化成 (shape, rate)，scale = 1 / rate
   dinvgamma = function(x, shape, rate) {

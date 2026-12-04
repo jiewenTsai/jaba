@@ -7,9 +7,9 @@ ir_without_cache <- function(ir) {
 }
 
 model_2pl_dsl <- jaba_model({
-  a <- lognormal(0, 1, dim = n_item)
-  b <- normal(0, 2, dim = n_item)
-  theta <- normal(0, 1, dim = n_person) |> integrate("quadrature")
+  a ~ lognormal(0, 1, dim = n_item)
+  b ~ normal(0, 2, dim = n_item)
+  theta ~ normal(0, 1, dim = n_person) |> quadrature()
   eta <- a[item] * (theta[person] - b[item])
   y ~ bernoulli(logit = eta)
 })
@@ -52,12 +52,12 @@ test_that("Seeds in the embedded syntax gives the same fit as BUGS", {
     x1 = c(rep(0, 11), rep(1, 10)), x2 = c(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1),
     n_plate = 21)
   model_seeds <- jaba_model({
-    alpha0 <- normal(0, 10)
-    alpha1 <- normal(0, 10)
-    alpha2 <- normal(0, 10)
-    alpha12 <- normal(0, 10)
-    sigma <- half_normal(1)
-    b <- normal(0, sigma, dim = n_plate) |> integrate("laplace")
+    alpha0 ~ normal(0, 10)
+    alpha1 ~ normal(0, 10)
+    alpha2 ~ normal(0, 10)
+    alpha12 ~ normal(0, 10)
+    sigma ~ half_normal(1)
+    b ~ normal(0, sigma, dim = n_plate) |> laplace()
     r ~ binomial(n, logit = alpha0 + alpha1 * x1 + alpha2 * x2 + alpha12 * x1 * x2 + b)
   })
   code_seeds <- quote({
@@ -84,7 +84,7 @@ test_that("the embedded syntax gives clear errors", {
     for (i in 1:3) y[i] ~ bernoulli(p = 0.5)
   }), dat), "for loops are not allowed")
   expect_error(dsl_to_bugs(jaba_model({
-    u <- normal(0, 1, dim = n_g)
+    u ~ normal(0, 1, dim = n_g)
     y ~ bernoulli(logit = u)
   }), dat), "argument logit of bernoulli\\(\\) for `y` has length 2; it must have length 1 or 3")
   expect_error(dsl_to_bugs(jaba_model({
@@ -92,30 +92,42 @@ test_that("the embedded syntax gives clear errors", {
   }), dat), "`u` is used before it is defined")
   expect_error(dsl_to_bugs(jaba_model({
     z ~ bernoulli(p = 0.5)
-  }), dat), "`z` must be in `data`")
+  }), dat), "`z ~ ...` is not in `data` and nothing in the model uses it")
   expect_error(dsl_to_bugs(jaba_model({
-    u <- normal(0, 1, dim = n_g) |> integrate("mcmc")
+    u <- normal(0, 1)
+  }), dat), "a distribution is written with `~`: u ~ normal\\(0, 1\\)")
+  expect_error(dsl_to_bugs(jaba_model({
+    y ~ bernoulli(p = 0.5) |> laplace()
+  }), dat), "`y` is in `data` \\(observed\\), so it cannot be integrated out")
+  expect_error(dsl_to_bugs(jaba_model({
+    u ~ normal(0, 1, dim = n_g) |> quadrature(15)
+  }), dat), "quadrature\\(\\) takes points =")
+  expect_error(dsl_to_bugs(jaba_model({
+    u ~ normal(0, 1, dim = n_g) |> laplace(points = 3)
+  }), dat), "laplace\\(\\) takes no arguments")
+  expect_error(dsl_to_bugs(jaba_model({
+    u ~ normal(0, 1, dim = n_g) |> integrate("mcmc")
   }), dat), "integrate\\(\"method\"\\)")
   expect_error(dsl_to_bugs(jaba_model({
-    u <- normal(0, scale = 1)
+    u ~ normal(0, scale = 1)
   }), dat), "normal\\(\\) has no argument scale")
   expect_error(dsl_to_bugs(jaba_model({
     y ~ bernoulli(p = 0.5, logit = 0)
   }), dat), "exactly one of p = and logit =")
   expect_error(dsl_to_bugs(jaba_model({
-    u <- normal(0, 1)
-    u <- normal(0, 2)
+    u ~ normal(0, 1)
+    u ~ normal(0, 2)
   }), dat), "defined more than once: u")
 })
 
-test_that("a discrete latent class (categorical + integrate(\"sum\")) gives the same fit as BUGS", {
+test_that("a discrete latent class (categorical |> enumerate()) gives the same fit as BUGS", {
   set.seed(1)
   y <- c(rnorm(120, -1.5, 1), rnorm(80, 2, 1))
   mix <- jaba_model({
-    p <- dirichlet(rep(1, n_class))
-    mu <- normal(0, 10, dim = n_class)
-    sigma <- half_normal(5)
-    z <- categorical(p, dim = n) |> integrate("sum")
+    p ~ dirichlet(rep(1, n_class))
+    mu ~ normal(0, 10, dim = n_class)
+    sigma ~ half_normal(5)
+    z ~ categorical(p, dim = n) |> enumerate()
     y ~ normal(mu[z], sigma)
   })
   tr <- dsl_to_bugs(mix, list(y = y, n = 200, n_class = 2))
@@ -150,9 +162,9 @@ test_that("a matrix of latent variables (dim = c(n, 2)) gives the same fit as BU
   dat <- list(y = as.vector(yw), person = rep(seq_len(n_person), n_item), item = rep(seq_len(n_item), each = n_person),
     dimension = dimension, n_person = n_person, n_item = n_item)
   model <- jaba_model({
-    a <- lognormal(0, 1, dim = n_item)
-    d <- normal(0, 2, dim = n_item)
-    theta <- normal(0, 1, dim = c(n_person, 2)) |> integrate("quadrature")
+    a ~ lognormal(0, 1, dim = n_item)
+    d ~ normal(0, 2, dim = n_item)
+    theta ~ normal(0, 1, dim = c(n_person, 2)) |> quadrature()
     y ~ bernoulli(logit = a[item] * theta[person, dimension[item]] + d[item])
   })
   code <- quote({
@@ -177,11 +189,11 @@ test_that("multi_normal random intercepts and slopes match lme4 (sleepstudy)", {
   ss <- lme4::sleepstudy
   dat <- list(y = ss$Reaction, time = ss$Days, subj = as.integer(ss$Subject), n_subj = 18)
   model <- jaba_model({
-    beta0 <- normal(0, 1000)
-    beta1 <- normal(0, 1000)
-    sigma <- half_normal(100)
-    Sigma <- inv_wishart(3, diag(2))
-    u <- multi_normal(c(0, 0), cov = Sigma, dim = n_subj) |> integrate("laplace")
+    beta0 ~ normal(0, 1000)
+    beta1 ~ normal(0, 1000)
+    sigma ~ half_normal(100)
+    Sigma ~ inv_wishart(3, diag(2))
+    u ~ multi_normal(c(0, 0), cov = Sigma, dim = n_subj) |> laplace()
     y ~ normal(beta0 + u[subj, 1] + (beta1 + u[subj, 2]) * time, sigma)
   })
   tr <- dsl_to_bugs(model, dat)
@@ -200,11 +212,11 @@ test_that("ar1() with measurement error matches arima's ARMA(1, 1)", {
   x <- as.numeric(arima.sim(list(ar = 0.7), n_t, sd = 1))
   y <- 2 + x + rnorm(n_t, 0, 0.7)
   model <- jaba_model({
-    mu <- normal(0, 10)
-    rho <- uniform(-1, 1)
-    sigma <- half_normal(5)
-    sigma_y <- half_normal(5)
-    x <- ar1(rho, sigma, dim = n_t) |> integrate("laplace")
+    mu ~ normal(0, 10)
+    rho ~ uniform(-1, 1)
+    sigma ~ half_normal(5)
+    sigma_y ~ half_normal(5)
+    x ~ ar1(rho, sigma, dim = n_t) |> laplace()
     y ~ normal(mu + x, sigma_y)
   })
   tr <- dsl_to_bugs(model, list(y = y, n_t = n_t))
@@ -220,20 +232,165 @@ test_that("ar1() with measurement error matches arima's ARMA(1, 1)", {
 test_that("vector and matrix arguments give clear errors", {
   dat <- list(y = matrix(0, 3, 2), g = c(1, 2, 2), n_g = 2, M = matrix(1, 2, 3))
   expect_error(dsl_to_bugs(jaba_model({
-    u <- normal(0, 1, dim = c(n_g, 2))
+    u ~ normal(0, 1, dim = c(n_g, 2))
     v <- u + 1
   }), dat), "`u` is a matrix; index it")
   expect_error(dsl_to_bugs(jaba_model({
-    S <- inv_wishart(3, M)
+    S ~ inv_wishart(3, M)
   }), dat), "must be a square matrix")
   expect_error(dsl_to_bugs(jaba_model({
-    mu <- normal(0, 1, dim = 3)
+    mu ~ normal(0, 1, dim = 3)
     y ~ multi_normal(mu, cov = diag(2))
   }), dat), "different sizes \\(3, 2\\)")
   expect_error(dsl_to_bugs(jaba_model({
-    x <- ar1(0.5, 1)
+    x ~ ar1(0.5, 1)
   }), dat), "needs dim = the length of the series")
   expect_error(dsl_to_bugs(jaba_model({
     y ~ multi_normal(c(0, 0), cov = diag(2), prec = diag(2))
   }), dat), "exactly one of cov = and prec =")
+})
+
+test_that("method pipes carry their settings: quadrature(points =), grid(nodes =), integrate() alias", {
+  dat <- list(y = rep(0:1, 10), person = rep(1:4, 5), item = rep(1:5, each = 4), n_person = 4, n_item = 5)
+  m_q <- jaba_model({
+    b ~ normal(0, 2, dim = n_item)
+    theta ~ normal(0, 1, dim = n_person) |> quadrature(points = 15)
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  tr <- dsl_to_bugs(m_q, dat)
+  expect_equal(tr$latent, list(quadrature = "theta"))
+  expect_equal(tr$sr_adaptive, 15)
+  md <- jaba(m_q, data = dat)
+  expect_equal(md$sr_adaptive, 15)
+  m_g <- jaba_model({
+    b ~ normal(0, 2, dim = n_item)
+    theta ~ normal(0, 1, dim = n_person) |> grid(nodes = seq(-5, 5, 0.5))
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  tr <- dsl_to_bugs(m_g, dat)
+  expect_equal(tr$latent, list(grid = "theta"))
+  expect_equal(tr$sr_grid, list(theta = seq(-5, 5, 0.5)))
+  m_alias <- jaba_model({
+    b ~ normal(0, 2, dim = n_item)
+    theta ~ normal(0, 1, dim = n_person) |> integrate("sum")
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  expect_equal(dsl_to_bugs(m_alias, dat)$latent, list(sum = "theta"))
+})
+
+test_that("vi() runs jaba_vi() with its settings, as jaba(method = \"vi\") on BUGS", {
+  seeds <- list(r = c(10, 23, 23, 26, 17, 5, 53, 55, 32, 46, 10, 8, 10, 8, 23, 0, 3, 22, 15, 32, 3),
+    n = c(39, 62, 81, 51, 39, 6, 74, 72, 51, 79, 13, 16, 30, 28, 45, 4, 12, 41, 30, 51, 7),
+    x1 = c(rep(0, 11), rep(1, 10)), n_plate = 21)
+  model <- jaba_model({
+    alpha0 ~ normal(0, 10)
+    alpha1 ~ normal(0, 10)
+    sigma ~ half_normal(1)
+    b ~ normal(0, sigma, dim = n_plate) |> vi(q = 9)
+    r ~ binomial(n, logit = alpha0 + alpha1 * x1 + b)
+  })
+  expect_equal(dsl_to_bugs(model, seeds)$vi, list(q = 9))
+  fit_dsl <- jaba(model, data = seeds)
+  code <- quote({
+    alpha0 ~ dnorm(0, sd = 10)
+    alpha1 ~ dnorm(0, sd = 10)
+    sigma ~ T(dnorm(0, sd = 1), 0, Inf)
+    for (i in 1:N) {
+      b[i] ~ dnorm(0, sd = sigma)
+      r[i] ~ dbin(ilogit(alpha0 + alpha1 * x1[i] + b[i]), n[i])
+    }
+  })
+  fit_bugs <- jaba(code, data = c(seeds, N = 21), latent = list(laplace = "b"), method = "vi", q = 9)
+  expect_s3_class(fit_dsl, "jaba_vi")
+  expect_equal(coef(fit_dsl), coef(fit_bugs), tolerance = 1e-8)
+  expect_error(jaba(model, data = seeds, method = "ml"), "the model uses vi\\(\\)")
+})
+
+test_that("loglik() gives the same fit as the built-in distribution (Poisson)", {
+  set.seed(5)
+  x <- rnorm(80)
+  y <- rpois(80, exp(0.3 + 0.6 * x))
+  m_ll <- jaba_model({
+    b0 ~ normal(0, 10)
+    b1 ~ normal(0, 10)
+    eta <- b0 + b1 * x
+    y ~ loglik(y * eta - exp(eta) - lgamma(y + 1))
+  })
+  m_p <- jaba_model({
+    b0 ~ normal(0, 10)
+    b1 ~ normal(0, 10)
+    y ~ poisson(log = b0 + b1 * x)
+  })
+  # 式子裡的 y 指資料：換成常數 y_value，宣告不引用自己
+  tr <- dsl_to_bugs(m_ll, list(y = y, x = x))
+  expect_identical(tr$constants$y_value, y)
+  fit_ll <- jaba(m_ll, data = list(y = y, x = x), method = "ml")
+  fit_p <- jaba(m_p, data = list(y = y, x = x), method = "ml")
+  expect_equal(as.numeric(logLik(fit_ll)), as.numeric(logLik(fit_p)), tolerance = 1e-10)
+  expect_equal(coef(fit_ll), coef(fit_p), tolerance = 1e-6)
+})
+
+test_that("lower = truncates data and parameters", {
+  set.seed(6)
+  y <- abs(rnorm(60, 0.5, 1))
+  model <- jaba_model({
+    mu ~ normal(0, 10)
+    sigma ~ half_normal(5)
+    y ~ normal(mu, sigma, lower = 0)
+  })
+  tr <- dsl_to_bugs(model, list(y = y))
+  expect_equal(deparse1(tr$code[[4]]), "for (i in 1L:60L) y[i] ~ T(dnorm(mu, sd = sigma), 0, Inf)")
+  fit <- jaba(model, data = list(y = y), method = "ml")
+  nll <- function(p) {
+    -sum(dnorm(y, p[1], exp(p[2]), log = TRUE) - pnorm(0, p[1], exp(p[2]), lower.tail = FALSE, log.p = TRUE))
+  }
+  ref <- optim(c(0.5, 0), nll, method = "BFGS", control = list(reltol = 1e-12))
+  expect_equal(as.numeric(logLik(fit)), -ref$value, tolerance = 1e-6)
+  # 參數：normal(0, 1, lower = 0) 就是半常態
+  m_par <- jaba_model({
+    s ~ normal(0, 1, lower = 0)
+    y ~ normal(0, s)
+  })
+  expect_equal(deparse1(dsl_to_bugs(m_par, list(y = y))$code[[2]]), "s ~ T(dnorm(0, sd = 1), 0, Inf)")
+  expect_error(dsl_to_bugs(jaba_model({
+    y ~ poisson(mu = 2, lower = 0)
+  }), list(y = 1:3)), "lower = and upper = are available for")
+})
+
+test_that("fix() and a three-factor CFA match lavaan (Holzinger-Swineford)", {
+  skip_if_not_installed("lavaan")
+  hs <- lavaan::HolzingerSwineford1939
+  y_wide <- as.matrix(hs[, paste0("x", 1:9)])
+  n <- nrow(y_wide)
+  dat <- list(y = as.vector(y_wide), person = rep(seq_len(n), 9), ind = rep(1:9, each = n), factor = rep(1:3, each = 3),
+    n = n, n_ind = 9, lambda_fix = c(1, NA, NA, 1, NA, NA, 1, NA, NA))
+  cfa <- jaba_model({
+    nu ~ normal(0, 10, dim = n_ind)
+    lambda ~ normal(0, 10, dim = n_ind) |> fix(lambda_fix)
+    sigma ~ half_normal(10, dim = n_ind)
+    Phi ~ inv_wishart(4, diag(3))
+    eta ~ multi_normal(c(0, 0, 0), cov = Phi, dim = n) |> laplace()
+    y ~ normal(nu[ind] + lambda[ind] * eta[person, factor[ind]], sigma[ind])
+  })
+  tr <- dsl_to_bugs(cfa, dat)
+  expect_equal(tr$map$lambda, factor(c(NA, 1, 2, NA, 3, 4, NA, 5, 6)))
+  fit <- jaba(cfa, data = dat, inits = list(nu = colMeans(y_wide), sigma = rep(0.7, 9), Phi = diag(3) * 0.5),
+    method = "ml")
+  expect_false(any(c("lambda[1]", "lambda[4]", "lambda[7]") %in% names(coef(fit))))
+  ref <- lavaan::cfa("visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\nspeed =~ x7 + x8 + x9", hs, meanstructure = TRUE)
+  expect_equal(as.numeric(logLik(fit)), unname(lavaan::fitMeasures(ref, "logl")), tolerance = 1e-6)
+  pe <- lavaan::parameterEstimates(ref)
+  loadings <- pe$est[pe$op == "=~"][-c(1, 4, 7)]
+  expect_equal(unname(coef(fit)[paste0("lambda[", c(2, 3, 5, 6, 8, 9), "]")]), loadings, tolerance = 1e-3)
+})
+
+test_that("fix() gives clear errors", {
+  dat <- list(y = c(0.1, 0.5, 0.2), n_g = 2, v3 = c(1, NA, NA))
+  expect_error(dsl_to_bugs(jaba_model({
+    u ~ normal(0, 1, dim = n_g) |> fix(v3)
+    y ~ normal(u[1] + u[2], 1)
+  }), dat), "fix\\(\\) for `u` needs 2 values")
+  expect_error(dsl_to_bugs(jaba_model({
+    y ~ normal(0, 1) |> fix(1)
+  }), dat), "`y` is in `data`, so fix\\(\\) does not apply")
 })

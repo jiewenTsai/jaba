@@ -164,6 +164,24 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     constants <- c(constants, tr$constants)
     source_info <- list(type = "dsl", bugs = tr$code)
     code <- tr$code
+    # fix()：固定的元素用 inits 給值，map 讓它們不估計；其餘元素照常（沒給 inits 時從先驗取起始值）
+    for (v in names(tr$fix)) {
+      fv <- tr$fix[[v]]
+      x <- inits[[v]] %||% fv
+      x[!is.na(fv)] <- fv[!is.na(fv)]
+      inits[[v]] <- x
+    }
+    map <- utils::modifyList(tr$map, map)
+    # 管線給的設定：quadrature(points =)、grid(nodes =)、vi()
+    if (is.null(sr_adaptive)) sr_adaptive <- tr$sr_adaptive
+    if (!is.null(tr$sr_grid)) sr_grid <- tr$sr_grid
+    if (!is.null(tr$vi)) {
+      if (!is.null(method) && method != "vi") {
+        stop("jaba: the model uses vi(), so give method = \"vi\" or leave `method` out", call. = FALSE)
+      }
+      method <- "vi"
+      est_args <- utils::modifyList(tr$vi, est_args)
+    }
     if (is.null(latent) && length(c(fixed, random, sr, marginalize)) == 0) {
       latent <- tr$latent
       # print() 不再說明使用者自己指定積分方式的變數（同 latent = 給的）

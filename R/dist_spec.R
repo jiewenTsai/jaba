@@ -44,6 +44,8 @@ dist_spec <- list(
   dmnorm = list(pos = c("mean", "cholesky", "prec_param"), canon = c("mean", "cholesky", "prec_param"), alt = list()),
   dwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
   dinvwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
+  # 自訂對數概似（內嵌語法的 loglik()）：每列的對數密度就是 ll
+  dloglik = list(pos = "ll", canon = "ll", alt = list()),
   # 設限資料：c ~ dinterval(t, cut)。不是密度，由 censor_lines()（build.R）換成區間機率
   dinterval = list(pos = c("t", "c"), canon = c("t", "c"), alt = list()),
   # jaba 自己的分配（密度見 densities.R）
