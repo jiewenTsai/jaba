@@ -15,7 +15,7 @@ test_that("AGHQ is exact for a Gaussian posterior (conjugate normal mean)", {
 
 test_that("sparse-grid AGHQ is exact for a Gaussian posterior in 3 dimensions", {
   skip_if_not_installed("mvQuad")
-  code_reg <- nimble::nimbleCode({
+  code_reg <- quote({
     for (j in 1:3) {
       beta[j] ~ dnorm(0, sd = 10)
     }
@@ -72,7 +72,7 @@ test_that("sparse grid size bounds mvQuad's count and large product grids are re
 
 test_that("AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-uniform: logit)", {
   y_cnt <- c(2, 5, 3, 0, 4, 6, 1, 3)
-  code_pg <- nimble::nimbleCode({
+  code_pg <- quote({
     lambda ~ dgamma(2, 1)
     for (i in 1:N) {
       y[i] ~ dpois(lambda)
@@ -86,7 +86,7 @@ test_that("AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-
   fit_pg <- jaba_elgm(md_pg, k = 7)
   expect_equal(fit_pg$log_ml, log_ml_pg, tolerance = 1e-4)
   expect_equal(fit_pg$summary$mean, (2 + s_sum) / (1 + n_obs), tolerance = 1e-4)
-  code_bu <- nimble::nimbleCode({
+  code_bu <- quote({
     p ~ dunif(0, 1)
     y ~ dbin(p, n)
   })

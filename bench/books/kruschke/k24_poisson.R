@@ -33,7 +33,7 @@ load_counts <- function(dataset) {
 }
 
 # 書的模式（中心化，和 JAGS 碼一樣；書的 sum-to-zero 轉換是事後的，不影響概似）
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dpois(exp(a0 + a1[row[i]] + a2[col[i]] + a12[i]))
     a12[i] ~ dnorm(0, sd = s12)
@@ -51,7 +51,7 @@ code <- nimbleCode({
 })
 
 # 非中心化版：交互作用的格點放在 z 上（和 RTMB 的 LE-MML 一樣，z 用 SR、v 用 Laplace）
-code_nc <- nimbleCode({
+code_nc <- quote({
   for (i in 1:N) {
     y[i] ~ dpois(exp(a0 + s1 * v1[row[i]] + s2 * v2[col[i]] + s12 * z[i]))
     z[i] ~ dnorm(0, sd = 1)

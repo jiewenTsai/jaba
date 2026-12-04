@@ -3,7 +3,7 @@
 jaba 讓你用 BUGS 語法（和 JAGS、R2jags 一樣）寫模式，然後估計。
 它把潛在變數（每人的能力、每組的隨機效果、潛在類別）直接積分掉，不必跑 MCMC，所以通常比 JAGS 快很多，結果和 lm()、lmer()、mirt 相同。
 
-`library(jaba)` 會一起載入 nimble，所以 `nimbleCode()` 可以直接用，不必另外 `library(nimble)`。
+BUGS 程式寫在 `quote({ ... })` 裡，不需要 nimble。（`quote({ ... })` 給的是同樣的物件，裝了 nimble 時舊程式照樣能用。）
 
 ## 0. 五個名詞
 
@@ -20,7 +20,7 @@ jaba 讓你用 BUGS 語法（和 JAGS、R2jags 一樣）寫模式，然後估計
 ```r
 library(jaba)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     mpg[i] ~ dnorm(b0 + b1 * wt[i] + b2 * hp[i], sd = sigma)
   }
@@ -57,7 +57,7 @@ jaba ML fit: -logLik 74.326169, convergence 0, max |gradient| 2.4e-05, 0.00 s
 上面的 `b0 ~ dnorm(0, sd = 100)` 這幾行可以整段省略，jaba 會看參數出現在哪裡，補上預設的先驗，並印出來：
 
 ```r
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     mpg[i] ~ dnorm(b0 + b1 * wt[i] + b2 * hp[i], sd = sigma)
   }
@@ -93,7 +93,7 @@ ML 的結果不受影響（只用到「標準差是正的」這種範圍）。�
 ```r
 data(sleepstudy, package = "lme4")
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     rt[i] ~ dnorm(b0 + u0[subj[i]] + (b1 + u1[subj[i]]) * days[i], sd = sigma)
   }
@@ -132,7 +132,7 @@ jaba ML fit: -logLik 876.001628, convergence 0, max |gradient| 1.3e-05, 0.32 s
 data(grouseticks, package = "lme4")
 brood <- droplevels(grouseticks$BROOD)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     ticks[i] ~ dpois(exp(b[year[i]] + u[brood[i]]))
   }
@@ -160,7 +160,7 @@ fit <- jaba_ml(code, dat)
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 人 × 5 題
 
 # Rasch：鑑別度都是 1，估題目難度 b 和能力的標準差 s_theta
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = s_theta)
     for (j in 1:J) {
@@ -180,7 +180,7 @@ s_theta 是未知數，所以 theta 自動被積分掉。
 2PL 要估鑑別度 a，能力的標準差就必須固定成 1（否則 a 和 s_theta 分不開）。這時 `theta[p] ~ dnorm(0, sd = 1)` 的分配完全已知，jaba 看不出 theta 是潛在變數，**要用 `latent =` 告訴它**：
 
 ```r
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     for (j in 1:J) {
@@ -218,7 +218,7 @@ jaba 自動認得三種潛在變數：
 ### 潛在類別分析（LCA）
 
 ```r
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dcat(pi[1:2])
     for (j in 1:J) {

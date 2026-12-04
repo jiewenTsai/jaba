@@ -16,7 +16,7 @@ dy <- d[!is.na(d$y_i), ]
 # dropout 指標：第 1–5 次、有定義（離開之前與離開那一次）的列
 dm <- d[d$time_i > 0 & !is.na(d$ind_i), ]
 
-code_sp <- nimbleCode({
+code_sp <- quote({
   for (j in 1:J) {
     z[j, 1] ~ dnorm(0, sd = 1)
     z[j, 2] ~ dnorm(0, sd = 1)

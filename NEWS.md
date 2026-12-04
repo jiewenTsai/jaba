@@ -1,3 +1,22 @@
+# jaba 0.5.0 (2026-12-05)
+
+- nimble is no longer needed. jaba reads the BUGS code itself (`bugs_ir()`),
+  including `T()` truncation, `dinterval()` censoring and the multivariate
+  distributions (`dmnorm`, `dwish`, `dinvwish`), standardized as nimble does.
+  nimble moved from Depends to Suggests (it is used only as a reference in the
+  tests), so `library(jaba)` no longer attaches it: write the code inside
+  `quote({ ... })`. `nimble::nimbleCode({ ... })` returns the same object and
+  still works when nimble is installed.
+- Checked before removing nimble: the full test suite was run with both
+  readers; all 213 models built by both start from the same objective value
+  and the same parameters. Parsing over the suite took 2.7 s instead of 181 s,
+  and the suite 148 s instead of 381 s.
+- `jaba_register()` no longer needs a nimble registration of the new name.
+- Parameters are listed in the order they are declared in the code (as in Stan
+  and PyMC); priors jaba adds come last.
+- Removed: the `nimble` element of model objects and the
+  `options(jaba.frontend =)` switch of the transition.
+
 # jaba 0.4.2 (2026-12-04)
 
 - Bayesian estimators with quadrature for the latent variables (the default for

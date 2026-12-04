@@ -4,7 +4,7 @@ source("tutorials/blimp/R/ch05/ex5_common.R")
 d <- read_blimp("5.2")
 dat <- list(y = d$y, m = d$m, x = d$x, d = d$d, N = nrow(d), dbar = mean(d$d))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # x 不完整，模式條件在完整的 d 上（Blimp 的預設 predictor model）
     x[i] ~ dnorm(g0 + g_d * d[i], sd = s_x)

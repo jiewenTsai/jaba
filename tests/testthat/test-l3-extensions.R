@@ -1,15 +1,9 @@
 test_that("jaba_register adds a deterministic function and a density", {
-  # 函數：二次式；分配：nimble 已知名稱 dlogis 的另一種寫法（覆蓋後再還原）
+  # 函數：二次式；分配：內建 dlogis 的另一種寫法（覆蓋後再還原）
   old <- jaba:::.jaba_reg$fun
   on.exit(assign("fun", old, envir = jaba:::.jaba_reg), add = TRUE)
   jaba_register(fun = list(sq_plus = function(x, c) x^2 + c))
-  # nimble 剖析時要認得這個名稱：用 nimbleFunction 宣告（只用來剖析，jaba 用登記的 R 版本）
-  assign("sq_plus", nimble::nimbleFunction(run = function(x = double(0), c = double(0)) {
-    returnType(double(0))
-    return(x^2 + c)
-  }), envir = globalenv())
-  on.exit(rm("sq_plus", envir = globalenv()), add = TRUE)
-  code <- nimbleCode({
+  code <- quote({
     m <- sq_plus(b, 1)
     for (i in 1:N) {
       y[i] ~ dnorm(m, sd = 1)
@@ -26,7 +20,7 @@ test_that("jaba_register adds a deterministic function and a density", {
     z <- (x - location) / scale
     -z - log(scale) - 2 * log(1 + exp(-z))
   }))
-  code2 <- nimbleCode({
+  code2 <- quote({
     for (i in 1:N) {
       y[i] ~ dlogis(mu, scale = 2)
     }
@@ -36,7 +30,7 @@ test_that("jaba_register adds a deterministic function and a density", {
 })
 
 test_that("SIR draws from jaba_elgm reproduce a skewed conjugate posterior", {
-  code <- nimbleCode({
+  code <- quote({
     lam ~ dgamma(2, 1)
     for (i in 1:N) {
       y[i] ~ dpois(lam)

@@ -17,7 +17,7 @@ dat <- list(
 pos_name <- as.vector(tapply(raw$PriPos, raw$PriPosNumber, unique))
 
 # BUGS 模式（先驗照 RTMB 版的 ELGM：β0 平坦，log σ_u ~ N(log 0.5, 1)，log σ_{p,c} ~ N(log 0.2, 1)）
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dnorm(0, sd = 1)
     y[i] ~ dbin(ilogit(b0 + u[pos[i]] + sigma_p[pos[i]] * z[i]), n[i])

@@ -20,11 +20,11 @@ An object of class \code{jaba_bugs}, accepted by \code{jaba()}.
 }
 \description{
 Calls blavaan with \verb{target = "jags", mcmcfile = TRUE, do.fit = FALSE}, reads
-the JAGS model and data blavaan writes, and adapts them for nimble's parser:
+the JAGS model and data blavaan writes, and adapts them for jaba's BUGS reader:
 }
 \details{
 \enumerate{
-\item \verb{model \{ ... \}} becomes a \code{nimbleCode()} block;
+\item \verb{model \{ ... \}} becomes a \code{{ ... }} expression;
 \item data arrays that contain \code{NA} (JAGS "partially observed" arrays such as
 \code{lambda}, \code{theta}, \code{psi}, \code{nu}, \code{alpha}) become deterministic assignments
 of their non-\code{NA} entries;

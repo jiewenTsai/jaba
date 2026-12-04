@@ -17,7 +17,7 @@ y <- eta %*% t(lambda_true) + matrix(rnorm(n * 20), n, 20)
 
 # BUGS 模式：因素分數非中心化（f1 = z1，f2 = ρ z1 + sqrt(1 − ρ²) z2），
 # 每題在主因素上負荷 lam，在另一個因素上交叉負荷 cross ~ N(0, sd_c)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)
@@ -45,7 +45,7 @@ print(fit_a)
 cat("fixed sigma2 seconds (build + fit):", sec_a, "\n")
 
 # (b) σ_c 估計（經驗貝氏 BSEM），先驗照 RTMB 的 ELGM：half-normal(0, 0.5)
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

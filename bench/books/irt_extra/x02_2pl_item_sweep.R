@@ -8,7 +8,7 @@ ex_dir <- file.path(book_dir, "irt_extra/x02_2pl_item_sweep")
 out_dir <- "/home/jw/.claude/jobs/0338e0c6/tmp/books/irt_extra"
 
 # BUGS 模式（quickstart 的 2PL）
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     for (j in 1:J) {

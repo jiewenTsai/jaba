@@ -7,7 +7,7 @@ Ymat <- as.matrix(d[, paste0("y", 1:6)])
 obs <- which(!is.na(Ymat), arr.ind = TRUE)
 dat <- list(resp = Ymat[obs], person = obs[, 1], item = obs[, 2], K = nrow(obs), N = nrow(d), J = 6)
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     ability[i] ~ dnorm(0, sd = 1)
   }
@@ -19,7 +19,7 @@ code_a <- nimbleCode({
     load[j] ~ dnorm(0, sd = 10)
   }
 })
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     ability[i] ~ dnorm(0, sd = 1)
   }

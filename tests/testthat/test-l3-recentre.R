@@ -14,7 +14,7 @@ hpv_data <- function() {
   )
 }
 
-hpv_code <- nimble::nimbleCode({
+hpv_code <- quote({
   for (i in 1:n) {
     u[i] ~ dlogis(0, 1)
     phi[i] <- ilogit(u[i])
@@ -70,7 +70,7 @@ test_that("ELGM and MH on HPV match the brute-force posterior", {
 })
 
 test_that("Seeds: the re-centred objective equals integrate() over each plate", {
-  seeds_code <- nimble::nimbleCode({
+  seeds_code <- quote({
     alpha0 ~ dnorm(0, sd = 10)
     alpha1 ~ dnorm(0, sd = 10)
     alpha2 ~ dnorm(0, sd = 10)

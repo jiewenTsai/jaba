@@ -20,7 +20,7 @@ remotes::install_github("jiewenTsai/jaba")
 ```r
 library(jaba)
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     for (j in 1:J) {
@@ -63,7 +63,7 @@ The rest of this README describes the full interface: `jaba()` builds the model 
 ## Workflow
 
 ```
-BUGS code ──nimble parsing (no compilation)──> declarations (declInfo)
+BUGS code ──jaba's BUGS reader (bugs_ir)──> declarations (the IR)
           ──jaba code generation──> vectorized RTMB objective function (−log L)
           ──RTMB::MakeADFun──> tape
           ──outer layer──> jaba_ml()    maximization (ML; MAP when bayes = TRUE)
@@ -200,7 +200,7 @@ Censored data use JAGS's `dinterval`: `y[i] ~ dnorm(mu[i], sd = s)` with `c[i] ~
 
 `jaba_fit_indices(fit, y = Y)` gives AIC, BIC and the sample-size adjusted BIC, and, for continuous outcomes `Y`, the chi-square against the saturated model (fitted by EM when `Y` has missing values), CFI, TLI and RMSEA with its 90% interval. With covariates the model conditions on (`x = X`), the saturated model is the regression of `Y` on `X`, as in Mplus. On the Mplus examples 3.11, 5.1, 6.1 and 11.1 every index equals the Mplus output; SRMR is not computed.
 
-`dbern(ilogit(eta))` and `dbin(ilogit(eta), n)` are automatically computed on the logit scale (`RTMB::dbinom_robust`). Reason: when eta is larger than about 37, ilogit equals 1 in double precision, log(1 − p) for y = 0 becomes −Inf, and the `sr` grid sum then turns it into NaN. In a stress test of a crossed 2PL, this happened once when a was estimated at about 7. This rewrite also covers the `lifted_ilogit_...` nodes that nimble splits off automatically, and user-written `p[i] <- ilogit(eta[i])` (as long as every declaration of `p` has this form). Hand-written logistic functions are recognized too: `1 / (1 + exp(-E))`, `1 / (1 + exp(E))` and `exp(E) / (1 + exp(E))` become `ilogit()`.
+`dbern(ilogit(eta))` and `dbin(ilogit(eta), n)` are automatically computed on the logit scale (`RTMB::dbinom_robust`). Reason: when eta is larger than about 37, ilogit equals 1 in double precision, log(1 − p) for y = 0 becomes −Inf, and the `sr` grid sum then turns it into NaN. In a stress test of a crossed 2PL, this happened once when a was estimated at about 7. This rewrite also covers user-written `p[i] <- ilogit(eta[i])` (as long as every declaration of `p` has this form). Hand-written logistic functions are recognized too: `1 / (1 + exp(-E))`, `1 / (1 + exp(E))` and `exp(E) / (1 + exp(E))` become `ilogit()`.
 
 The probit and complementary log-log links get the same treatment. `dbern(phi(eta))` (also `iprobit`) uses log Φ(eta) and log Φ(−eta) from RTMB's `pnorm(log.p = TRUE)`, which is accurate at eta = −40. `dbern(icloglog(eta))` uses log(1 − p) = −exp(eta) and log p = log(1 − exp(−exp(eta))) via `logspace_sub`. Both also apply to `dbin` and to deterministic nodes such as `p[i] <- icloglog(eta[i])`. In a test (n = 200), the rewritten forms equal the literal forms to 1e−10 at moderate eta, stay finite at a slope of 30 where the literal forms give Inf, and the cloglog estimates match `glm(family = binomial("cloglog"))` to 2e−6.
 
@@ -255,7 +255,7 @@ All times are very short; only their relative sizes are meaningful.
 Sources of each component (volumes and issues checked against Crossref/arXiv on 2026-12-03):
 
 - **RTMB/TMB**: Kristensen, Nielsen, Berg, Skaug & Bell (2016, *JSS* 70(5)), doi:10.18637/jss.v070.i05. Automatic differentiation and the inner Laplace.
-- **nimble** (used only to parse BUGS): de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413), doi:10.1080/10618600.2016.1172487.
+- **nimble** (jaba follows its standardized parameter names; it parsed BUGS for jaba up to 0.4.2 and is now used only as a reference in the tests): de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413), doi:10.1080/10618600.2016.1172487.
 - **blavaan** (source of `blavaan2bugs()`): Merkle & Rosseel (2018, *JSS* 85(4)), doi:10.18637/jss.v085.i04.
 - **aghq package** (outer quadrature of `jaba_elgm()`): Stringer (2021, arXiv:2101.04468, preprint).
 - **Sparse grid** (`grid = "sparse"`): Heiss & Winschel (2008, *Journal of Econometrics* 144(1), 62–80), doi:10.1016/j.jeconom.2007.12.004. Smolyak-type sparse grids used for likelihood integration; the grid is built by the mvQuad package.
@@ -272,10 +272,10 @@ Honest notes:
 ## Examples
 
 ```r
-library(jaba)   # also attaches nimble, so nimbleCode() is available directly
+library(jaba)   # BUGS code is written inside quote({ ... })
 
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 persons × 5 items
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     a[j] ~ dlnorm(0, sdlog = 1)
     b[j] ~ dnorm(0, sd = 2)
@@ -307,14 +307,14 @@ coef(fit)   # lavaan parameter names: variances (not precisions), residual covar
 ```
 
 BUGS/JAGS model text works too, as a string or a file path. JAGS truncation (`T(0,)`) is
-rewritten to nimble's form, and the density is divided by F(U) − F(L) (`dnorm`, `dlnorm`, `dlogis`, `dgamma`,
+rewritten to `T(ddist(...), lo, hi)`, and the density is divided by F(U) − F(L) (`dnorm`, `dlnorm`, `dlogis`, `dgamma`,
 `dexp`, `dweib`, `dbeta`; `dt` only as a half-t at its location). Constant bounds also become parameter bounds:
 
 ```r
 mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
 ```
 
-Densities that BUGS does not have are built in; jaba registers them with nimble the first time the code uses them:
+Densities that BUGS does not have are built in:
 
 - `y ~ dordlogit(eta, cut[1:K])`: the ordered logit (see "Ordinal data" below).
 - `y ~ dordprobit(eta, cut[1:K])`: the ordered probit, P(y ≥ k + 1) = Φ(eta − cut[k]); otherwise the same as `dordlogit`.
@@ -408,7 +408,6 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 
 ## Known limitations
 
-- **nimble must be attached.** It is in `Depends`, because nimble calls unprefixed internal functions when building models.
 - **Ordinal indicators are not supported.** In blavaan only the Stan target supports ordinal indicators, not the JAGS export, so `blavaan2bugs()` handles only continuous indicators.
 - **Residual covariances have a non-differentiable point.** blavaan writes residual covariances with phantom variables: ρ = −1 + 2·parvec, loading sign(ρ)·sqrt(|ρ|θ). This is not differentiable at ρ = 0, and the default start is exactly at ρ = 0. For such models `jaba_ml()` automatically uses a two-stage start:
   1. Fix ρ at 1e−4 and estimate the other parameters.
@@ -418,7 +417,7 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 - **Start of the Bayesian outer layer.** `jaba_elgm()`/`jaba_mcmc()` by default first run `jaba_ml()` (two-stage when blavaan has residual covariances), then find the mode again on the u scale.
 - **With a Laplace layer, the outer Hessian uses numerical differences of the AD gradient** (in both `summary()` and AGHQ), because TMB has no Hessian for the Laplace approximation. Each parameter needs a step search first, about 4d to 2(max_shrink + 1)d gradient evaluations, which is slow when the outer d is large. Without a Laplace layer the Hessian is exact AD.
 - **Links rewritten to stable scales:** `ilogit` (and hand-written logistic), `phi`/`iprobit`, `icloglog`, `exp` and softmax. Other nonlinear expressions are computed literally, and extreme values may overflow.
-- **nimble parsing dominates the build time of large models.** Measured (TPPCM, 4 items with 4 categories, about 53 nodes per person): 600, 1200 and 2400 persons took 2.1, 3.5 and 6.8 seconds in nimble, linear in the number of nodes (about 17,000 nodes per second); code generation and taping took 0.3, 0.8 and 1.4 seconds. When model building takes more than 10 seconds, the grid range check in `jaba_ml()` looks only at the prior; for a full check set `check_grid = TRUE`.
+- **Build time.** jaba reads the BUGS code itself; up to 0.4.2 nimble parsed it, which dominated the build time of large models (TPPCM with 2400 persons: 6.8 seconds). Over the full test suite, parsing took 2.7 seconds with jaba's reader against 181 seconds with nimble. When model building takes more than 10 seconds, the grid range check in `jaba_ml()` looks only at the prior; for a full check set `check_grid = TRUE`.
 - **Taping time grows with the number of nodes.** Declarations that refer to themselves (for example a cumulative sum over categories, `eta[p, i, k] <- eta[p, i, k - 1] + ...`) are vectorized level by level, with one line per dependency depth; above 100 levels (for example a long time series) they fall back to one loop per row. Code with one loop per row (for example `dmnorm` with different parameters per row) cannot be fully vectorized.
 
 ## Possible future work
@@ -429,4 +428,4 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 
 jaba is free software under the GNU General Public License, version 3 or later (GPL (>= 3)); see [LICENSE.md](LICENSE.md). Copyright (C) 2026 Jie-Wen Tsai.
 
-jaba calls, but does not include, nimble (BSD-3-Clause or GPL (>= 2)), RTMB (GPL (>= 2)) and TMB (GPL-2).
+jaba calls, but does not include, RTMB (GPL (>= 2)) and TMB (GPL-2).

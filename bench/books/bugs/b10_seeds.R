@@ -9,7 +9,7 @@ raw <- read.csv(file.path(book_dir, "data/bugs_seeds.csv"))
 dat <- list(r = raw$r, n = raw$n, x1 = raw$x1, x2 = raw$x2, N = nrow(raw))
 
 # 書的寫法：logit(p) 連結、b[i] ~ dnorm(0, tau)、tau ~ dgamma(0.001, 0.001)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     r[i] ~ dbin(p[i], n[i])
     logit(p[i]) <- alpha0 + alpha1 * x1[i] + alpha2 * x2[i] + alpha12 * x1[i] * x2[i] + b[i]

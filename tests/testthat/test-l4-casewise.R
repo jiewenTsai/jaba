@@ -5,7 +5,7 @@ sim_2pl <- function(n, a, d, seed, shift = NULL, group = NULL) {
   if (!is.null(shift)) dd[group == 2, 1] <- dd[group == 2, 1] + shift
   matrix(rbinom(n * length(d), 1, plogis(outer(theta, a) + dd)), n, length(d))
 }
-code_2pl <- nimbleCode({
+code_2pl <- quote({
   for (i in 1:N) {
     th[i] ~ dnorm(0, sd = 1)
     for (k in 1:J) {
@@ -39,7 +39,7 @@ test_that("random intercept (random): per-cluster log-likelihoods and scores equ
   m_cl <- 4
   cl <- rep(seq_len(n_cl), each = m_cl)
   y <- 1 + rnorm(n_cl, 0, 0.8)[cl] + rnorm(n_cl * m_cl)
-  code <- nimbleCode({
+  code <- quote({
     for (j in 1:J) {
       u[j] ~ dnorm(0, sd = su)
     }
@@ -71,7 +71,7 @@ test_that("latent classes (marginalize): per-person log-likelihoods and scores e
   cls <- rbinom(n, 1, 0.4) + 1
   pr <- rbind(c(0.2, 0.3, 0.2, 0.25), c(0.8, 0.7, 0.9, 0.75))
   y <- matrix(rbinom(n * 4, 1, pr[cls, ]), n, 4)
-  code <- nimbleCode({
+  code <- quote({
     pc[1] <- ilogit(lp)
     pc[2] <- 1 - ilogit(lp)
     for (i in 1:N) {
@@ -104,7 +104,7 @@ test_that("nested latent variables: the units are the upper level", {
   sch <- rep(seq_len(n_s), each = n_p)
   th <- rnorm(n_s, 0, 0.7)[sch] + rnorm(n_s * n_p, 0, 0.5)
   y <- matrix(th + rnorm(length(th) * 2, 0, 0.6), ncol = 2)
-  code <- nimbleCode({
+  code <- quote({
     for (s in 1:S) {
       u[s] ~ dnorm(mu, sd = su)
     }
@@ -146,7 +146,7 @@ test_that("sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid", {
   gi <- 0.2 + 0.6 * z[, 1]
   gs <- 0.05 + 0.3 * z[, 2]
   u <- matrix(rpois(4 * n, exp(gi + outer(gs, 0:3))), n, 4)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z1[i] ~ dnorm(0, sd = 1)
       z2[i] ~ dnorm(0, sd = 1)

@@ -2,7 +2,7 @@
 
 Write the model in BUGS (as for JAGS or R2jags), then fit it with one call. jaba integrates the latent variables (abilities, random effects, latent classes) out of the likelihood instead of sampling them, so the results equal those of `lm()`, `lmer()` or `mirt`, and are usually much faster than JAGS.
 
-`library(jaba)` also attaches nimble, so `nimbleCode()` works without `library(nimble)`.
+Write the BUGS code inside `quote({ ... })`; nimble is not needed. (`quote({ ... })` gives the same object, so older code still works when nimble is installed.)
 
 A Chinese version, tested with undergraduate readers, is in [quickstart-zh.md](quickstart-zh.md).
 
@@ -21,7 +21,7 @@ A Chinese version, tested with undergraduate readers, is in [quickstart-zh.md](q
 ```r
 library(jaba)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     mpg[i] ~ dnorm(b0 + b1 * wt[i] + b2 * hp[i], sd = sigma)
   }
@@ -80,7 +80,7 @@ U is the scale of the data: the SD of the response when it is normal (6.03 for m
 ```r
 data(sleepstudy, package = "lme4")
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     rt[i] ~ dnorm(b0 + u0[subj[i]] + (b1 + u1[subj[i]]) * days[i], sd = sigma)
   }
@@ -119,7 +119,7 @@ No `latent` argument was needed: the SD of `u0[s]` is the unknown `tau0`, so `u0
 data(grouseticks, package = "lme4")
 brood <- droplevels(grouseticks$BROOD)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     ticks[i] ~ dpois(exp(b[year[i]] + u[brood[i]]))
   }
@@ -147,7 +147,7 @@ glmer's default (`nAGQ = 1`) is the Laplace approximation; jaba uses 10 quadratu
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 persons x 5 items
 
 # Rasch: all slopes 1; estimate the difficulties b and the SD of ability
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = s_theta)
     for (j in 1:J) {
@@ -167,7 +167,7 @@ fit <- jaba_ml(code, list(y = y, P = nrow(y), J = ncol(y)))
 In the 2PL the slopes `a` are estimated, so the SD of ability must be fixed at 1 (otherwise `a` and the SD cannot be told apart). Then `theta[p] ~ dnorm(0, sd = 1)` is fully known, and jaba cannot see that `theta` is latent. **Say so with `latent =`**:
 
 ```r
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     for (j in 1:J) {
@@ -204,7 +204,7 @@ Only a per-person unknown with a fully known distribution, such as `theta[p] ~ d
 ### Latent class analysis
 
 ```r
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dcat(pi[1:2])
     for (j in 1:J) {

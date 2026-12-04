@@ -7,7 +7,7 @@ d <- read_blimp("5.18")
 Y <- as.matrix(d[, paste0("y", 1:6)])
 dat <- list(Y = Y, N = nrow(d), Tn = 6)
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)
@@ -24,7 +24,7 @@ code_a <- nimbleCode({
   s_s ~ dunif(0, 100)
   r ~ dunif(-1, 1)
 })
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

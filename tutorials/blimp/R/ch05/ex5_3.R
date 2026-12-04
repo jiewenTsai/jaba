@@ -15,7 +15,7 @@ dat <- list(x1 = d$x[io], m1 = d$m[io], m0 = d$m[im], y1 = d$y[io][ky1], y0 = d$
   ky1 = ky1, ky0 = ky0, N1 = length(io), N0 = length(im), Ny1 = length(ky1), Ny0 = length(ky0))
 
 # (a) probit：Blimp 的 ORDINAL 二元變數是潛在反應 probit
-code_a <- nimbleCode({
+code_a <- quote({
   # x 觀察到的人
   for (i in 1:N1) {
     x1[i] ~ dbern(phi(g0))
@@ -35,7 +35,7 @@ code_a <- nimbleCode({
 })
 
 # (b) logit 結果
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N1) {
     x1[i] ~ dbern(phi(g0))
     m1[i] ~ dnorm(m_icept + alpha * x1[i], sd = s_m)

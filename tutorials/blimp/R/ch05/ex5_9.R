@@ -10,7 +10,7 @@ oy <- which(!is.na(Y), arr.ind = TRUE)
 dat <- list(rx = X[ox], px = ox[, 1], ix = ox[, 2], Kx = nrow(ox),
   ry = Y[oy], py = oy[, 1], iy = oy[, 2], Ky = nrow(oy), N = nrow(d), J = 6)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

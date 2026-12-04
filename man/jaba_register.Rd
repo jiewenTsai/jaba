@@ -17,13 +17,10 @@ Invisibly, the names registered.
 \description{
 Distributions are log-density functions whose argument names follow nimble's
 standardized parameter names (for example \code{dnorm(x, mean, sd)}), returning an
-elementwise vector. Deterministic functions must be AD-safe.
+elementwise vector. In the BUGS code, the arguments after \code{x} are the
+positional parameters, in order. Deterministic functions must be AD-safe.
 }
 \details{
-nimble parses the BUGS code before jaba sees it, so a new name must also
-be known to nimble: a \code{nimbleFunction()} of the same name in the global
-environment for a function, or \code{nimble::registerDistributions()} for a
-distribution. jaba never runs or compiles them; it uses the R functions
-registered here. Registering a name nimble already knows (for example
-\code{dlogis}) replaces jaba's version.
+Registering a name jaba already knows (for example \code{dlogis}) replaces
+jaba's version.
 }

@@ -39,10 +39,10 @@ code_body <- quote({
   }
   rho ~ dunif(-1, 1)
 })
-code_fixed <- eval(substitute(nimbleCode(B), list(B = code_body)))
+code_fixed <- eval(substitute(quote(B), list(B = code_body)))
 body_est <- code_body
 body_est[[length(body_est) + 1]] <- quote(sd_c ~ T(dnorm(0, sd = 0.5), 0, Inf))
-code_est <- eval(substitute(nimbleCode(B), list(B = body_est)))
+code_est <- eval(substitute(quote(B), list(B = body_est)))
 
 base <- list(y = y, N = n, J = 20, m1 = as.numeric(main_factor == 1), m2 = as.numeric(main_factor == 2),
   I20 = diag(20))

@@ -10,7 +10,7 @@ make_reg <- function() {
   list(y = y, x1 = x1, x2 = x2, n = n)
 }
 
-reg_code <- nimble::nimbleCode({
+reg_code <- quote({
   for (i in 1:n) {
     y[i] ~ dnorm(b0 + b1 * x1[i] + b2 * x2[i], sd = s)
   }
@@ -56,7 +56,7 @@ make_two_level <- function() {
   list(y = y, x = x, cl = cl, N = length(y), J = n_cl)
 }
 
-ri_code <- nimble::nimbleCode({
+ri_code <- quote({
   for (j in 1:J) {
     u[j] ~ dnorm(0, sd = s_u)
   }
@@ -97,7 +97,7 @@ test_that("the quadrature memory estimate counts grid evaluations and warns when
   set.seed(4)
   n <- 50
   y <- matrix(rbinom(n * 5, 1, 0.5), n, 5)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       theta[i] ~ dnorm(0, sd = s)
       for (j in 1:J) {
@@ -129,7 +129,7 @@ test_that("the memory-saving (atomic) quadrature tape gives the expanded tape's 
   load <- c(1, 1, 1, 0, 0, 0)
   eta <- outer(th[, 1], load) + outer(th[, 2], 1 - load)
   y <- matrix(findInterval(eta + rlogis(n * 6), c(-0.5, 0.5)) + 1, n, 6)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z1[i] ~ dnorm(0, sd = 1)
       z2[i] ~ dnorm(r * z1[i], sd = 1)
@@ -154,7 +154,7 @@ test_that("the atomic tape is not used under a Laplace layer", {
   n <- 60
   school <- rep(seq_len(n_s), length.out = n)
   y <- matrix(rbinom(n * 4, 1, 0.5), n, 4)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (k in 1:S) {
       v[k] ~ dnorm(0, sd = sv)
     }
@@ -181,7 +181,7 @@ test_that("weighted SEs include data that belong to no unit", {
   y <- 1 + rnorm(n_cl, 0, 0.7)[cl] + rnorm(length(cl))
   z <- rnorm(80, 3, 2)
   dat <- list(y = y, cl = cl, N = length(cl), J = n_cl, z = z, K = 80)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:J) {
       u[j] ~ dnorm(0, sd = s_u)
     }
@@ -222,7 +222,7 @@ test_that("the memory estimate counts each element's own data (missing responses
   y <- matrix(rbinom(n * 5, 1, 0.5), n, 5)
   y[1, ] <- NA
   y[2, 1:3] <- NA
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       theta[i] ~ dnorm(0, sd = 1)
       for (j in 1:J) {
@@ -239,7 +239,7 @@ test_that("jaba_casewise() works after a fit with the atomic tape", {
   set.seed(6)
   n <- 80
   y <- matrix(rbinom(n * 4, 1, plogis(outer(rnorm(n), c(-1, 0, 0.5, 1), "-"))), n, 4)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       theta[i] ~ dnorm(0, sd = s)
       for (j in 1:J) {

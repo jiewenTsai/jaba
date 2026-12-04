@@ -73,7 +73,7 @@ and the category probabilities as a softmax. jaba computes the softmax
 on the log scale and vectorizes the recursion level by level.
 
 ``` r
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     for (i in 1:J) {

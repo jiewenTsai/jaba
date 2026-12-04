@@ -64,7 +64,7 @@ categories a log-probability near $-100$ (`pen`), so they never occur.
 item $i$; `valid[i, l]` is 1 for a real step and 0 for padding.
 
 ``` r
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     z[p] ~ dnorm(0, sd = 1)
     theta[p] <- sigma * z[p]
@@ -198,7 +198,7 @@ stack[1:500, colnames(young)] <- unclass(young)
 stack[501:1000, colnames(old)] <- unclass(old)
 group <- rep(1:2, each = 500)
 
-code_2 <- nimbleCode({
+code_2 <- quote({
   for (p in 1:P) {
     z[p] ~ dnorm(0, sd = 1)
     theta[p] <- mu2 * (group[p] - 1) + sigma[group[p]] * z[p]

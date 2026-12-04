@@ -4,7 +4,7 @@ source("tutorials/blimp/R/ch05/ex5_common.R")
 d <- read_blimp("5.1")
 dat <- list(y = d$y, m = d$m, x = d$x, N = nrow(d))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # x 不完整：給它自己的模式（Blimp 的 predictor model），缺失值成為潛在變數
     x[i] ~ dnorm(mu_x, sd = s_x)

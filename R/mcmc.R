@@ -185,7 +185,7 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
 #' affects independent groups of the data (a latent class per person), use
 #' `marginalize` instead: it sums exactly in one evaluation.
 #'
-#' @param code BUGS code (`nimbleCode()`).
+#' @param code BUGS code (`quote({ ... })`).
 #' @param gibbs Named list: for each discrete parameter, its possible values.
 #' @param data,constants,inits,... Passed to `jaba()` (with `bayes = TRUE`).
 #'   `inits` may hold starting values of the discrete parameters; otherwise the

@@ -24,7 +24,7 @@ test_that("dordlogit log probabilities sum to one and match plogis differences",
 
 test_that("dordlogit with fixed effects equals clm", {
   dat <- wine_dat()
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dordlogit(b1 * temp[i] + b2 * contact[i], cut[1:4])
     }
@@ -39,7 +39,7 @@ test_that("dordlogit with fixed effects equals clm", {
 test_that("cut points without priors get an ordered default and per-item cuts vectorize", {
   dat <- wine_dat()
   dat$g <- dat$temp + 1L
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dordlogit(b2 * contact[i], cut[g[i], 1:4])
     }
@@ -53,7 +53,7 @@ test_that("cut points without priors get an ordered default and per-item cuts ve
 
 test_that("random judge intercepts by quadrature equal clmm with nAGQ = 20", {
   dat <- wine_dat()
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dordlogit(b1 * temp[i] + b2 * contact[i] + u[judge[i]], cut[1:4])
     }
@@ -70,7 +70,7 @@ test_that("random judge intercepts by quadrature equal clmm with nAGQ = 20", {
 
 test_that("jaba(method = ) estimates in one step and checks its arguments", {
   dat <- wine_dat()
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dordlogit(b1 * temp[i] + b2 * contact[i], cut[1:4])
     }
@@ -97,7 +97,7 @@ test_that("dordprobit log probabilities sum to one and match pnorm differences",
 
 test_that("dordprobit with fixed effects equals clm with a probit link", {
   dat <- wine_dat()
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dordprobit(b1 * temp[i] + b2 * contact[i], cut[1:4])
     }

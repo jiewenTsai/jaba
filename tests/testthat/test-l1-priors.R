@@ -16,7 +16,7 @@ test_that("PC prior densities integrate to one and match the exponential on sigm
 })
 
 test_that("roles of unknowns without priors are read from where they appear", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z[i] ~ dcat(w[1:2])
       y[i] ~ dnorm(b0 + b1 * x[i] + u[g[i]], sd = s)
@@ -35,7 +35,7 @@ test_that("roles of unknowns without priors are read from where they appear", {
 
 test_that("a random-intercept model without priors equals lmer and shows the priors it added", {
   data(sleepstudy, package = "lme4")
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       rt[i] ~ dnorm(b0 + u[subj[i]] + b1 * days[i], sd = sigma)
     }
@@ -55,7 +55,7 @@ test_that("a random-intercept model without priors equals lmer and shows the pri
 
 test_that("a 2PL without item priors starts the slopes at 1 and matches mirt", {
   y <- lsat7_y()
-  code <- nimbleCode({
+  code <- quote({
     for (p in 1:P) {
       theta[p] ~ dnorm(0, 1)
       for (j in 1:J) {

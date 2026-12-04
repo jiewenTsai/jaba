@@ -33,7 +33,7 @@ test_that("jaba_code prints the generated objective", {
 })
 
 test_that("dcat_sum_one gives the same objective when probabilities sum to one", {
-  ord_code <- nimbleCode({
+  ord_code <- quote({
     c1 ~ dnorm(0, sd = 10)
     gap ~ dexp(1)
     b ~ dnorm(0, sd = 10)
@@ -102,7 +102,7 @@ test_that("coef() and summary() label the scale of the estimate", {
   expect_error(jaba_values(list()), "needs a jaba_fit")
 })
 
-test_that("model objects are garbage-collected (nimble must not keep the build frame alive)", {
+test_that("model objects are garbage-collected (nothing keeps the build frame alive)", {
   freed <- FALSE
   local({
     md <- make_2pl(lsat7_y()[1:100, ], layer = "random")
@@ -134,7 +134,7 @@ test_that("MH and Gibbs reject inconsistent iteration settings", {
 })
 
 test_that("summary names boundary estimates and keeps the other SEs", {
-  code_sep <- nimbleCode({
+  code_sep <- quote({
     for (g in 1:2) b[g] ~ dnorm(0, sd = 10)
     for (i in 1:N) y[i] ~ dbern(ilogit(b[grp[i]]))
   })
@@ -149,22 +149,8 @@ test_that("summary names boundary estimates and keeps the other SEs", {
   expect_equal(sm$se[2], 1 / sqrt(10), tolerance = 1e-3)
 })
 
-test_that("nimble class definitions are removed after the model is garbage-collected", {
-  skip_if(jaba_frontend() == "bugs", "no nimble model under options(jaba.frontend = \"bugs\")")
-  before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
-  local({
-    md <- make_2pl(lsat7_y()[1:50, ])
-    expect_length(md$nimble$expandNodeNames("theta"), 50)
-  })
-  gc()
-  gc()
-  remove_pending_classes()
-  after <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
-  expect_length(setdiff(after, before), 0)
-})
-
 test_that("sr memory estimate counts data per unit and random elements touched", {
-  code <- nimbleCode({
+  code <- quote({
     mu ~ dnorm(0, sd = 10)
     for (j in 1:J) b[j] ~ dnorm(mu, sd = 1)
     for (p in 1:P) {
@@ -185,7 +171,7 @@ test_that("sr memory estimate counts data per unit and random elements touched",
 test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error", {
   group <- rep(1:30, each = 20)
   y0 <- rep(rep(0:1, each = 10), 30)
-  code <- nimbleCode({
+  code <- quote({
     beta0 ~ dnorm(0, sd = 10)
     sigma ~ dunif(0, 10)
     for (g in 1:G) u[g] ~ dnorm(0, sd = sigma)
@@ -204,7 +190,7 @@ test_that("an SD estimated at 0 gets NA SE and a boundary warning, not an error"
 test_that("a coarse sr grid on a centered effect with a small SD is flagged", {
   group <- rep(1:30, each = 20)
   y0 <- rep(rep(0:1, each = 10), 30)
-  code <- nimbleCode({
+  code <- quote({
     beta0 ~ dnorm(0, sd = 10)
     sigma ~ dunif(0, 10)
     for (g in 1:G) u[g] ~ dnorm(0, sd = sigma)
@@ -218,7 +204,7 @@ test_that("a coarse sr grid on a centered effect with a small SD is flagged", {
 test_that("a likelihood ridge (one item: b and sigma) is reported as not identified", {
   set.seed(7)
   y <- matrix(rbinom(300, 1, plogis(rnorm(300) + 0.8)), 300)
-  code <- nimbleCode({
+  code <- quote({
     for (j in 1:J) b[j] ~ dnorm(0, sd = 2)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = sigma)
@@ -238,7 +224,7 @@ test_that("a large-scale covariate is not mistaken for a runaway estimate", {
   set.seed(7)
   x <- rnorm(500, 0, 1e5)
   y <- rnorm(500, 1 + 2 * x / 1e5, 1)
-  code <- nimbleCode({
+  code <- quote({
     b0 ~ dnorm(0, sd = 10)
     b1 ~ dnorm(0, sd = 10)
     s ~ dunif(0, 10)
@@ -263,7 +249,7 @@ test_that("SEs with a Laplace layer do not depend on the scale of a covariate", 
   x <- rnorm(600)
   u <- rnorm(n_group, 0, 0.8)
   y <- rbinom(600, 1, plogis(-0.5 + x + u[group]))
-  code <- nimbleCode({
+  code <- quote({
     beta0 ~ dnorm(0, sd = 10)
     beta1 ~ dnorm(0, sd = 10)
     sigma ~ dunif(0, 10)
@@ -285,7 +271,7 @@ test_that("separation in reference coding is reported for both coefficients", {
   grp <- rep(1:2, each = 40)
   y <- c(rep(1, 40), rep(c(1, 0, 0, 1), 10))
   d <- as.numeric(grp == 2)
-  code <- nimbleCode({
+  code <- quote({
     b0 ~ dnorm(0, sd = 10)
     b1 ~ dnorm(0, sd = 10)
     for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * d[i]))
@@ -302,7 +288,7 @@ test_that("an sr grid range that is narrow for the estimated prior SD is reporte
   theta <- rnorm(300, 0, 4)
   b <- seq(-2, 2, length.out = 10)
   y <- matrix(rbinom(3000, 1, plogis(outer(theta, b, "-"))), 300)
-  code <- nimbleCode({
+  code <- quote({
     for (j in 1:J) b[j] ~ dnorm(0, sd = 5)
     sigma ~ dunif(0, 20)
     for (p in 1:P) {
@@ -324,7 +310,7 @@ test_that("an sr grid range that the posterior outgrows is reported", {
   theta <- rnorm(1000, 0, 1.5)
   b <- seq(-4, -2, length.out = 10)
   y <- matrix(rbinom(10000, 1, plogis(outer(theta, b, "-"))), 1000)
-  code <- nimbleCode({
+  code <- quote({
     for (j in 1:J) b[j] ~ dnorm(0, sd = 5)
     sigma ~ dunif(0, 20)
     for (p in 1:P) {
@@ -349,7 +335,7 @@ test_that("dpois(exp(eta)) and softmax dcat are computed on the log scale", {
   }
   # Poisson：log(lam) <- eta 改存 lam__log；1 * exp(eta) 不會被改寫，當參考值
   y_pois <- matrix(rpois(40, 2), P)
-  md_log <- build(nimbleCode({
+  md_log <- build(quote({
     for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
@@ -359,7 +345,7 @@ test_that("dpois(exp(eta)) and softmax dcat are computed on the log scale", {
       }
     }
   }), y_pois)
-  md_plain <- build(nimbleCode({
+  md_plain <- build(quote({
     for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
@@ -379,7 +365,7 @@ test_that("dpois(exp(eta)) and softmax dcat are computed on the log scale", {
     } else {
       quote(pc[p, j, k] <- e[p, j, k] / (e[p, j, 1] + e[p, j, 2] + e[p, j, 3]))
     }
-    body <- substitute(nimbleCode({
+    body <- substitute(quote({
       for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
       for (p in 1:P) {
         theta[p] ~ dnorm(0, sd = 1)
@@ -413,7 +399,7 @@ test_that("a softmax class-probability vector works inside marginalize", {
     } else {
       quote(alpha[k] <- ea[k] / (ea[1] + ea[2]))
     }
-    eval(substitute(nimbleCode({
+    eval(substitute(quote({
       for (k in 1:2) {
         for (j in 1:J) lp[k, j] ~ dnorm(0, sd = 10)
       }
@@ -442,7 +428,7 @@ test_that("a softmax class-probability vector works inside marginalize", {
 test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta", {
   set.seed(1)
   y <- matrix(rbinom(40, 1, 0.5), 20)
-  code_ilogit <- nimbleCode({
+  code_ilogit <- quote({
     for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
@@ -450,7 +436,7 @@ test_that("dbern(ilogit(eta)) is computed on the logit scale and stays finite fo
     }
   })
   # 同一個模式，但乘上 1，不會被改寫成 logit 尺度：當參考值
-  code_plain <- nimbleCode({
+  code_plain <- quote({
     for (j in 1:J) a[j] ~ dlnorm(0, sdlog = 1)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
@@ -482,7 +468,7 @@ test_that("probit, cloglog and hand-written logistic links are computed on the e
   x <- rnorm(n)
   y <- rbinom(n, 1, pnorm(0.3 + 0.8 * x))
   build <- function(rhs) {
-    code <- eval(parse(text = sprintf("nimbleCode({
+    code <- eval(parse(text = sprintf("quote({
       for (i in 1:n) {
         y[i] ~ dbern(%s)
       }
@@ -511,7 +497,7 @@ test_that("probit, cloglog and hand-written logistic links are computed on the e
     expect_true(all(is.finite(md_new$obj$gr(c(0.3, 30)))))
   }
   # p[i] <- icloglog(eta) 的決定性節點也改寫；估計值等於 glm
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:n) {
       p[i] <- icloglog(b0 + b1 * x[i])
       y[i] ~ dbern(p[i])
@@ -530,7 +516,7 @@ test_that("probit, cloglog and hand-written logistic links are computed on the e
 test_that("the outer Hessian is exact AD for sr-only models and matches numerical differences", {
   set.seed(2)
   y <- matrix(rbinom(200 * 5, 1, 0.6), 200)
-  code <- nimbleCode({
+  code <- quote({
     for (j in 1:J) b[j] ~ dnorm(0, sd = 3)
     for (p in 1:P) {
       theta[p] ~ dnorm(0, sd = 1)
@@ -546,7 +532,7 @@ test_that("the outer Hessian is exact AD for sr-only models and matches numerica
   expect_equal(h_ad, h_num, tolerance = 1e-6)
 })
 
-test_that("BUGS/JAGS model text with T() truncation gives the same model as nimbleCode", {
+test_that("BUGS/JAGS model text with T() truncation gives the same model as quote()", {
   set.seed(4)
   y <- rnorm(50, 1, 2)
   txt <- c(
@@ -559,7 +545,7 @@ test_that("BUGS/JAGS model text with T() truncation gives the same model as nimb
     "  s ~ dt(0, 1, 3) T(0,)",
     "}"
   )
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(mu, 1 / pow(s, 2))
     }

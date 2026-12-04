@@ -6,7 +6,7 @@ test_that("fit indices match lavaan for a one-factor CFA, complete and with miss
   y <- sapply(c(1, 0.8, 0.6, 0.7), \(l) l * f + rnorm(n, 0, 0.7))
   y[, 4] <- y[, 4] + 0.25 * y[, 3]
   colnames(y) <- paste0("y", 1:4)
-  code <- nimbleCode({
+  code <- quote({
     lam[1] <- 1
     for (j in 2:4) {
       lam[j] <- l[j - 1]
@@ -51,7 +51,7 @@ test_that("fit indices with covariates use the conditional saturated model (lava
   y2 <- -0.2 + 0.4 * x[, 2] + 0.5 * y1 + 0.2 * x[, 1] + rnorm(n)
   y1[sample(n, 50)] <- NA
   y2[sample(n, 50)] <- NA
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y1[i] ~ dnorm(a[1] + b[1] * x[i, 1], sd = s[1])
       y2[i] ~ dnorm(a[2] + b[2] * x[i, 2] + b[3] * y1[i], sd = s[2])

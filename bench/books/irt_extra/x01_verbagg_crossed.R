@@ -30,7 +30,7 @@ dat <- list(
 
 # BUGS 模式（先驗照 RTMB 版的 ELGM：β、γ ~ N(0, 5)，σ_θ ~ 半常態(0, 2)，σ_b、σ_DIF ~ 半常態(0, 1)）
 # 註：T(..., 0, ) 的上界留空會讓 jaba 出錯（argument "a" is missing），所以寫 Inf
-code <- nimbleCode({
+code <- quote({
   for (n in 1:N) {
     y[n] ~ dbern(ilogit(fi[item[n]] + gamma * g[person[n]] + sigma_theta * z[person[n]] -
       b[item[n]] + delta[item[n]] * g[person[n]]))

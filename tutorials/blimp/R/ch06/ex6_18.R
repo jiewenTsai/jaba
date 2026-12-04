@@ -8,7 +8,7 @@ J <- max(cl)
 x3 <- cluster_value(d$x3_j, cl)
 y <- as.matrix(d[c("y1_i", "y2_i", "y3_i", "y4_i")])
 
-code <- nimbleCode({
+code <- quote({
   lam1[1] <- 1
   lam2[1] <- 1
   for (k in 2:4) {

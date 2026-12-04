@@ -25,7 +25,7 @@ y <- t(sapply(cls, function(k) {
 
 # BUGS 模式：成長因素解析積掉（類內 y ~ MVN(Λ α_k, Λ Ψ_k Λ' + Θ)），類別 z 加總
 # 標籤：α_I,2 = α_I,1 − gap（gap > 0，對應 Mplus 的 a2 < a1）
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dcat(pi[1:2])
     y[i, 1:4] ~ dmnorm(m[z[i], 1:4], cov = V[z[i], 1:4, 1:4])

@@ -1,6 +1,6 @@
 test_that("MH matches the closed-form Poisson-gamma posterior", {
   y_cnt <- c(2, 5, 3, 0, 4, 6, 1, 3)
-  code_pg <- nimble::nimbleCode({
+  code_pg <- quote({
     lambda ~ dgamma(2, 1)
     for (i in 1:N) {
       y[i] ~ dpois(lambda)
@@ -23,7 +23,7 @@ test_that("MH matches the closed-form Poisson-gamma posterior", {
 })
 
 test_that("Gibbs over a change point matches the closed-form posterior", {
-  code_cp <- nimble::nimbleCode({
+  code_cp <- quote({
     cp ~ dcat(pi[1:K])
     l1 ~ dgamma(2, 1)
     l2 ~ dgamma(2, 1)

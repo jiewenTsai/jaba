@@ -4,7 +4,7 @@ test_that("dshash matches gamlss.dist SHASHo (density, regression ML, censoring 
   n <- 400
   x <- runif(n)
   y <- gamlss.dist::rSHASHo(n, mu = 1 + 2 * x, sigma = 0.8, nu = 0.6, tau = 0.7)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dshash(b0 + b1 * x[i], sigma, nu, tau)
     }
@@ -21,7 +21,7 @@ test_that("dshash matches gamlss.dist SHASHo (density, regression ML, censoring 
   expect_equal(fit$nll, opt$value, tolerance = 1e-6)
   # 右設限：log(1 - F(c))，F 是 pSHASHo
   yc <- ifelse(y > 2.5, NA, y)
-  code_c <- nimbleCode({
+  code_c <- quote({
     for (i in 1:N) {
       y[i] ~ dshash(b0 + b1 * x[i], sigma, nu, tau)
       cc[i] ~ dinterval(y[i], 2.5)
@@ -43,7 +43,7 @@ test_that("dald: ML location equals quantreg::rq, and the density integrates to 
   n <- 300
   x <- runif(n)
   y <- 1 + 2 * x + rnorm(n) * (0.5 + x)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dald(b0 + b1 * x[i], sigma, 0.9)
     }

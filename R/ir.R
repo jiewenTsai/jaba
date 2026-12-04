@@ -1,11 +1,10 @@
 # 中介表示（IR）：jaba_build() 唯一讀的模式描述
 #
-# 兩個產生器：
-# - bugs_ir()：BUGS 語法樹直接讀（不經 nimble）
-# - nimble_ir()：nimble 已剖析的模式轉過來（過渡期的預設，以及新讀取器還不支援的寫法）
+# 產生器是 bugs_ir()：直接讀 BUGS 語法樹。標準化的形式沿用 nimble 的定義（參數名稱、T() 的 lower_／upper_、
+# 多變量的 Cholesky 形式），早期版本由 nimble 剖析，兩者在全套測試上逐一比對過
 #
 # 一個宣告（一行 ~ 或 <-，連同外層的 for 迴圈）是 IR 的一筆，不展開成逐節點的圖。
-# 每筆的欄位（兩個產生器相同）：
+# 每筆的欄位：
 #   id、type（"stoch"／"determ"）、kind（"lik"／"prior"／"det"）、target（左邊的變數名稱）、
 #   targetExpr、valueExpr（標準化後：dnorm(mean = , sd = ) 或決定性的式子）、distributionName、
 #   truncated、code（原敘述，錯誤訊息用）、index_names、grid（迴圈格點，整數矩陣，每列一組迴圈變數值）、
@@ -21,9 +20,9 @@
 # 左邊的連結函數 → 反函數（vec_fun 的名稱）
 ir_link_inverse <- c(logit = "ilogit", log = "exp", probit = "iprobit", cloglog = "icloglog")
 
-#' BUGS code to the IR, without nimble
+#' BUGS code to the IR
 #'
-#' @param code A `nimbleCode()` / `quote()` object (a `{` call).
+#' @param code A `quote({ ... })` object (a `{` call).
 #' @param data Named list of data and constants (both are read the same way).
 #' @param inits Named list of starting values; only used for the dimensions of variables that are neither
 #'   data nor defined in the code (parameters without a prior).
@@ -40,58 +39,11 @@ bugs_ir <- function(code, data, inits = list()) {
   ir_set_values(ir, lapply(vars, ir_fill_value, data = data, inits = inits), data)
 }
 
-#' nimble model to the IR
-#'
-#' Declarations come from nimble's declInfo (already standardized, including the lifted_* nodes);
-#' the row graph is computed the same way as for bugs_ir().
-#' @param m An uncompiled nimble model.
-#' @param data Named list of data and constants.
-#' @noRd
-nimble_ir <- function(m, data) {
-  env <- list2env(data, parent = baseenv())
-  di <- m$modelDef$declInfo
-  targets <- unique(vapply(di, \(d) all.vars(d$targetExpr)[1], character(1)))
-  decls <- lapply(seq_along(di), \(k) {
-    d <- di[[k]]
-    idx_names <- nimble_index_names(d)
-    grid <- if (length(idx_names) == 0) {
-      matrix(integer(0), 1, 0)
-    } else {
-      um <- d$unrolledIndicesMatrix
-      cols <- if (!is.null(colnames(um))) match(idx_names, colnames(um)) else seq_along(idx_names)
-      g <- um[, cols, drop = FALSE]
-      storage.mode(g) <- "integer"
-      colnames(g) <- idx_names
-      g
-    }
-    ir_decl(k, d$type, d$targetExpr, d$valueExpr, if (d$type == "stoch") d$distributionName else NA_character_,
-      isTRUE(d$truncated), d$code, grid, env, targets)
-  })
-  var_names <- m$getVarNames(includeLogProb = FALSE)
-  vars <- lapply(stats::setNames(var_names, var_names), \(v) {
-    x <- m[[v]]
-    dims <- dim(x) %||% length(x)
-    list(name = v, data = v %in% names(data), defined = v %in% targets, dims = as.integer(dims))
-  })
-  ir <- ir_assemble(decls, vars)
-  # 值照 nimble 模式裡的現值（含 jaba() 從先驗補的起始值，見 fill_inits()）
-  ir_set_values(ir, lapply(stats::setNames(var_names, var_names), \(v) m[[v]]), data)
-}
-
-# nimble 宣告實際展開的索引變數名稱（lifted 純量節點會繼承迴圈情境，但沒有展開的索引）
-nimble_index_names <- function(d) {
-  um <- d$unrolledIndicesMatrix
-  if (NCOL(um) == 0 || NROW(um) == 0) return(character(0))
-  nm <- vapply(d$indexVariableExprs, deparse, character(1))
-  if (!is.null(colnames(um))) return(intersect(nm, colnames(um)))
-  nm[seq_len(min(length(nm), ncol(um)))]
-}
-
 # 一筆宣告。env：資料與常數（求索引用）；targets：所有宣告的左邊變數（它們當索引時是動態索引）
 ir_decl <- function(id, type, targetExpr, valueExpr, distributionName, truncated, code, grid, env, targets) {
   n_rows <- nrow(grid)
   idx_names <- colnames(grid) %||% character()
-  # 參數式子：隨機宣告是分配的引數（nimble 以 . 開頭的是替代參數化的副本，不算），決定性宣告是整個式子
+  # 參數式子：隨機宣告是分配的引數，決定性宣告是整個式子
   rhs <- if (type == "stoch") {
     a <- as.list(valueExpr)[-1]
     a[!startsWith(names(a), ".")]

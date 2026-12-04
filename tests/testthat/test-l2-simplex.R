@@ -1,6 +1,6 @@
 test_that("a ddirch probability vector in fixed is estimated on the simplex", {
   set.seed(2)
-  code <- nimbleCode({
+  code <- quote({
     p[1:3] ~ ddirch(a[1:3])
     for (i in 1:N) {
       z[i] ~ dcat(p[1:3])

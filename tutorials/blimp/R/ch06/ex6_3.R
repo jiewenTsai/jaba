@@ -8,7 +8,7 @@ J <- max(cl)
 x3 <- cluster_value(d$x3_j, cl)
 dj <- cluster_value(d$d_j, cl)
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     x3[j] ~ dnorm(mu_x3 + g31 * (dj[j] - d_bar), sd = s_x3)
     # x1 的潛在叢集平均數（Blimp 的 groupmean 置中用它）

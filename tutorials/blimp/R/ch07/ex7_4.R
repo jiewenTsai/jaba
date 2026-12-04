@@ -10,7 +10,7 @@ m <- as.matrix(d[, paste0("m", 1:6)])
 # dropout 指標只放觀察到的（長格式）：m 的 NA 若留在 m[i, t] 裡，jaba 會把它當成要加總的離散潛在變數
 mobs <- which(!is.na(m[, 2:6]), arr.ind = TRUE)
 
-code_dk <- nimbleCode({
+code_dk <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)
@@ -28,7 +28,7 @@ code_dk <- nimbleCode({
   rho ~ dunif(-1, 1)
 })
 
-code_mar <- nimbleCode({
+code_mar <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)

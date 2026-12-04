@@ -1,7 +1,7 @@
 # 簡易介面：一個 data、不給 inits、latent 自動分層
 
 test_that("one data list is split into data and constants, factors become codes", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(b0 + u[g[i]], sd = s)
     }
@@ -15,7 +15,7 @@ test_that("one data list is split into data and constants, factors become codes"
 })
 
 test_that("regression without inits or layers equals lm()", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       mpg[i] ~ dnorm(b0 + b1 * wt[i], sd = sigma)
     }
@@ -31,7 +31,7 @@ test_that("regression without inits or layers equals lm()", {
 })
 
 test_that("hierarchical and discrete unknowns become latent, hyperparameters stay fixed", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z[i] ~ dcat(pi[1:2])
       y[i] ~ dnorm(mu[z[i]] + u[g[i]], sd = s)
@@ -47,8 +47,7 @@ test_that("hierarchical and discrete unknowns become latent, hyperparameters sta
   })
   consts <- list(N = 4, G = 2, g = c(1, 1, 2, 2), alpha = c(1, 1))
   dat <- list(y = c(1, 2, 3, 4))
-  m <- make_nimble_model(code, consts, dat, list())$m
-  ir <- nimble_ir(m, c(consts, dat))
+  ir <- bugs_ir(code, c(consts, dat), list())
   lay <- auto_layers(ir, "y", character(), bayes = FALSE)
   expect_setequal(lay$fixed, c("pi", "mu", "s", "tau"))
   expect_equal(lay$marginalize, "z")

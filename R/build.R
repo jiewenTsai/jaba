@@ -1,4 +1,4 @@
-# 引擎主體：BUGS 程式碼 → nimble 剖析（不編譯）→ 向量化 RTMB 目標函數 → MakeADFun
+# 引擎主體：BUGS 程式碼 → 中介表示（bugs_ir()）→ 向量化 RTMB 目標函數 → MakeADFun
 # 使用者介面在 jaba.R（jaba()）；這裡是內部函數
 jaba_build <- function(code, constants, data, inits, fixed, random = character(), sr = character(),
                      log_par = character(), bayes = FALSE, sr_grid = seq(-7, 7, 0.2), integrate = NULL,
@@ -11,7 +11,6 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # parsed：parse_model() 的結果（jaba() 已經剖析，並從先驗補了起始值）。模式描述只讀其中的中介表示
   if (is.null(parsed)) parsed <- parse_model(code, constants, data, inits)
   ir <- parsed$ir
-  m <- parsed$m
   sec_parse <- parsed$sec
   check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
   check_missing(ir, data, c(fixed, random, sr, marginalize))
@@ -519,7 +518,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines), "  .llu", "}")
     eval(parse(text = txt), envir = cenv)
   }
-  list(obj = obj, model = m, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
+  list(obj = obj, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = sum(calc), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
 }
 
@@ -532,87 +531,16 @@ peak_mb <- function() {
 }
 
 
-# 類別定義在模式物件還活著時都要留著（方法是第一次用到才裝進物件，欄位賦值也要查類別）。
-# 模式物件被回收時，finalizer 只把類別名稱記進待清單；GC 可能發生在 setClass() 進行中，
-# 那時呼叫 removeClass() 會弄壞 methods 的狀態。真正的移除留到下一次建模式前（安全時間點）
-.jaba_pending <- new.env(parent = emptyenv())
-.jaba_pending$classes <- character()
-
-release_nimble_classes <- function(m, class_new) {
-  classes <- sub("^\\.__C__", "", class_new)
-  reg.finalizer(as.environment(m), function(e) {
-    .jaba_pending$classes <- c(.jaba_pending$classes, classes)
-  })
-  invisible()
-}
-
-remove_pending_classes <- function() {
-  classes <- .jaba_pending$classes
-  .jaba_pending$classes <- character()
-  for (cl in classes) suppressWarnings(try(methods::removeClass(cl, where = globalenv()), silent = TRUE))
-  invisible(length(classes))
-}
-
-# 解析 BUGS 碼成 nimble 模式（不編譯）
-make_nimble_model <- function(code, constants, data, inits) {
-  t0 <- proc.time()[["elapsed"]]
-  # userEnv 預設是呼叫者的框架；nimble 會把模式留在全域登記，
-  # 框架因此回收不了，連帶 obj 與內層帶子一直佔著記憶體（實測每個模式約 1 GB）。改指到 globalenv。
-  # nimble 不論 userEnv 為何，每個模式都在 globalenv 定義幾個 R5 類別（.__C__...），methods 的
-  # .classTable 也會快取一份；不清掉會留在使用者的工作區，每個模式約 4 MB 回收不了。
-  # 模式物件被回收後，下一次建模式時用 removeClass() 連快取一起移除（rm() 清不到快取）
-  remove_pending_classes()
-  ensure_jaba_dists(code)
-  class_before <- ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__")
-  m <- tryCatch(suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
-    check = FALSE, calculate = FALSE, userEnv = globalenv())), error = function(e) {
-    # nimble 的訊息（「is indexing information provided via 'constants'?」）不好懂：直接說缺了哪個大小
-    absent <- setdiff(loop_size_names(code), c(names(data), names(constants)))
-    if (length(absent) > 0) {
-      stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
-        paste(absent, collapse = ", "), absent[1]), call. = FALSE)
-    }
-    # 變數名稱是 C++ 保留字（int、if、for、double 等）：nimble 拒收
-    if (grepl("conflicts with C\\+\\+ keywords", conditionMessage(e))) {
-      word <- sub(".*keywords: *([A-Za-z_]+).*", "\\1", conditionMessage(e))
-      stop(sprintf("jaba: `%s` cannot be a variable name (it is reserved in C++, which nimble uses); rename it in the code and in `data`, for example %s_ ",
-        word, word), call. = FALSE)
-    }
-    stop(e)
-  })
-  class_new <- setdiff(ls(globalenv(), all.names = TRUE, pattern = "^\\.__C__"), class_before)
-  release_nimble_classes(m, class_new)
-  list(m = m, sec = proc.time()[["elapsed"]] - t0)
-}
-
-# 剖析 BUGS 程式成中介表示（R/ir.R）。由 options(jaba.frontend =) 決定誰來剖析：
-# - "nimble"（目前的預設）：nimble 剖析（不編譯），再轉成中介表示（nimble_ir()）
-# - "bugs"：bugs_ir() 直接讀語法樹，不經 nimble
-# 過渡期兩者並存，之後只留 "bugs"。回傳 list(ir, m = nimble 模式或 NULL, sec = 剖析秒數)
+# 剖析 BUGS 程式成中介表示（R/ir.R 的 bugs_ir()）。回傳 list(ir, sec = 剖析秒數)
 parse_model <- function(code, constants, data, inits) {
-  frontend <- jaba_frontend()
   t0 <- proc.time()[["elapsed"]]
-  if (frontend == "nimble") {
-    nm <- make_nimble_model(code, constants, data, inits)
-    ir <- nimble_ir(nm$m, c(constants, data))
-    return(list(ir = ir, m = nm$m, sec = proc.time()[["elapsed"]] - t0))
-  }
   absent <- setdiff(loop_size_names(code), c(names(data), names(constants)))
   if (length(absent) > 0) {
     stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
       paste(absent, collapse = ", "), absent[1]), call. = FALSE)
   }
   ir <- bugs_ir(code, c(constants, data), inits)
-  list(ir = ir, m = NULL, sec = proc.time()[["elapsed"]] - t0)
-}
-
-# 目前的前端：options(jaba.frontend = "nimble" 或 "bugs")
-jaba_frontend <- function() {
-  frontend <- getOption("jaba.frontend", "nimble")
-  if (!is.character(frontend) || length(frontend) != 1 || !frontend %in% c("nimble", "bugs")) {
-    stop("jaba: options(jaba.frontend =) must be \"nimble\" or \"bugs\"", call. = FALSE)
-  }
-  frontend
+  list(ir = ir, sec = proc.time()[["elapsed"]] - t0)
 }
 
 # for 迴圈範圍裡用到的名稱（例如 1:N 的 N）
@@ -864,9 +792,9 @@ trunc_log_mass <- function(dist, args, d) {
   lo <- args$lower_
   hi <- args$upper_
   is_const <- function(b, val) is.numeric(b) && length(b) == 1 && b == val
-  lo_none <- is_const(lo, -Inf) || (is_const(lo, 0) && dist %in% c("dgamma", "dexp", "dexp_nimble", "dweib", "dlnorm", "dbeta"))
+  lo_none <- is_const(lo, -Inf) || (is_const(lo, 0) && dist %in% c("dgamma", "dexp", "dweib", "dlnorm", "dbeta"))
   hi_none <- is_const(hi, Inf) || (is_const(hi, 1) && dist == "dbeta")
-  if (dist %in% c("dt", "dt_nonstandard")) {
+  if (dist == "dt") {
     if (lo_none && hi_none) return(NULL)
     same_mu <- function(b) identical(b, args$mu)
     if ((same_mu(lo) && hi_none) || (lo_none && same_mu(hi))) return(log(0.5))
@@ -886,7 +814,7 @@ dist_cdf <- function(dist, args, q, d, what) {
     dlnorm = call("pnorm", call("log", q), args$meanlog, args$sdlog),
     dlogis = call("plogis", q, args$location, args$scale),
     dgamma = as.call(list(as.name("pgamma"), q, args$shape, scale = args$scale)),
-    dexp = , dexp_nimble = call("pexp", q, args$rate),
+    dexp = call("pexp", q, args$rate),
     dweib = call("pweibull", q, args$shape, args$scale),
     dbeta = call("pbeta", q, args$shape1, args$shape2),
     dshash = call("pnorm", call("sinh", call("-", call("*", args$tau, call("asinh",

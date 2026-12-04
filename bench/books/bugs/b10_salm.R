@@ -9,7 +9,7 @@ raw <- read.csv(file.path(book_dir, "data/bugs_salmonella.csv"))
 dat <- list(y = raw$y, dose = raw$dose, N = nrow(raw))
 
 # 書的寫法：lambda ~ dnorm(0, 精確度 1/omega^2)、omega ~ U(0, 100)、係數 N(0, 精確度 1e-4)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dpois(mu[i])
     log(mu[i]) <- alpha + beta * log(dose[i] + 10) + gamma * dose[i] + lambda[i]

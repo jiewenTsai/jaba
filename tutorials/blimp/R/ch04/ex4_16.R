@@ -13,7 +13,7 @@ dat <- list(ybin = as.numeric(df$ycnt[id_b] > 0), id_b = id_b, Nb = length(id_b)
   x1c = df$x1 - mean(df$x1), d1bar = mean(df$d1),
   d2f = ifelse(is.na(df$d2), 0, df$d2), o2 = as.numeric(!is.na(df$d2)), eps = 1e-12, N = nrow(df))
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     p_d2[i] <- phi(c0 + c1 * (d1[i] - d1bar) + c2 * x1c[i])
     pz[i, 1] <- 1 - p_d2[i]
@@ -37,7 +37,7 @@ code_a <- nimbleCode({
   size ~ dgamma(1, 0.1)
 })
 
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     p_d2[i] <- phi(c0 + c1 * (d1[i] - d1bar) + c2 * x1c[i])
     pz[i, 1] <- 1 - p_d2[i]

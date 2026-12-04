@@ -6,7 +6,7 @@ d <- read_blimp("5.5")
 ky <- which(!is.na(d$y))
 dat <- list(m = d$m, x = d$x, y_obs = d$y[ky], ky = ky, N = nrow(d), Ny = length(ky))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     m[i] ~ dnorm(m_icept + alpha * x[i], sd = s_m)
   }

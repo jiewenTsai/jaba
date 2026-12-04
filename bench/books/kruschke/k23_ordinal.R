@@ -25,7 +25,7 @@ dat <- list(
 )
 
 # 模式 A：書的 JAGS 碼（Jags-Yord-XmetMulti-Mnormal），先驗照抄
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     mu[i] <- b0 + b_len * z_length[i] + b_year * z_year[i]
     y[i] ~ dcat(pr[i, 1:K])
@@ -47,7 +47,7 @@ code_a <- nimbleCode({
 })
 
 # 模式 B：年代隨機截距（RTMB 版的延伸，書上沒有）
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     mu[i] <- b0 + b_len * z_length[i] + u[decade[i]]
     y[i] ~ dcat(pr[i, 1:K])
@@ -139,7 +139,7 @@ if (!is.null(fit_b)) print(fit_b)
 cmp_b <- if (is.null(fit_b)) tibble() else compare(fit_b, "B", "B: LE-MML")
 
 # 另一種寫法：標準 probit 辨識（σ = 1、沒有截距），閾值 = 第一個 + 正的增量，排序自動成立
-code_a_std <- nimbleCode({
+code_a_std <- quote({
   for (i in 1:N) {
     eta[i] <- b_len * z_length[i] + b_year * z_year[i]
     y[i] ~ dcat(pr[i, 1:K])

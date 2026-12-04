@@ -1,11 +1,11 @@
-# blavaan → BUGS：用 blavaan 的 JAGS 匯出（target = "jags"），程式碼本身不改，只做 nimble 需要的轉接
+# blavaan → BUGS：用 blavaan 的 JAGS 匯出（target = "jags"），程式碼本身不改，只做 jaba 剖析需要的轉接
 
 #' Translate a blavaan model into BUGS code for jaba
 #'
 #' Calls blavaan with `target = "jags", mcmcfile = TRUE, do.fit = FALSE`, reads
-#' the JAGS model and data blavaan writes, and adapts them for nimble's parser:
+#' the JAGS model and data blavaan writes, and adapts them for jaba's BUGS reader:
 #'
-#' 1. `model { ... }` becomes a `nimbleCode()` block;
+#' 1. `model { ... }` becomes a `{ ... }` expression;
 #' 2. data arrays that contain `NA` (JAGS "partially observed" arrays such as
 #'    `lambda`, `theta`, `psi`, `nu`, `alpha`) become deterministic assignments
 #'    of their non-`NA` entries;
@@ -40,7 +40,7 @@ blavaan2bugs <- function(model, data, fun = c("bsem", "bcfa", "bgrowth"), ...) {
   env <- new.env()
   load(file.path(out_dir, "lavExport", "semjags.rda"), envir = env)
   jt <- env$jagtrans
-  conv <- jags_to_nimble(jt$model, jt$data)
+  conv <- jags_to_bugs(jt$model, jt$data)
   inits <- jt$inits[[1]]
   n_lv <- latent_count(jt$model)
   random <- character()
@@ -66,8 +66,8 @@ print.jaba_bugs <- function(x, ...) {
   invisible(x)
 }
 
-# JAGS 文字與資料 → nimbleCode、data、constants
-jags_to_nimble <- function(model_txt, dat) {
+# JAGS 文字與資料 → { ... } 語法樹、data、constants
+jags_to_bugs <- function(model_txt, dat) {
   txt <- sub("^\\s*model\\s*\\{", "{", model_txt)
   partial <- names(dat)[vapply(dat, \(x) is.array(x) && anyNA(x), logical(1))]
   extra <- unlist(lapply(partial, \(nm) {
@@ -90,7 +90,7 @@ jags_to_nimble <- function(model_txt, dat) {
   close_at <- max(gregexpr("\\}", txt)[[1]])
   txt <- paste0(substr(txt, 1, close_at - 1), "  # fixed values (were NA-containing data arrays)\n",
     paste(extra, collapse = "\n"), "\n}\n")
-  code <- eval(call("nimbleCode", parse(text = txt)[[1]]), envir = asNamespace("nimble"))
+  code <- parse(text = txt)[[1]]
   lhs_pat <- "[A-Za-z_.][A-Za-z0-9_.]*(?=(\\[[^]]*\\])?\\s*~)"
   lhs_stoch <- unique(regmatches(txt, gregexpr(lhs_pat, txt, perl = TRUE))[[1]])
   keep <- setdiff(names(dat), partial)

@@ -11,7 +11,7 @@ miss <- 1L * is.na(as.matrix(d[, paste0("y", 1:6)]))
 # 指標只放觀察到的值（長格式）：寬格式裡缺失的指標會被 jaba 放進 Laplace 層，和每人的求積混在一起很耗記憶體
 obs <- which(!is.na(v), arr.ind = TRUE)
 
-code_fa <- nimbleCode({
+code_fa <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)
@@ -30,7 +30,7 @@ code_fa <- nimbleCode({
   r ~ dunif(-1, 1)
 })
 
-code_mar <- nimbleCode({
+code_mar <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)

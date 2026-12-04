@@ -16,7 +16,7 @@ lhs_names <- function(code) {
   unique(out)
 }
 
-# 一個 data（list 或 data.frame）拆成 nimble 的 data 與 constants：
+# 一個 data（list 或 data.frame）拆成 data 與 constants：
 # 出現在 `~` 左邊的是資料，其他（人數、題數、共變數、索引）是常數。因子轉成整數代碼
 split_inputs <- function(code, data, constants) {
   if (is.data.frame(data)) data <- as.list(data)

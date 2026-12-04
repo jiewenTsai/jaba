@@ -11,7 +11,7 @@ names(df) <- c("v1", "v2", "v3", "wght", "y", "x1", "x2", "x3", "v4", "v5")
 w <- df$wght / mean(df$wght)
 dat <- list(y = df$y, x1 = df$x1, x2 = df$x2, x3 = df$x3, w = w, zero = rep(0, nrow(df)), C = 20, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     ll[i] <- -log(s_y) - 0.9189385 - 0.5 * pow((y[i] - (b0 + b1 * x1[i] + b2 * x2[i] + b3 * x3[i])) / s_y, 2)
     zero[i] ~ dpois(C - w[i] * ll[i])

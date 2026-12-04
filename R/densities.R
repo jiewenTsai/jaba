@@ -37,7 +37,6 @@ vec_dist <- list(
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
   dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
-  dexp_nimble = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
   dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),
   # nimble 把 dinvgamma 標準化成 (shape, rate)，scale = 1 / rate
   dinvgamma = function(x, shape, rate) {
@@ -48,7 +47,6 @@ vec_dist <- list(
   # 支撐由界限處理：外層參數的 lower／upper 取自 min、max（default_bounds），sr 格點必須落在支撐內
   dunif = function(x, min, max) 0 * x - log(max - min),
   dlogis = function(x, location, scale) RTMB::dlogis(x, location, scale, log = TRUE),
-  dt_nonstandard = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
   dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
@@ -185,151 +183,6 @@ vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
   RTMB::dmvnorm(xc, 0 * mean, sig, log = TRUE)
 }
 
-
-# ---- nimble 不認得的 jaba 分配：剖析前登記給 nimble（只用來剖析，jaba 不執行也不編譯它們） ----
-jaba_only_dists <- list(
-  dordlogit = list(BUGSdist = "dordlogit(eta, cut)", discrete = TRUE, range = c(1, Inf),
-    types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
-  dordprobit = list(BUGSdist = "dordprobit(eta, cut)", discrete = TRUE, range = c(1, Inf),
-    types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
-  dshash = list(BUGSdist = "dshash(mu, sigma, nu, tau)",
-    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "nu = double(0)", "tau = double(0)")),
-  dald = list(BUGSdist = "dald(mu, sigma, tau)",
-    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "tau = double(0)")),
-  dpc_sd = list(BUGSdist = "dpc_sd(u, alpha)", range = c(0, Inf),
-    types = c("value = double(0)", "u = double(0)", "alpha = double(0)")),
-  dpc_prec = list(BUGSdist = "dpc_prec(u, alpha)", range = c(0, Inf),
-    types = c("value = double(0)", "u = double(0)", "alpha = double(0)"))
-)
-
-# 程式碼用到 jaba 自己的分配時，在 globalenv 定義 nimbleFunction 並登記（每個名稱只做一次）
-ensure_jaba_dists <- function(code) {
-  used <- intersect(names(jaba_only_dists), all.names(code))
-  for (nm in used) {
-    known <- tryCatch({
-      nimble::getDistributionInfo(nm)
-      TRUE
-    }, error = function(e) FALSE)
-    if (known) next
-    fns <- jaba_nimble_fns[[nm]]()
-    assign(nm, fns$d, envir = globalenv())
-    assign(sub("^d", "r", nm), fns$r, envir = globalenv())
-    suppressMessages(nimble::registerDistributions(jaba_only_dists[nm], verbose = FALSE, userEnv = globalenv()))
-  }
-  invisible(used)
-}
-
-# nimbleFunction 版本（nimble 剖析與 simulate 用；jaba 的目標函數用上面的 vec_dist）
-jaba_nimble_fns <- list(
-  dordprobit = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      k_max <- length(cut) + 1
-      if (x < 1 | x > k_max) {
-        if (log) return(-Inf)
-        return(0)
-      }
-      p_up <- 1
-      if (x < k_max) p_up <- pnorm(cut[x] - eta, 0, 1)
-      p_lo <- 0
-      if (x > 1) p_lo <- pnorm(cut[x - 1] - eta, 0, 1)
-      if (log) return(log(p_up - p_lo))
-      return(p_up - p_lo)
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), eta = double(0), cut = double(1)) {
-      returnType(double(0))
-      u <- runif(1, 0, 1)
-      k <- 1
-      for (j in 1:length(cut)) {
-        if (u > pnorm(cut[j] - eta, 0, 1)) k <- j + 1
-      }
-      return(k)
-    })),
-  dordlogit = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      k_max <- length(cut) + 1
-      if (x < 1 | x > k_max) {
-        if (log) return(-Inf)
-        return(0)
-      }
-      p_up <- 1
-      if (x < k_max) p_up <- 1 / (1 + exp(-(cut[x] - eta)))
-      p_lo <- 0
-      if (x > 1) p_lo <- 1 / (1 + exp(-(cut[x - 1] - eta)))
-      if (log) return(log(p_up - p_lo))
-      return(p_up - p_lo)
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), eta = double(0), cut = double(1)) {
-      returnType(double(0))
-      u <- runif(1, 0, 1)
-      k <- 1
-      for (j in 1:length(cut)) {
-        if (u > 1 / (1 + exp(-(cut[j] - eta)))) k <- j + 1
-      }
-      return(k)
-    })),
-  dpc_sd = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      lambda <- -log(alpha) / u
-      lp <- log(lambda) - lambda * x
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
-      returnType(double(0))
-      return(rexp(1, -log(alpha) / u))
-    })),
-  dpc_prec = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      lambda <- -log(alpha) / u
-      lp <- log(lambda / 2) - 1.5 * log(x) - lambda / sqrt(x)
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
-      returnType(double(0))
-      s <- rexp(1, -log(alpha) / u)
-      return(1 / (s * s))
-    })),
-  dshash = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), nu = double(0),
-                                             tau = double(0), log = integer(0, default = 0)) {
-      returnType(double(0))
-      z <- (x - mu) / sigma
-      s <- tau * asinh(z) - nu
-      lp <- log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), nu = double(0),
-                                             tau = double(0)) {
-      returnType(double(0))
-      r <- rnorm(1, 0, 1)
-      return(mu + sigma * sinh((asinh(r) + nu) / tau))
-    })),
-  dald = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), tau = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      u <- (x - mu) / sigma
-      lp <- log(tau) + log(1 - tau) - log(sigma) - 0.5 * (abs(u) + (2 * tau - 1) * u)
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), tau = double(0)) {
-      returnType(double(0))
-      p <- runif(1, 0, 1)
-      if (p < tau) return(mu + sigma * log(p / tau) / (1 - tau))
-      return(mu - sigma * log((1 - p) / (1 - tau)) / tau)
-    }))
-)
 
 # 序位 logit 的對數機率，全程在 log 尺度（不會出現 F(a) - F(b) 相減的捨入誤差）：
 #   k = 1：log F(c1 - eta) = -log(1 + exp(-(c1 - eta)))

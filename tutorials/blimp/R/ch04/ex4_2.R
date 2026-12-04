@@ -13,7 +13,7 @@ id_d <- which(!is.na(df$d1))
 dat <- list(x1 = df$x1, y1 = df$y1, d1o = df$d1[id_d], id_d = id_d, Nd = length(id_d), o1f = o1f, oo = as.numeric(!is.na(df$o1)),
   zero = rep(0, nrow(df)), N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   # o1* 的門檻：tt[2] = 0（Blimp 的第一個門檻固定在 0），其餘以正的間距往上加
   tt[1] <- -30
   tt[2] <- 0

@@ -1,6 +1,6 @@
 # 簡易介面的貝氏輸出：原尺度摘要、自動格點、多鏈 R-hat
 
-reg_code <- nimbleCode({
+reg_code <- quote({
   for (i in 1:N) {
     mpg[i] ~ dnorm(b0 + b1 * wt[i], sd = sigma)
   }
@@ -27,7 +27,7 @@ test_that("ELGM with many outer parameters switches to the sparse grid and fills
   set.seed(3)
   x <- matrix(rnorm(80 * 7), 80, 7)
   y <- as.vector(x %*% seq(0.1, 0.7, 0.1) + rnorm(80))
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(inprod(b[1:7], x[i, 1:7]), sd = 1)
     }

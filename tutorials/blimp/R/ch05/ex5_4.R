@@ -9,7 +9,7 @@ d <- read_blimp("5.4", 1)
 km <- which(!is.na(d$m))
 dat_a <- list(y = d$y, x = d$x, m_obs = d$m[km], km = km, N = nrow(d), Nm = length(km))
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     x[i] ~ dnorm(mu_x, sd = s_x)
     # CENTER: x 以模式估計的平均數置中
@@ -66,7 +66,7 @@ im <- which(is.na(d2$m))
 dat_b <- list(x1 = d2$x[io], x0 = d2$x[im], m1 = d2$m[io], y1 = d2$y[io], y0 = d2$y[im],
   N1 = length(io), N0 = length(im))
 
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N1) {
     x1[i] ~ dnorm(mu_x, sd = s_x)
     m1[i] ~ dbern(ilogit(m_icept + alpha * (x1[i] - mu_x)))

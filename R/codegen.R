@@ -219,7 +219,7 @@ mvn_group_plan <- function(d, value, rows, cenv) {
   }, error = \(e) NULL)
   if (is.null(plan)) return(NULL)
   keys <- vapply(plan, \(p) p$key, character(1))
-  # 幾乎每列都不同（例如 nimble 把 chol(Sig[c[i], , ]) 提升成逐列節點）就不分組
+  # 幾乎每列都不同（例如 chol(Sig[c[i], , ]) 提升成逐列節點）就不分組
   if (length(unique(keys)) > length(keys) / 2) return(NULL)
   x_len <- vapply(plan[[1]]$x_idx, length, integer(1))
   if (sum(x_len > 1) != 1) return(NULL)
@@ -227,7 +227,7 @@ mvn_group_plan <- function(d, value, rows, cenv) {
 }
 
 # ---- 提升的 chol 節點換回原矩陣 ----
-# nimble 把 dmnorm(cov = X)、dwish(S = X) 的 X 提升成 lifted_chol[...] <- chol(X)，密度再由 Cholesky 重組 X；
+# ir_lift_mv() 把 dmnorm(cov = X)、dwish(S = X) 的 X 提升成 lifted_chol[...] <- chol(X)，密度再由 Cholesky 重組 X；
 # 參數剛好是某個提升節點的左邊時，改成 mat = X，跳過帶子上的 Cholesky（提升節點變成死碼，錄帶最佳化會刪掉）
 lifted_chol_map <- function(decls) {
   out <- list()
@@ -243,7 +243,7 @@ lifted_chol_map <- function(decls) {
 # 機率或強度在原尺度上會溢位：ilogit(eta) 在 eta > 37 時等於 1，exp(eta) 在 |eta| > 709 時是 Inf 或 0，
 # 接著 log(1 - p)、log(lambda)、Inf / Inf 變成 -Inf 或 NaN，sr 的格點加總再把它變成 NaN。
 # 所以這些變數改存連結尺度，用到的地方換成反函數，密度再直接吃連結尺度（見 stmt_row）：
-# - logit 類：只以 ilogit(E)／expit(E) 定義（含 nimble 的 lifted 節點與 logit(p) <- eta）→ X__logit <- E
+# - logit 類：只以 ilogit(E)／expit(E) 定義（含 logit(p) <- eta）→ X__logit <- E
 # - log 類：只以 exp(E) 或正的常數定義（含 log(lambda) <- eta）→ X__log <- E（常數 c 存 log(c)）；
 #   以及 softmax：只以 X[...] / sum(X[...範圍]) 定義、X 是 log 類 → P__log <- X__log[...] - .lse(X__log[...範圍])
 # 回傳具名向量：名稱是變數，值是 "logit" 或 "log"

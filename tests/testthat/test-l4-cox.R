@@ -12,7 +12,7 @@ test_that("Cox regression as a counting-process Poisson model equals coxph (Bres
     if (length(k) == 0) return(NULL)
     data.frame(id = i, k = k, dn = as.integer(event[i] == 1 & tk[k] == t[i]))
   }))
-  code <- nimbleCode({
+  code <- quote({
     for (r in 1:R) {
       dn[r] ~ dpois(exp(b[1] * x[id[r]] + b[2] * w[id[r]] + lh[k[r]]))
     }

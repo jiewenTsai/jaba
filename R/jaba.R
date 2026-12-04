@@ -8,14 +8,11 @@
 #'
 #' Distributions are log-density functions whose argument names follow nimble's
 #' standardized parameter names (for example `dnorm(x, mean, sd)`), returning an
-#' elementwise vector. Deterministic functions must be AD-safe.
+#' elementwise vector. In the BUGS code, the arguments after `x` are the
+#' positional parameters, in order. Deterministic functions must be AD-safe.
 #'
-#' nimble parses the BUGS code before jaba sees it, so a new name must also
-#' be known to nimble: a `nimbleFunction()` of the same name in the global
-#' environment for a function, or `nimble::registerDistributions()` for a
-#' distribution. jaba never runs or compiles them; it uses the R functions
-#' registered here. Registering a name nimble already knows (for example
-#' `dlogis`) replaces jaba's version.
+#' Registering a name jaba already knows (for example `dlogis`) replaces
+#' jaba's version.
 #'
 #' @param dist Named list of log-density functions.
 #' @param fun Named list of deterministic functions.
@@ -34,10 +31,7 @@ jaba_register <- function(dist = list(), fun = list()) {
 #' `jaba_elgm()` (integrate the outer layer by quadrature) or `jaba_mcmc()`
 #' (sample the outer layer).
 #'
-#' The BUGS code is parsed into jaba's own description of the model. By default
-#' nimble parses it (no compilation); `options(jaba.frontend = "bugs")` uses
-#' jaba's own reader instead, without nimble (it does not yet read
-#' multivariate distributions, `T()` or `dinterval`). jaba reads the
+#' The BUGS code is read into jaba's own description of the model. jaba reads the
 #' declarations, writes a vectorized RTMB objective, and tapes it with
 #' `RTMB::MakeADFun()`. Each unknown is placed in a layer:
 #'
@@ -58,11 +52,13 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   log-Cholesky scale;
 #' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
 #'
-#' @param code A `nimbleCode()` object, the output of `blavaan2bugs()`, or BUGS/JAGS
+#' @param code BUGS code as `quote({ ... })` (a `nimble::nimbleCode()` object is the
+#'   same thing), the output of `blavaan2bugs()`, or BUGS/JAGS
 #'   model text: a character string (or vector of lines) with `model { ... }`, or
 #'   the path of a file holding it. In text, JAGS truncation `x ~ dt(0, 1, 3) T(0, )`
-#'   and WinBUGS `I(0, )` are rewritten to nimble's `T(dt(0, 1, 3), 0, )`.
-#' @param data,constants,inits Lists as in `nimble::nimbleModel()`.
+#'   and WinBUGS `I(0, )` are rewritten to `T(dt(0, 1, 3), 0, )`.
+#' @param data,constants,inits Named lists: observed values and constants
+#'   (`data` may also be a data frame), further constants, and starting values.
 #' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
 #' @param lower,upper Bounds for the outer parameters, on the estimation scale
 #'   (the log scale for `log_par`). One unnamed number applies to every
@@ -317,7 +313,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
     bounds[[b]] <- rep_len(val, n_par)
   }
-  model <- structure(list(obj = br$obj, nimble = br$model, ir = br$ir, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
+  model <- structure(list(obj = br$obj, ir = br$ir, f = br$f, make_unit_f = br$make_unit_f, code = code, code_text = br$code_text,
     layers = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, pd_par = pd_par,
       simplex_par = br$simplex_par,
       log_par = log_par),
@@ -1214,7 +1210,7 @@ runaway_direction <- function(obj, par, free, vec, val, h, rise = 2, max_sd = 10
 
 # sr 格點相對於估計出的先驗 SD 太粗：中點求和失準，可能造出假的極值
 # （GLMM 的 σ 真值為 0、u 直接放 sr、格點 0.2：jaba_ml 停在 σ = 0.113，收斂碼 0，梯度 1e-5）
-# 只檢查 dnorm 先驗；SD 用估計值代入 nimble 模式算，檢查完把模式的值還原
+# 只檢查 dnorm 先驗；SD 用估計值代入 IR 算
 # 回傳先驗在格點外的最大機率（非 dnorm 先驗時是 NA）與兩類警告訊息；警告由 report_sr_resolution() 發出
 check_sr_resolution <- function(model, par, n_probe = 50, tol_outside = 1e-4) {
   sr <- model$layers$sr
@@ -1384,7 +1380,7 @@ bound_notes <- function(fit, at_b, edge) {
       g <- ir$def[[pe$var]][pe$elem]
       cd <- ir$decls[[ir$row_decl[g]]]$code
       rhs <- cd[[3]]
-      # nimble 加上的內部引數（lower_、upper_、.mean、.sd）不顯示
+      # 標準化加上的內部引數（lower_、upper_）不顯示
       if (is.call(rhs) && !is.null(names(rhs))) {
         keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs), "."))
         rhs <- rhs[keep]
@@ -1408,9 +1404,9 @@ bound_notes <- function(fit, at_b, edge) {
   c(out, edge_txt)
 }
 
-# BUGS/JAGS 模式文字（或檔案路徑）→ nimbleCode 的 { ... } 呼叫
+# BUGS/JAGS 模式文字（或檔案路徑）→ { ... } 語法樹
 # - 去掉 # 註解與外層的 model；
-# - JAGS 的截斷 x ~ ddist(...) T(a, b)（WinBUGS 的 I(a, b) 同義）改成 nimble 的 x ~ T(ddist(...), a, b)
+# - JAGS 的截斷 x ~ ddist(...) T(a, b)（WinBUGS 的 I(a, b) 同義）改成 x ~ T(ddist(...), a, b)
 bugs_text_to_code <- function(text) {
   if (length(text) == 1 && !grepl("[{\n]", text) && file.exists(text)) text <- readLines(text, warn = FALSE)
   lines <- unlist(strsplit(paste(text, collapse = "\n"), "\n", fixed = TRUE))

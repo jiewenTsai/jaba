@@ -6,7 +6,7 @@ d <- read_blimp6("6.13")
 cl <- cluster_index(d$level2id)
 J <- max(cl)
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     w[j] ~ dnorm(mu_w, sd = s_w)
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)

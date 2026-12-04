@@ -9,7 +9,7 @@ stopifnot(all(df$m %in% 0:1))
 dat <- list(y = df$y, x = df$x, m = df$m, mbar = mean(df$m),
   d_f = ifelse(is.na(df$d), 0, df$d), od = as.numeric(!is.na(df$d)), eps = 1e-12, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # d | m（probit）：z = 1 是 d = 0，z = 2 是 d = 1
     p_d[i] <- phi(c0 + c1 * (m[i] - mbar))

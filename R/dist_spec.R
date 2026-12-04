@@ -1,9 +1,9 @@
-# jaba 前端（不經 nimble）用的分配表：BUGS 寫法 → 標準參數化
+# jaba 前端用的分配表：BUGS 寫法 → 標準參數化
 #
 # 每個分配一筆：
 # - pos：BUGS 的位置參數順序（`dnorm(0, 1)` 的第二個是 tau）
 # - canon：標準參數名稱，等於 densities.R 裡 vec_dist 函數的引數名稱（沿用 nimble 的標準化名稱，
-#   這樣目標函數的程式碼兩個前端共用）
+#   早期版本由 nimble 剖析，名稱相同才能逐一比對）
 # - alt：替代參數化。名稱是 BUGS 裡可寫的替代名稱，值是 dist_alt(標準名稱, 換算式)；
 #   換算式可以用同一個敘述裡的其他參數（例如 dweib 的 lambda 換成 scale 要用到 shape）
 #
@@ -46,7 +46,7 @@ dist_spec <- list(
   dinvwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
   # 設限資料：c ~ dinterval(t, cut)。不是密度，由 censor_lines()（build.R）換成區間機率
   dinterval = list(pos = c("t", "c"), canon = c("t", "c"), alt = list()),
-  # jaba 自己的分配（見 densities.R 的 jaba_only_dists）
+  # jaba 自己的分配（密度見 densities.R）
   dordlogit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
   dordprobit = list(pos = c("eta", "cut"), canon = c("eta", "cut"), alt = list()),
   dshash = list(pos = c("mu", "sigma", "nu", "tau"), canon = c("mu", "sigma", "nu", "tau"), alt = list()),

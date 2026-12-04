@@ -20,7 +20,7 @@ dat <- list(
 
 # 書上的 m14.7（中心化的 MVN 寫法）。
 # 2 × 2 的 LKJ(eta) 就是 (rho + 1) / 2 ~ Beta(eta, eta)：用 dbeta 寫，和書上的先驗完全相同
-code <- nimbleCode({
+code <- quote({
   for (h in 1:n_house) {
     gr[h, 1:2] ~ dmnorm(zero[1:2], cov = S_gr[1:2, 1:2])
   }

@@ -11,7 +11,7 @@ kb <- which(!is.na(ybin))
 dat <- list(m = d$m, x = d$x, y_obs = y[ky], ky = ky, Ny = length(ky),
   ybin_obs = ybin[kb], kb = kb, Nb = length(kb), N = nrow(d))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     m[i] ~ dnorm(m_icept + alpha * x[i], sd = s_m)
   }

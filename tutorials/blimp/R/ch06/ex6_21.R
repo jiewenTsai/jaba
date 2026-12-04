@@ -5,7 +5,7 @@ source("tutorials/blimp/R/ch06/ex6_common.R")
 
 d <- read_blimp6("6.21")
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(ilogit(alpha[time[i]]))
   }
@@ -15,7 +15,7 @@ code_a <- nimbleCode({
   }
 })
 
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(ilogit(alpha[time[i]] + b_d * dj[i] + b_x * (xj[i] - x_bar)))
   }

@@ -5,7 +5,7 @@ n <- 500
 lp_true <- rbind(c(-2, -2, -1, -2), c(0, 1, 0, 0), c(2, 2, 1, 2))
 cls_true <- sample(1:3, n, TRUE, c(0.5, 0.3, 0.2))
 y <- matrix(rbinom(n * 4, 1, plogis(lp_true[cls_true, ])), n)
-code <- nimbleCode({
+code <- quote({
   for (k in 1:K) {
     for (j in 1:J) lp[k, j] ~ dnorm(0, sd = 10)
   }

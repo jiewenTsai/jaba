@@ -34,7 +34,7 @@
 suppressMessages(devtools::load_all("/home/jw/Documents/ClaudePlayUbuntu/lab20260928_session03/jaba/.claude/worktrees/api-consolidate", quiet = TRUE))
 book_dir <- "/home/jw/Documents/ClaudePlayUbuntu/lab20260928_session03/bayes_books_rtmb"
 # 讀資料（和 model.R 一樣的前處理）
-# BUGS 模式：nimbleCode({ ... })
+# BUGS 模式：quote({ ... })
 # fit <- jaba_ml(code, dat, latent = ...)
 # 比較：讀 report/estimates.csv 與 report/table_book.csv，對齊參數名稱
 # 寫出 <例子>.csv：parameter, jaba_ml, rtmb_ml, diff, book_value, book_sd, diff_in_book_sd

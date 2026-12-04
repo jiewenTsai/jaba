@@ -10,7 +10,7 @@ n_rep <- if (length(args) >= 2) as.integer(args[2]) else 50
 elapsed <- function() proc.time()[["elapsed"]]
 
 # ---- 模式 ----
-code_2pl <- nimbleCode({
+code_2pl <- quote({
   for (j in 1:J) {
     a[j] ~ dlnorm(0, sdlog = 1)
     b[j] ~ dnorm(0, sd = 2)
@@ -23,7 +23,7 @@ code_2pl <- nimbleCode({
   }
 })
 
-code_lca <- nimbleCode({
+code_lca <- quote({
   for (k in 1:K) {
     for (j in 1:J) lp[k, j] ~ dnorm(0, sd = 10)
   }
@@ -40,7 +40,7 @@ code_lca <- nimbleCode({
   }
 })
 
-code_glmm <- nimbleCode({
+code_glmm <- quote({
   beta0 ~ dnorm(0, sd = 10)
   beta1 ~ dnorm(0, sd = 10)
   sigma ~ dunif(0, 10)
@@ -52,7 +52,7 @@ code_glmm <- nimbleCode({
   }
 })
 
-code_crossed <- nimbleCode({
+code_crossed <- quote({
   mu_b ~ dnorm(0, sd = 10)
   sigma_b ~ dunif(0, 10)
   for (j in 1:J) {

@@ -4,7 +4,7 @@ test_that("MNLFA (moderated 2PL with anchor item) matches the mnlfa package", {
   dat <- data.mnlfa01
   y <- as.matrix(dat[, grep("I[0-9]", colnames(dat))])
   J <- ncol(y)
-  code <- nimbleCode({
+  code <- quote({
     a1[1] <- 0
     b1[1] <- 0
     b2[1] <- 0

@@ -12,7 +12,7 @@ make_lmm <- function(slope = FALSE) {
   list(y = y, x = x, g = g, N = n_group * 6, G = n_group)
 }
 
-lmm_code <- nimble::nimbleCode({
+lmm_code <- quote({
   for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
   for (i in 1:N) y[i] ~ dnorm(b0 + b1 * x[i] + u[g[i]], sd = sigma)
 })
@@ -35,7 +35,7 @@ test_that("for a Gaussian model the ELBO, estimates and SEs equal ML", {
 
 test_that("two latent variables per unit use the within-unit covariance of q", {
   dat <- make_lmm(slope = TRUE)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:G) {
       u[j] ~ dnorm(0, sd = tau1)
       v[j] ~ dnorm(0, sd = tau2)
@@ -67,7 +67,7 @@ test_that("for a logit GLMM the ELBO is below the log-likelihood", {
   u <- rnorm(40, 0, 0.9)
   y <- rbinom(320, 1, plogis(-0.3 + 0.8 * x + u[g]))
   dat <- list(y = y, x = x, g = g, N = 320, G = 40)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + u[g[i]]))
   })
@@ -85,11 +85,11 @@ test_that("for a logit GLMM the ELBO is below the log-likelihood", {
 test_that("jaba_vi refuses models without continuous latent variables and too many nodes", {
   set.seed(1)
   dat <- list(y = rnorm(20), N = 20)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) y[i] ~ dnorm(mu, sd = s)
   })
   expect_error(jaba_vi(code, dat), "no continuous latent")
-  slope_code <- nimble::nimbleCode({
+  slope_code <- quote({
     for (j in 1:G) {
       u[j] ~ dnorm(0, sd = tau1)
       v[j] ~ dnorm(0, sd = tau2)
@@ -105,7 +105,7 @@ test_that("between-item factors use 1-D marginal nodes and sigma points for the 
   zz <- MASS::mvrnorm(n, c(0, 0), matrix(c(1, 0.5, 0.5, 1), 2))
   lam <- c(1, 0.8, 1.2, 1, 0.9, 1.1)
   y <- cbind(zz[, c(1, 1, 1, 2, 2, 2)] %*% diag(lam)) + matrix(rnorm(n * 6, 0, 0.7), n, 6)
-  code <- nimble::nimbleCode({
+  code <- quote({
     S[1, 1] <- 1
     S[2, 2] <- 1
     S[1, 2] <- r
@@ -132,7 +132,7 @@ test_that("jaba(method = \"vi\") equals jaba_vi()", {
   g <- rep(1:12, each = 5)
   u <- rnorm(12, 0, 0.7)
   yv <- 1 + 0.5 * x + u[g] + rnorm(n, 0, 0.6)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(b0 + b1 * x[i] + v[grp[i]], sd = s)
     }

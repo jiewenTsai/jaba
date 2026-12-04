@@ -4,7 +4,7 @@ lsat7_y <- function() {
   as.matrix(mirt::expand.table(mirt::LSAT7))
 }
 
-code_2pl <- nimble::nimbleCode({
+code_2pl <- quote({
   for (j in 1:J) {
     a[j] ~ dlnorm(0, sdlog = 1)
     b[j] ~ dnorm(0, sd = 2)
@@ -50,7 +50,7 @@ lca_data <- function(n = 300, seed = 1) {
   list(y = y, lp_true = lp_true)
 }
 
-code_lca <- nimble::nimbleCode({
+code_lca <- quote({
   for (k in 1:K) {
     for (j in 1:J) lp[k, j] ~ dnorm(0, sd = 10)
   }
@@ -96,7 +96,7 @@ conj_data <- function(n = 20, seed = 2) {
   rnorm(n, 1.5, 1)
 }
 
-code_conj <- nimble::nimbleCode({
+code_conj <- quote({
   mu ~ dnorm(0, sd = 10)
   for (i in 1:N) {
     y[i] ~ dnorm(mu, sd = 1)
@@ -109,7 +109,7 @@ make_conj <- function(y) {
 }
 
 # 2 × 2 Wishart 先驗的精確度矩陣（pd_par 的 Jacobian 測試）
-code_wish <- nimble::nimbleCode({
+code_wish <- quote({
   W[1:2, 1:2] ~ dwish(R[1:2, 1:2], 5)
   for (i in 1:N) {
     y[i, 1:2] ~ dmnorm(mu[1:2], prec = W[1:2, 1:2])

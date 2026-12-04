@@ -7,7 +7,7 @@ cl <- cluster_index(d$level2id)
 J <- max(cl)
 dj <- cluster_value(d$d_j, cl)
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     b0[j] ~ dnorm(0, sd = tau0)
     b1[j] ~ dnorm(k10 * b0[j], sd = tau1c)

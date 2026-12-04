@@ -68,7 +68,7 @@ The same model in BUGS. Speed is written given ability, as in the
 equations above.
 
 ``` r
-code <- nimbleCode({
+code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
     speed[p] ~ dnorm(c_speed * theta[p], var = v_speed)

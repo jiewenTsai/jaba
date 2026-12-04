@@ -6,7 +6,6 @@
 # 小規模試跑（預設）：SIM_REPS=5，結果寫到 SIM_OUT（預設 bench/sim_quadrature/report_smoke）
 
 library(SimDesign)
-library(nimble)
 # SIM_DEV = 套件原始碼路徑時用 load_all（只限單核心）；否則用已安裝的 jaba
 if (nzchar(Sys.getenv("SIM_DEV"))) devtools::load_all(Sys.getenv("SIM_DEV"), quiet = TRUE) else library(jaba)
 
@@ -28,13 +27,13 @@ fixed_objects <- list(
   methods = c("laplace", "aghq5", "aghq10", "grid")
 )
 
-model_code <- nimbleCode({
+model_code <- quote({
   for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
   for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + u[g[i]]))
 })
 
 # 固定格點要用非中心化寫法（jaba 的文件與警告）：格點放在標準常態 z 上，tau 是係數，正負號不可識別
-model_code_nc <- nimbleCode({
+model_code_nc <- quote({
   for (j in 1:G) z[j] ~ dnorm(0, 1)
   for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + tau * z[g[i]]))
 })

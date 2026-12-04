@@ -8,7 +8,7 @@ dat <- list(y = df$y, x1 = df$x1, x2 = df$x2, x3 = df$x3, x4 = df$x4,
   d_f = ifelse(is.na(df$d), 0, df$d), od = as.numeric(!is.na(df$d)), eps = 1e-12, N = nrow(df),
   k1 = mean(df$x1, na.rm = TRUE), k2 = mean(df$x2), k3 = mean(df$x3), k4 = mean(df$x4, na.rm = TRUE))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # 不完整預測變項的模式：x1 | x2, x3；x4 | x1, x2, x3
     x1[i] ~ dnorm(m1 + q12 * (x2[i] - k2) + q13 * (x3[i] - k3), sd = s_x1)

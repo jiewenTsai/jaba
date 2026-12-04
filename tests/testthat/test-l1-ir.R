@@ -44,6 +44,9 @@ expect_ir_edges_match_nimble <- function(ir, m) {
 }
 
 expect_ir_matches_nimble <- function(code, data, constants = list(), inits = list()) {
+  skip_if_not_installed("nimble")
+  # nimble 建模式與查節點時會呼叫未加前綴的內部函數，要附加；只在這個函數裡
+  withr::local_package("nimble")
   m <- nimble_reference(code, data, constants, inits)
   ir <- bugs_ir(code, c(data, constants))
   stoch <- Filter(\(d) d$kind != "det", ir$decls)
@@ -74,7 +77,7 @@ expect_ir_matches_nimble <- function(code, data, constants = list(), inits = lis
 }
 
 test_that("Seeds: left-hand logit, sd =, dunif", {
-  code <- nimble::nimbleCode({
+  code <- quote({
     alpha0 ~ dnorm(0, sd = 10)
     alpha1 ~ dnorm(0, 1.0E-6)
     sigma ~ dunif(0, 10)
@@ -93,7 +96,7 @@ test_that("Seeds: left-hand logit, sd =, dunif", {
 })
 
 test_that("alternative parameterizations follow nimble", {
-  code <- nimble::nimbleCode({
+  code <- quote({
     g1 ~ dgamma(2, 0.5)
     g2 ~ dgamma(shape = 2, scale = 3)
     e1 ~ dexp(scale = 2)
@@ -119,7 +122,7 @@ test_that("nested loops, matrix data and nested indexing", {
   n_person <- 6
   n_item <- 3
   y <- matrix(rbinom(n_person * n_item, 1, 0.5), n_person, n_item)
-  wide <- nimble::nimbleCode({
+  wide <- quote({
     for (j in 1:J) {
       a[j] ~ dlnorm(0, sdlog = 1)
       b[j] ~ dnorm(0, sd = 2)
@@ -134,7 +137,7 @@ test_that("nested loops, matrix data and nested indexing", {
   inits <- list(a = c(1.1, 0.8, 1.4), b = c(-0.5, 0, 0.7), theta = rnorm(n_person))
   ir <- expect_ir_matches_nimble(wide, list(y = y), list(P = n_person, J = n_item), inits)
   expect_equal(ir$vars$y$dims, c(n_person, n_item))
-  long <- nimble::nimbleCode({
+  long <- quote({
     for (j in 1:J) {
       a[j] ~ dlnorm(0, 1)
       b[j] ~ dnorm(0, 0.25)
@@ -153,7 +156,7 @@ test_that("nested loops, matrix data and nested indexing", {
 })
 
 test_that("an inner loop range may depend on the outer loop variable", {
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       for (j in 1:i) {
         L[i, j] ~ dnorm(0, sd = 1)
@@ -166,7 +169,7 @@ test_that("an inner loop range may depend on the outer loop variable", {
 })
 
 test_that("self-referencing declarations give edges between rows of one declaration", {
-  code <- nimble::nimbleCode({
+  code <- quote({
     x[1] ~ dnorm(0, sd = 1)
     for (t in 2:T) {
       x[t] ~ dnorm(rho * x[t - 1], sd = s)
@@ -283,102 +286,4 @@ test_that("a parameter without a prior gets its dimensions from inits", {
   expect_false(ir$vars$beta$defined)
   expect_equal(ir$vars$beta$dims, 3L)
   expect_setequal(ir$reads$elem[ir$reads$var == "beta"], 1:2)
-})
-
-# ---- nimble → IR 的轉接器：列層級的圖要和 nimble 自己的節點圖相同 ----
-
-# IR 的每一列對應的 nimble graphID（宣告 k 的第 r 列 = declID k、展開列 r 的節點）
-nimble_row_gids <- function(m, ir) {
-  mp <- m$modelDef$maps
-  unlist(lapply(seq_along(ir$decls), \(k) {
-    g <- which(mp$graphID_2_declID == k & mp$types %in% c("stoch", "determ"))
-    g[order(mp$graphID_2_unrolledIndicesMatrixRow[g])]
-  }))
-}
-
-# nimble 的邊，收合經過非宣告節點（RHSonly、多變量節點的元素、動態索引的中間節點）的路徑
-nimble_row_edges <- function(m) {
-  mp <- m$modelDef$maps
-  is_row <- !is.na(mp$graphID_2_declID) & mp$graphID_2_declID > 0 & mp$types %in% c("stoch", "determ")
-  vf <- mp$edgesFrom
-  vt <- mp$edgesTo
-  for (pass in 1:10) {
-    mid <- unique(vf[!is_row[vf]])
-    out <- vf %in% mid
-    if (!any(out)) break
-    into <- vt %in% mid
-    parents <- split(vf[into], vt[into])
-    new_from <- unlist(lapply(which(out), \(e) parents[[as.character(vf[e])]]))
-    new_to <- unlist(lapply(which(out), \(e) rep(vt[e], length(parents[[as.character(vf[e])]]))))
-    vf <- c(vf[!out], new_from)
-    vt <- c(vt[!out], new_to)
-  }
-  keep <- is_row[vf] & is_row[vt]
-  unique(paste(vf[keep], vt[keep]))
-}
-
-expect_adapter_matches_nimble <- function(code, data, constants = list(), inits = list()) {
-  m <- suppressMessages(nimble::nimbleModel(code, constants = constants, data = data, inits = inits,
-    check = FALSE, calculate = FALSE))
-  ir <- nimble_ir(m, c(data, constants))
-  gid_map <- nimble_row_gids(m, ir)
-  expect_equal(length(gid_map), sum(vapply(ir$decls, `[[`, integer(1), "n_rows")))
-  # 列的節點名稱和 nimble 相同
-  expect_equal(as.character(unlist(lapply(ir$decls, ir_node_names))), m$modelDef$maps$graphID_2_nodeName[gid_map])
-  ours <- paste(gid_map[ir$edges$from], gid_map[ir$edges$to])
-  expect_gt(length(ours), 0)
-  expect_setequal(ours, nimble_row_edges(m))
-  invisible(ir)
-}
-
-test_that("nimble adapter: row graph equals nimble's graph", {
-  expect_adapter_matches_nimble(nimble::nimbleCode({
-    alpha0 ~ dnorm(0, sd = 10)
-    alpha1 ~ dnorm(0, 1.0E-6)
-    sigma ~ dunif(0, 10)
-    for (i in 1:N) {
-      b[i] ~ dnorm(0, sd = sigma)
-      logit(p[i]) <- alpha0 + alpha1 * x1[i] + b[i]
-      r[i] ~ dbin(p[i], n[i])
-    }
-  }), data = list(r = c(10, 23, 23, 26, 17), n = c(39, 62, 81, 51, 39)), constants = list(N = 5, x1 = c(0, 0, 1, 1, 1)))
-  expect_adapter_matches_nimble(nimble::nimbleCode({
-    x[1] ~ dnorm(0, sd = 1)
-    for (t in 2:T) {
-      x[t] ~ dnorm(rho * x[t - 1], sd = s)
-    }
-    eta[1] <- 0
-    for (k in 2:K) {
-      eta[k] <- eta[k - 1] + d[k]
-    }
-    for (k in 1:K) {
-      d[k] ~ dnorm(0, 1)
-      y[k] ~ dpois(exp(eta[k] + x[k]))
-    }
-    rho ~ dunif(-1, 1)
-    s ~ dexp(1)
-  }), list(y = c(1, 0, 3, 2)), list(T = 4, K = 4))
-})
-
-test_that("nimble adapter: multivariate nodes, dynamic indices, T(), free parameters", {
-  ir <- expect_adapter_matches_nimble(nimble::nimbleCode({
-    for (i in 1:N) {
-      logit(p[i]) <- a + b * x[i]
-      y[i] ~ dbern(p[i])
-      z[i] ~ dcat(pi[1:K])
-      w[i] ~ dnorm(mu[z[i]], tau)
-      v[i, 1:2] ~ dmnorm(m0[1:2], cov = S[1:2, 1:2])
-      t[i] ~ T(dnorm(0, 1), 0, )
-      u[i, 1:2] <- v[i, 1:2] * 2
-      q[i] ~ dnorm(sum(u[i, 1:2]), 1)
-    }
-    a ~ dnorm(0, 0.01)
-    tau ~ dgamma(1, 1)
-    for (k in 1:K) {
-      mu[k] ~ dnorm(0, 1)
-    }
-  }), constants = list(N = 3, K = 2, x = c(1, 2, 3), pi = c(0.5, 0.5), m0 = c(0, 0), S = diag(2)),
-    data = list(y = c(1, 0, 1), w = c(1, 2, 3), q = c(0, 1, 2)), inits = list(b = 0.5))
-  expect_false(ir$vars$b$defined)
-  expect_true(ir$decls[[which(vapply(ir$decls, `[[`, "", "target") == "t")]]$truncated)
 })

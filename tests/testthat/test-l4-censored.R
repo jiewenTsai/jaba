@@ -8,7 +8,7 @@ test_that("dinterval censoring (left, interval, right) matches survreg", {
   # nimble 的定義：0 若 y <= cut[1]，k 若 cut[k] < y <= cut[k + 1]
   cl <- findInterval(ystar, cuts, left.open = TRUE)
   yo <- ifelse(cl == 1 & seq_len(n) %% 2 == 1, ystar, NA)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(a + b * x[i], sd = s)
       cc[i] ~ dinterval(y[i], cuts[1:2])
