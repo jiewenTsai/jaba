@@ -255,7 +255,7 @@ All times are very short; only their relative sizes are meaningful.
 Sources of each component (volumes and issues checked against Crossref/arXiv on 2026-12-03):
 
 - **RTMB/TMB**: Kristensen, Nielsen, Berg, Skaug & Bell (2016, *JSS* 70(5)), doi:10.18637/jss.v070.i05. Automatic differentiation and the inner Laplace.
-- **nimble** (jaba follows its standardized parameter names; it parsed BUGS for jaba up to 0.4.2 and is now used only as a reference in the tests): de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413), doi:10.1080/10618600.2016.1172487.
+- **nimble** (jaba follows its standardized parameter names; it parsed BUGS for jaba up to 0.4.2; its results for the test models are saved in `tests/testthat/testdata`, so the tests do not need it): de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413), doi:10.1080/10618600.2016.1172487.
 - **blavaan** (source of `blavaan2bugs()`): Merkle & Rosseel (2018, *JSS* 85(4)), doi:10.18637/jss.v085.i04.
 - **aghq package** (outer quadrature of `jaba_elgm()`): Stringer (2021, arXiv:2101.04468, preprint).
 - **Sparse grid** (`grid = "sparse"`): Heiss & Winschel (2008, *Journal of Econometrics* 144(1), 62–80), doi:10.1016/j.jeconom.2007.12.004. Smolyak-type sparse grids used for likelihood integration; the grid is built by the mvQuad package.

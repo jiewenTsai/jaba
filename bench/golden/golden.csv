@@ -1,0 +1,283 @@
+"file","test","call","n_par","fn_start","fn_moved"
+"test-l1-dsl.R","2PL in the embedded syntax gives the same fit as the wide BUGS model (LSAT7)",1,10,2658.8059310527,2658.87639176244
+"test-l1-dsl.R","2PL in the embedded syntax gives the same fit as the wide BUGS model (LSAT7)",2,10,2658.80593105253,2658.87639176227
+"test-l1-dsl.R","Seeds in the embedded syntax gives the same fit as BUGS",1,5,66.6884832050789,66.8633503022422
+"test-l1-dsl.R","Seeds in the embedded syntax gives the same fit as BUGS",2,5,66.6884832050789,66.8633503022422
+"test-l1-dsl.R","a discrete latent class (categorical |> enumerate()) gives the same fit as BUGS",1,4,411.167844333229,411.894216895841
+"test-l1-dsl.R","a discrete latent class (categorical |> enumerate()) gives the same fit as BUGS",2,4,411.167844333229,411.894216895841
+"test-l1-dsl.R","a matrix of latent variables (dim = c(n, 2)) gives the same fit as BUGS and mirt",1,16,2048.93032556921,2048.97213852279
+"test-l1-dsl.R","a matrix of latent variables (dim = c(n, 2)) gives the same fit as BUGS and mirt",2,16,2048.93032556924,2048.97213847749
+"test-l1-dsl.R","multi_normal random intercepts and slopes match lme4 (sleepstudy)",1,6,876.296341113662,876.087431655722
+"test-l1-dsl.R","ar1() with measurement error matches arima's ARMA(1, 1)",1,4,261.483892672454,259.568109006972
+"test-l1-dsl.R","method pipes carry their settings: quadrature(points =), grid(nodes =), integrate() alias",1,5,9.42764981240333,9.42774002886539
+"test-l1-dsl.R","vi() runs jaba_vi() with its settings, as jaba(method = ""vi"") on BUGS",1,3,66.6884832050789,66.8970251302417
+"test-l1-dsl.R","vi() runs jaba_vi() with its settings, as jaba(method = ""vi"") on BUGS",2,3,66.6884832050789,66.8970251302417
+"test-l1-dsl.R","loglik() gives the same fit as the built-in distribution (Poisson)",1,2,152.589095422141,151.460031590502
+"test-l1-dsl.R","loglik() gives the same fit as the built-in distribution (Poisson)",2,2,152.589095422141,151.460031590502
+"test-l1-dsl.R","lower = truncates data and parameters",1,2,70.780211671945,68.3671629633222
+"test-l1-dsl.R","fix() and a three-factor CFA match lavaan (Holzinger-Swineford)",1,30,3890.22283383471,3874.05533669543
+"test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",1,3,258.116940442742,248.149241748945
+"test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",2,4,258.116940442742,246.097718846031
+"test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",3,4,258.116940442742,246.097718846031
+"test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",4,3,258.116940442742,248.149241748945
+"test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",5,3,1363.35778507988,1360.73992784261
+"test-l1-dsl.R","min() and max() with two arguments are elementwise; pow() outside a reducer is indexed (review findings)",1,3,561.901853177103,550.90226632687
+"test-l1-frontend.R","regression without inits or layers equals lm()",1,3,279.998230402249,275.259151300694
+"test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",1,1010,3465.73590279996,3465.73590279996
+"test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",2,10,3174.30745187202,3178.47265503702
+"test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",3,10,3174.30745187202,3178.47265503702
+"test-l1-frontend.R","jaba_ml(code, data, latent) is one step and matches mirt for the 2PL",1,10,3174.30745187202,3178.47265503702
+"test-l1-priors.R","a random-intercept model without priors equals lmer and shows the priors it added",1,4,1196.17579979063,1177.95867734722
+"test-l1-priors.R","a 2PL without item priors starts the slopes at 1 and matches mirt",1,10,3174.30745187202,3176.75127243782
+"test-l1-review.R","a sum over two ranges of one array is the full sum, not the diagonal",1,4,158.221815599614,157.004215599614
+"test-l1-review.R","the Gibbs prior of a discrete parameter is added (non-uniform dcat)",1,2,6.07568355782943,6.08078147122714
+"test-l1-review.R","marginalize sums only the missing classes and refuses a fully observed variable",1,2,6.2075318671152,6.22972875025703
+"test-l1-review.R","map: labels name the free elements and bounds follow them",1,3,14.9319158975315,14.6929855749265
+"test-l1-review.R","T() divides by F(U) - F(L), for data and for a half-t prior",1,1,4.35316541057891,4.34115361459023
+"test-l1-review.R","T() divides by F(U) - F(L), for data and for a half-t prior",2,2,11.2303835729845,11.1536263565281
+"test-l1-review.R","missing data: scalar responses are skipped, other NA patterns stop with a message",1,2,6.12681559961402,6.03446559961402
+"test-l1-structure.R","2PL objective is finite at the start and has one parameter per item",1,10,3162.44587143323,3166.38693419297
+"test-l1-structure.R","SR layer sums theta out inside the objective (not an outer or random parameter)",1,10,3162.44587143323,3166.38693419297
+"test-l1-structure.R","marginalized model reports class probabilities that sum to one",1,14,789.264357142341,789.534967380445
+"test-l1-structure.R","jaba_code prints the generated objective",1,10,3162.44587143323,3166.38693419297
+"test-l1-structure.R","dcat_sum_one gives the same objective when probabilities sum to one",1,3,66.0188017097592,65.732206396291
+"test-l1-structure.R","dcat_sum_one gives the same objective when probabilities sum to one",2,3,66.0188017097592,65.732206396291
+"test-l1-structure.R","unplaced, duplicated, misspelled and unstarted variables are refused with a clear message",1,10,161.568644817162,161.159024771106
+"test-l1-structure.R","unplaced, duplicated, misspelled and unstarted variables are refused with a clear message",2,10,161.568644817162,161.159024771106
+"test-l1-structure.R","coef() and summary() label the scale of the estimate",1,10,709.867181991572,710.044319988639
+"test-l1-structure.R","coef() and summary() label the scale of the estimate",2,10,3162.44587143323,3166.38693419297
+"test-l1-structure.R","model objects are garbage-collected (nothing keeps the build frame alive)",1,10,348.014020836639,347.733849405782
+"test-l1-structure.R","summary names boundary estimates and keeps the other SEs",1,2,55.4517744447956,55.2527744406291
+"test-l1-structure.R","sr memory estimate counts data per unit and random elements touched",1,1,72.8898642805572,72.8984407848358
+"test-l1-structure.R","an SD estimated at 0 gets NA SE and a boundary warning, not an error",1,2,442.764700374389,443.262586756213
+"test-l1-structure.R","a coarse sr grid on a centered effect with a small SD is flagged",1,2,442.50676940113,443.001222729931
+"test-l1-structure.R","a likelihood ridge (one item: b and sigma) is reported as not identified",1,2,207.944154168691,208.316357451691
+"test-l1-structure.R","a likelihood ridge (one item: b and sigma) is reported as not identified",2,2,207.944154167984,208.316357449811
+"test-l1-structure.R","a large-scale covariate is not mistaken for a runaway estimate",1,3,1982.58689823542,238423612.210934
+"test-l1-structure.R","SEs with a Laplace layer do not depend on the scale of a covariate",1,3,392.524210615342,391.704828797444
+"test-l1-structure.R","SEs with a Laplace layer do not depend on the scale of a covariate",2,3,392.524210615342,132928.608687242
+"test-l1-structure.R","separation in reference coding is reported for both coefficients",1,2,55.4517744447956,55.2542744093799
+"test-l1-structure.R","an sr grid range that is narrow for the estimated prior SD is reported",1,11,1577.46267994954,1571.54243066883
+"test-l1-structure.R","an sr grid range that is narrow for the estimated prior SD is reported",2,11,1577.46267994482,1571.54243065685
+"test-l1-structure.R","an sr grid range that the posterior outgrows is reported",1,11,4647.66889012945,4631.7257314235
+"test-l1-structure.R","an sr grid range that the posterior outgrows is reported",2,11,4647.17757765204,4631.24483159406
+"test-l1-structure.R","an sr grid range that the posterior outgrows is reported",3,11,4647.17757767299,4631.24483161436
+"test-l1-structure.R","dpois(exp(eta)) and softmax dcat are computed on the log scale",1,2,79.7290018785848,79.8175890160207
+"test-l1-structure.R","dpois(exp(eta)) and softmax dcat are computed on the log scale",2,2,79.7290018785848,79.8175890160207
+"test-l1-structure.R","dpois(exp(eta)) and softmax dcat are computed on the log scale",3,2,45.3521975005488,45.3865558492669
+"test-l1-structure.R","dpois(exp(eta)) and softmax dcat are computed on the log scale",4,2,45.3521975005488,45.3865558492669
+"test-l1-structure.R","a softmax class-probability vector works inside marginalize",1,9,498.462740403385,498.012112106517
+"test-l1-structure.R","a softmax class-probability vector works inside marginalize",2,9,498.462740403385,498.012112106517
+"test-l1-structure.R","dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta",1,2,28.3821706227768,28.3963869694531
+"test-l1-structure.R","dbern(ilogit(eta)) is computed on the logit scale and stays finite for large eta",2,2,28.3821706227768,28.3963869694531
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",1,2,113.138210609525,113.351811640085
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",2,2,113.138210609525,113.351811640085
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",3,2,126.624004947605,127.635972665636
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",4,2,126.624004947605,127.635972665636
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",5,2,114.857566507083,114.652409331218
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",6,2,114.857566507083,114.652409331218
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",7,2,114.857566507083,114.652409331218
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",8,2,114.857566507083,114.652409331218
+"test-l1-structure.R","probit, cloglog and hand-written logistic links are computed on the eta scale",9,2,126.624004947605,127.635972665636
+"test-l1-structure.R","the outer Hessian is exact AD for sr-only models and matches numerical differences",1,5,695.418687814739,695.930352147527
+"test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",1,2,182.565581772077,179.642536829811
+"test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",2,2,182.565581772077,179.642536829811
+"test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",3,2,182.565581772077,179.642536829811
+"test-l2-bayes.R","pd_par Jacobian matches the numerical Jacobian of theta -> vech(W)",1,3,84.0010165196829,83.8718406612175
+"test-l2-bayes.R","pd_par Jacobian matches the numerical Jacobian of theta -> vech(W)",2,3,80.0645271646055,80.0050999661132
+"test-l2-bayes.R","bayes objective adds the priors of the fixed variables",1,1,60.9912910785487,60.6531993718532
+"test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",1,1,57.76976745235,57.4316752456545
+"test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",2,1,60.9912910785487,60.6531993718532
+"test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",3,1,60.9912910785487,60.6531993718532
+"test-l2-densities.R","univariate densities match nimble's calculate()",1,1,17.9963086896282,18.1583540877149
+"test-l2-densities.R","univariate densities match nimble's calculate()",2,1,17.1878528515595,17.2768225383161
+"test-l2-densities.R","univariate densities match nimble's calculate()",3,1,22.2227865100576,22.0533480748295
+"test-l2-densities.R","univariate densities match nimble's calculate()",4,1,29.0639575946386,29.3456616457855
+"test-l2-densities.R","univariate densities match nimble's calculate()",5,1,58.1200934471629,57.2246508857949
+"test-l2-densities.R","univariate densities match nimble's calculate()",6,1,22.0454880254492,21.8688424985731
+"test-l2-densities.R","univariate densities match nimble's calculate()",7,1,21.9562486163467,22.3910146262285
+"test-l2-densities.R","univariate densities match nimble's calculate()",8,1,28.6865084697045,28.5077283524422
+"test-l2-densities.R","univariate densities match nimble's calculate()",9,1,30.0893819886569,29.8816273109814
+"test-l2-densities.R","univariate densities match nimble's calculate()",10,1,20.7401101329787,20.463583031911
+"test-l2-densities.R","univariate densities match nimble's calculate()",11,1,19.1736393513571,19.3127087650856
+"test-l2-densities.R","univariate densities match nimble's calculate()",12,1,20.6739455880851,20.5790526226774
+"test-l2-densities.R","univariate densities match nimble's calculate()",13,1,12.2480975817677,12.2629697120035
+"test-l2-derivative.R","AD gradient matches numerical gradient (2PL, SR layer)",1,10,3162.44587143323,3166.38693419297
+"test-l2-derivative.R","AD gradient matches numerical gradient (LCA, marginalized index)",1,14,789.264357142341,789.534967380445
+"test-l2-shash-ald.R","dshash matches gamlss.dist SHASHo (density, regression ML, censoring CDF)",1,5,3609.34187722936,3614.55240577078
+"test-l2-shash-ald.R","dshash matches gamlss.dist SHASHo (density, regression ML, censoring CDF)",2,5,1610.43311871381,1588.13165423237
+"test-l2-shash-ald.R","dald: ML location equals quantreg::rq, and the density integrates to 1",1,3,1255.90560258962,1249.68572155359
+"test-l2-simplex.R","a ddirch probability vector in fixed is estimated on the simplex",1,2,219.722457733622,220.148010813889
+"test-l2-simplex.R","a ddirch probability vector in fixed is estimated on the simplex",2,2,221.490272078677,221.925925047557
+"test-l3-bayes-simple.R","ELGM reports positive parameters on the original scale by posterior moments",1,3,291.854248180276,281.611408834597
+"test-l3-bayes-simple.R","ELGM with many outer parameters switches to the sparse grid and fills quantiles",1,7,191.12307478151,188.711303736768
+"test-l3-bayes-simple.R","MH runs four chains and reports split R-hat",1,3,291.854248180276,281.611408834597
+"test-l3-bayes-simple.R","MH runs four chains and reports split R-hat",2,3,291.854248180276,281.611408834597
+"test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",1,3,291.854248180276,281.611408834597
+"test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",2,3,291.854248180276,281.611408834597
+"test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",3,3,291.854248180276,281.611408834597
+"test-l3-bayes.R","AGHQ is exact for a Gaussian posterior (conjugate normal mean)",1,1,60.9912910785487,60.6531993718532
+"test-l3-bayes.R","AGHQ is exact for a Gaussian posterior (conjugate normal mean)",2,1,60.9912910785487,60.6531993718532
+"test-l3-bayes.R","sparse-grid AGHQ is exact for a Gaussian posterior in 3 dimensions",1,3,63.4950031993894,63.0150924941604
+"test-l3-bayes.R","sparse grid size bounds mvQuad's count and large product grids are refused",1,1,60.9912910785487,60.6531993718532
+"test-l3-bayes.R","AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-uniform: logit)",1,1,18.3561556874534,18.3850250187029
+"test-l3-bayes.R","AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-uniform: logit)",2,1,1.42836536207404,1.46981759981168
+"test-l3-extensions.R","jaba_register adds a deterministic function and a density",1,1,4.42575413281869,4.38861845281869
+"test-l3-extensions.R","jaba_register adds a deterministic function and a density",2,1,9.57953882816228,9.56950614594632
+"test-l3-extensions.R","SIR draws from jaba_elgm reproduce a skewed conjugate posterior",1,1,6.69314718055995,6.69344818306496
+"test-l3-integration.R","SR equals direct midpoint-grid summation",1,10,3162.44587143323,3166.38693419297
+"test-l3-integration.R","marginalize equals brute-force summation over classes",1,14,789.264357142341,789.534967380445
+"test-l3-integration.R","Laplace for theta is worse than SR (regression record, not a pass condition on size)",1,10,3162.44587143323,3166.38693419297
+"test-l3-integration.R","Laplace for theta is worse than SR (regression record, not a pass condition on size)",2,10,3174.30745187202,3178.47265503702
+"test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",1,7,306.289106836852,304.325484290781
+"test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",2,7,306.289106836852,304.325484290781
+"test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",1,12,282.564403355256,282.224872317704
+"test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",2,12,282.564403355256,282.224872317704
+"test-l3-latent.R","ELGM finds the mode on the unconstrained scale when the original-scale mode is at the boundary",1,2,39.3481933216941,39.3621540497674
+"test-l3-latent.R","jaba_latent() averages the latent posterior over the outer posterior (eight schools)",1,2,39.3481933216941,39.3621540497674
+"test-l3-latent.R","ELGM checks: gradient, scaled Hessian condition, log p(y) by importance sampling",1,2,39.3481933216941,39.3621540497674
+"test-l3-latent.R","ELGM checks: gradient, scaled Hessian condition, log p(y) by importance sampling",2,2,39.3481933216941,39.3621540497674
+"test-l3-latent.R","quantiles = ""sir"" takes means, SDs and quantiles from importance sampling",1,2,39.3481933216941,39.3621540497674
+"test-l3-mcmc.R","MH matches the closed-form Poisson-gamma posterior",1,1,17.2575433987853,17.2845169670181
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",1,2,31.5862826159537,31.301907189871
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",2,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",3,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",4,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",5,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",6,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",7,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",8,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",9,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",10,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",11,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",12,2,32.813693893714,32.5298950667333
+"test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",13,3,31.5862826159537,31.33584950371
+"test-l3-recentre.R","the Bayesian outer layer re-centres the inner quadrature at each value (HPV)",1,2,3344.98284453101,3394.14444826697
+"test-l3-recentre.R","ELGM and MH on HPV match the brute-force posterior",1,2,157.886134953054,157.898600564182
+"test-l3-recentre.R","Seeds: the re-centred objective equals integrate() over each plate",1,5,81.8771628028678,82.0520319000311
+"test-l3-recentre.R","one Newton step from the extrapolated mode matches the exact inner solve; grid points in parallel",1,2,3344.98284453101,3394.14444826697
+"test-l4-casewise.R","2PL (sr): case-wise scores and EAP equal mirt",1,10,1014.56203780609,1014.70602009231
+"test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024
+"test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923
+"test-l4-casewise.R","nested latent variables: the units are the upper level",1,4,171.840953252816,172.65941191683
+"test-l4-casewise.R","IPCR finds a group difference in one item's intercept",1,10,2680.81821559634,2680.22732086297
+"test-l4-casewise.R","sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid",1,5,993.838010812472,992.037160753913
+"test-l4-casewise.R","sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid",2,5,993.838010513841,992.037160446882
+"test-l4-casewise.R","sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid",3,5,993.813279939783,992.056043032195
+"test-l4-casewise.R","sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid",4,5,993.813279939783,992.056043032195
+"test-l4-censored.R","dinterval censoring (left, interval, right) matches survreg",1,3,454.197521491557,448.259508369122
+"test-l4-cox.R","Cox regression as a counting-process Poisson model equals coxph (Breslow ties)",1,32,238.875183130015,239.126897581341
+"test-l4-dsl-counts-survival.R","negative_binomial matches glm.nb and glmmTMB nbinom2",1,3,803.357582268974,799.970249495169
+"test-l4-dsl-counts-survival.R","negative_binomial matches glm.nb and glmmTMB nbinom2",2,4,842.443330992302,840.853291111595
+"test-l4-dsl-counts-survival.R","zero_inflated_poisson matches glmmTMB with ziformula = ~1",1,3,1032.27054309432,1030.77027171975
+"test-l4-dsl-counts-survival.R","weibull with censor() matches survreg; logistic matches optim",1,3,856.261694330943,852.420664391472
+"test-l4-dsl-counts-survival.R","weibull with censor() matches survreg; logistic matches optim",2,3,989.745836159338,981.728645652374
+"test-l4-dsl-counts-survival.R","beta_proportion matches glmmTMB beta_family",1,3,129.984547224745,127.207291548719
+"test-l4-dsl-counts-survival.R","latent class regression with categorical(logit =) and enumerate() matches poLCA",1,14,3074.63687230406,3072.23227640525
+"test-l4-dsl-counts-survival.R","ordinal mixed model matches clmm; LLTM is at least as good as glmer",1,7,107.138843247183,106.911472087287
+"test-l4-dsl-counts-survival.R","ordinal mixed model matches clmm; LLTM is at least as good as glmer",2,6,4758.20175534786,4768.45865186606
+"test-l4-dsl-dissertation.R","van der Linden RT-IRT with correlated ability and speed matches birt",1,26,1855.58732887588,1857.84721177526
+"test-l4-dsl-dissertation.R","RT-IRT with cross-loadings of time on ability matches birt",1,31,1785.03494615052,1787.34094705892
+"test-l4-dsl-dissertation.R","RT-IRT with the time SD moderated by ability matches birt",1,37,1772.02020505128,1774.41769311457
+"test-l4-dsl-dissertation.R","RT-IRT with SHASH time residuals matches birt",1,38,1844.22988974676,1846.4686138319
+"test-l4-dsl-dissertation.R","RT-IRT with times right-censored at a time limit matches birt",1,26,1881.32088977372,1883.33501437919
+"test-l4-dsl-dissertation.R","HGRM with discrimination, DIF and latent mean and SD moderated by log time matches birt",1,42,5066.29912457601,5067.17078150307
+"test-l4-dsl-dissertation.R","two-class mixture Rasch with enumerate() and quadrature() matches Gauss-Hermite",1,23,6331.49208786732,6331.6845915454
+"test-l4-dsl-extensions.R","censor(upper =) on a log-normal time matches survreg",1,3,879.564332829971,869.601574934742
+"test-l4-dsl-extensions.R","asymmetric_laplace() gives the rq quantile regression",1,3,1374.4585453525,1371.16615564442
+"test-l4-dsl-extensions.R","shash() matches a direct optim of the SHASH density",1,4,2880.35881439144,2832.49439595606
+"test-l4-dsl-extensions.R","ordered_probit(scale =) is the HETOP model of ordinal::clm with a scale part",1,17,1650.69583108183,1649.80346178697
+"test-l4-dsl-extensions.R","categorical(logit =) is the nominal response model of mirt (Science)",1,24,1608.45264393546,1608.48469719952
+"test-l4-dsl-extensions.R","partial_credit(disc = a[item, ]) is the TPPCM (CDM::data.Students)",1,24,12032.7330145241,12027.9076074571
+"test-l4-dsl-extensions.R","lkj_corr() fixes factor variances at 1 (HS CFA equals lavaan std.lv)",1,30,3875.3451601481,3860.13337436562
+"test-l4-dsl-extensions.R","a random item slope in a CCREM matches glmer (VerbAgg)",1,7,4146.38727061814,4142.12313188096
+"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",1,16,1608.86962853457,1608.93033020607
+"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",2,16,1612.68185149293,1612.81474416074
+"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",3,13,1619.27409983397,1619.31816515048
+"test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",1,10,2658.78511332842,2658.97162802686
+"test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",2,10,2658.78511332851,2658.97162802695
+"test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",3,59,5822.43631670355,5798.52131626604
+"test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",4,59,5822.43631670355,5798.52131626604
+"test-l4-dsl-psychometric.R","LCA in the embedded syntax matches poLCA (carcinoma, 3 classes)",1,23,423.637927022641,426.179649203629
+"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",1,5,4122.42565409941,4118.17342733939
+"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",2,9,2837.23891685058,2837.28956100953
+"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",3,9,2837.23891685058,2837.28956101613
+"test-l4-efa.R","EFA: ML fit, geomin rotation and delta-method SEs match lavaan::efa",1,35,4097.67806212991,4089.1999091418
+"test-l4-fit-indices.R","fit indices match lavaan for a one-factor CFA, complete and with missing values (FIML)",1,12,1665.22303280879,1672.68529061629
+"test-l4-fit-indices.R","fit indices match lavaan for a one-factor CFA, complete and with missing values (FIML)",2,12,1515.93350995016,1522.648892057
+"test-l4-fit-indices.R","fit indices with covariates use the conditional saturated model (lavaan fixed.x, FIML)",1,7,1240.23877102933,1226.68669362938
+"test-l4-inference.R","vcov() equals the covariance attached to summary()",1,4,389.523572337998,385.240400156076
+"test-l4-inference.R","jaba_delta() and jaba_wald() match the closed forms from lm",1,4,389.523572337998,385.240400156076
+"test-l4-inference.R","unit weights of 1 give the ML fit (lmer)",1,4,253.459064908759,253.324376805095
+"test-l4-inference.R","integer unit weights equal duplicated clusters",1,4,253.459064908759,253.324376805095
+"test-l4-inference.R","integer unit weights equal duplicated clusters",2,4,375.78412237374,375.474590764702
+"test-l4-inference.R","integer unit weights equal duplicated clusters",3,4,253.459064908759,253.324376805095
+"test-l4-inference.R","the quadrature memory estimate counts grid evaluations and warns when it is large",1,6,185.361526187853,185.558544335626
+"test-l4-inference.R","the memory-saving (atomic) quadrature tape gives the expanded tape's fit",1,19,780.999997785629,782.132288811397
+"test-l4-inference.R","the atomic tape is not used under a Laplace layer",1,5,171.94597401605,172.009536472166
+"test-l4-inference.R","weighted SEs include data that belong to no unit",1,5,465.231348500521,461.740825935291
+"test-l4-inference.R","weighted SEs include data that belong to no unit",2,5,465.231348500521,461.740825935291
+"test-l4-inference.R","weighted SEs include data that belong to no unit",3,5,465.231348500521,461.740825935291
+"test-l4-inference.R","weighted SEs include data that belong to no unit",4,5,465.231348500521,461.740825935291
+"test-l4-inference.R","jaba_delta() and jaba_wald() refuse non-finite values and bad arguments",1,4,389.523572337998,385.240400156076
+"test-l4-inference.R","the memory estimate counts each element's own data (missing responses excluded)",1,5,136.863465535689,136.865192801551
+"test-l4-inference.R","jaba_casewise() works after a fit with the atomic tape",1,5,219.664650432622,219.639736693532
+"test-l4-missing-discrete.R","a missing binary outcome with no dependents is skipped",1,2,194.081210556785,193.213697744743
+"test-l4-missing-discrete.R","a partly observed binary predictor is summed over its two values",1,6,845.458010997454,834.419049229027
+"test-l4-missing-discrete.R","a partly observed dcat predictor is summed over its classes",1,7,773.628918128396,772.484969109792
+"test-l4-missing-discrete.R","latent variables of one cluster are not split between quadrature and Laplace",1,9,805.195447004363,807.104467846491
+"test-l4-missing-discrete.R","a fit with adaptive quadrature can be restarted from its estimate",1,6,673.698031257549,673.822388813613
+"test-l4-missing.R","a partly missing covariate in random or sr is integrated out (matches lavaan FIML)",1,5,663.176735195532,658.050425357763
+"test-l4-missing.R","a partly missing covariate in random or sr is integrated out (matches lavaan FIML)",2,5,663.176735195557,658.050425357804
+"test-l4-missing.R","zero-inflated Poisson via marginalize on a single dbern node equals the closed form",1,4,240.028640640164,239.481130833112
+"test-l4-missing.R","a vector with some elements fixed by a declaration and the rest estimated",1,1,21.102990317625,20.9511995006345
+"test-l4-mnlfa.R","MNLFA (moderated 2PL with anchor item) matches the mnlfa package",1,60,8024.21537796422,8026.08000839001
+"test-l4-ordinal.R","dordlogit with fixed effects equals clm",1,6,138.018467698752,138.030424178753
+"test-l4-ordinal.R","cut points without priors get an ordered default and per-item cuts vectorize",1,9,138.018467698752,138.275028147747
+"test-l4-ordinal.R","random judge intercepts by quadrature equal clmm with nAGQ = 20",1,7,81.5324607115442,81.5507770025259
+"test-l4-ordinal.R","jaba(method = ) estimates in one step and checks its arguments",1,6,153.978875443353,153.990982591273
+"test-l4-ordinal.R","dordprobit with fixed effects equals clm with a probit link",1,6,171.389786759048,172.405303228833
+"test-l4-reference.R","2PL ML matches mirt (LSAT7)",1,10,3162.44587143323,3166.38693419297
+"test-l4-reference.R","blavaan2bugs CFA matches lavaan (HolzingerSwineford1939)",1,30,4213.0052492456,4199.80832927076
+"test-l4-review-batch1.R","a truncated latent variable is not integrated outside its support",1,3,42.8890458405873,42.6343762917097
+"test-l4-review-batch1.R","a partly defined deterministic variable and an unindexed pi are handled",1,3,120.837457561575,119.082041800018
+"test-l4-review-batch1.R","named bounds apply to the named variable only, and prior bounds show in print()",1,3,190.213378397322,188.186111945977
+"test-l4-review-batch1.R","named bounds apply to the named variable only, and prior bounds show in print()",2,3,229.347297789279,228.284522541882
+"test-l4-review-batch1.R","a variance estimated at 0 on the log scale is reported, and collinear SEs are kept",1,3,241.025064378607,240.484798885754
+"test-l4-review-batch1.R","a variance estimated at 0 on the log scale is reported, and collinear SEs are kept",2,4,1454.0496085528,4117.79690671287
+"test-l4-review-batch1.R","a mixture stuck at the one-class saddle warns, and n_starts finds the two classes",1,13,2079.44154167981,2091.53537328556
+"test-l4-review-batch1.R","a mixture stuck at the one-class saddle warns, and n_starts finds the two classes",2,13,2079.44154167981,2091.53537328556
+"test-l4-review-batch1.R","a posterior mode on a bound does not break jaba_elgm(), MH or jaba_casewise()",1,3,226.112359265833,226.195198381937
+"test-l4-review-batch1.R","a posterior mode on a bound does not break jaba_elgm(), MH or jaba_casewise()",2,3,233.93905307802,234.021892694124
+"test-l4-review-batch1.R","a Laplace SE survives data on a tiny scale, and one adaptive point means Laplace",1,3,-1883.09888748142,-827.648696544298
+"test-l4-review-batch1.R","a Laplace SE survives data on a tiny scale, and one adaptive point means Laplace",2,3,327.382801792865,325.73998978118
+"test-l4-review-batch1.R","a Laplace SE survives data on a tiny scale, and one adaptive point means Laplace",3,3,388.617855586809,387.954837635236
+"test-l4-review-batch1.R","a Laplace SE survives data on a tiny scale, and one adaptive point means Laplace",4,3,388.617855586809,387.954837635236
+"test-l4-review-batch3.R","nobs counts independent units and BIC uses it",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","anova gives the likelihood-ratio test of nested fits",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","anova gives the likelihood-ratio test of nested fits",2,2,218.617841513164,218.748452736518
+"test-l4-review-batch3.R","original-scale summary gives positive parameters log-scale intervals",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","a jaba_ml fit can be passed to jaba_elgm and jaba_mcmc",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","a jaba_ml fit can be passed to jaba_elgm and jaba_mcmc",2,3,228.364602734421,228.039722397521
+"test-l4-review-batch3.R","a jaba_ml fit can be passed to jaba_elgm and jaba_mcmc",3,3,228.364602734421,228.039722397521
+"test-l4-review-batch3.R","functions for posterior results refuse a jaba_ml fit with a hint",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","explicit layers take starting values from the priors and loop sizes from data",1,3,218.617841513164,218.357825984059
+"test-l4-review-batch3.R","explicit layers take starting values from the priors and loop sizes from data",2,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","latent accepts the printed method names",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","latent accepts the printed method names",2,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","latent accepts the printed method names",3,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","clear errors for common slips",1,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","clear errors for common slips",2,3,218.617841513164,218.287533488547
+"test-l4-review-batch3.R","derived symmetric matrices list their lower triangle",1,6,757.403510180664,760.196095279115
+"test-l4-review-batch3.R","original-scale table keeps SEs of other parameters when a SD is at 0",1,3,668.953287469486,669.229163334825
+"test-l4-vi.R","for a Gaussian model the ELBO, estimates and SEs equal ML",1,4,269.635060274325,269.055899617447
+"test-l4-vi.R","Newton, L-BFGS-B and nlminb reach the same ELBO and SEs",1,4,122.749281269939,122.365910064122
+"test-l4-vi.R","two latent variables per unit use the within-unit covariance of q",1,5,297.439848853113,298.609890163123
+"test-l4-vi.R","for a logit GLMM the ELBO is below the log-likelihood",1,3,218.617841513164,218.287533488547
+"test-l4-vi.R","for a logit GLMM the ELBO is below the log-likelihood",2,3,218.617841513164,218.287533488547
+"test-l4-vi.R","jaba_vi refuses models without continuous latent variables and too many nodes",1,2,26.499132492986,26.4581312079495
+"test-l4-vi.R","jaba_vi refuses models without continuous latent variables and too many nodes",2,5,297.439848853113,298.609890163123
+"test-l4-vi.R","between-item factors use 1-D marginal nodes and sigma points for the dmnorm prior",1,13,1311.830525778,1315.60046045136
+"test-l4-vi.R","jaba(method = ""vi"") equals jaba_vi()",1,4,87.4736162206667,87.6506871172499
+"test-l4-vi.R","jaba(method = ""vi"") equals jaba_vi()",2,4,87.4736162206667,87.6506871172499
+"test-l4-vi.R","jaba(method = ""vi"") equals jaba_vi()",3,4,87.4736162206667,87.6506871172499

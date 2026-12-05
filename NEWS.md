@@ -45,10 +45,18 @@
 - nimble is no longer needed. jaba reads the BUGS code itself (`bugs_ir()`),
   including `T()` truncation, `dinterval()` censoring and the multivariate
   distributions (`dmnorm`, `dwish`, `dinvwish`), standardized as nimble does.
-  nimble moved from Depends to Suggests (it is used only as a reference in the
-  tests), so `library(jaba)` no longer attaches it: write the code inside
-  `quote({ ... })`. `nimble::nimbleCode({ ... })` returns the same object and
-  still works when nimble is installed.
+  nimble is no longer in Depends or Suggests, so `library(jaba)` no longer
+  attaches it: write the code inside `quote({ ... })`.
+  `nimble::nimbleCode({ ... })` returns the same object and still works when
+  nimble is installed.
+- The tests no longer need nimble. Its results for the reference models
+  (nodes, graph, distributions, standardized parameters, and `calculate()` for
+  13 densities) are saved in `tests/testthat/testdata/nimble_reference.rds`.
+  `bench/golden/make_nimble_reference.R` regenerates them; it was made with
+  nimble 1.4.1.
+- `bench/golden/golden.R` records the objective value of every model the test
+  suite builds, at the start and at a moved point (`record`). After a change to
+  the front end, `check` lists the models that differ.
 - Checked before removing nimble: the full test suite was run with both
   readers; all 213 models built by both start from the same objective value
   and the same parameters. Parsing over the suite took 2.7 s instead of 181 s,
