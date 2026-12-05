@@ -332,6 +332,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
             mz$n_class, dist_z, arg_name))
         start_line <- "  .lzk <- .lpz[[.kz]]"
+      } else if (identical(dz$distributionName, "dcatlogit")) {
+        # 類別的 logit：log p(z = k) = z_k - log sum_h exp(z_h)
+        z_k <- subst_range(subst_link(as.list(dz$valueExpr)[["z"]], lv))
+        z_line <- paste(deparse(vectorize_expr(z_k, sub), width.cutoff = 500), collapse = " ")
+        prior_lines <- c(
+          sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, z_line, mz$n_grp),
+          ".pz_lse <- Reduce(RTMB::logspace_add, .pz)")
+        start_line <- "  .lzk <- .pz[[.kz]] - .pz_lse"
       } else {
         prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
         prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")

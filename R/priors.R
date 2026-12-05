@@ -44,7 +44,7 @@ prior_roles <- function(code, vars) {
     if (rank[[r]] > rank[[roles[[v]]]]) roles[[v]] <<- r
   }
   arg_role <- function(dist, nm) {
-    if (nm %in% c("sd", "sdlog", "sigma")) return("sd")
+    if (nm %in% c("sd", "sdlog", "sigma", "scale")) return("sd")
     if (dist %in% c("dshash", "dald") && nm == "tau") return("coef")
     if (nm %in% c("tau", "taulog")) return("prec")
     if (nm == "var") return("var")

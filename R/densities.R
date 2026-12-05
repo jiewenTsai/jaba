@@ -52,6 +52,12 @@ vec_dist <- list(
   dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
   dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
+  # 零膨脹 Poisson：機率 zi 是結構零。y = 0 時 log(zi + (1 - zi) e^-lambda)（logspace_add，lambda 大時不失準）
+  dzipois = function(x, lambda, zi) {
+    zero <- as.numeric(x == 0)
+    log_pois <- x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
+    zero * RTMB::logspace_add(log(zi), log(1 - zi) - lambda) + (1 - zero) * (log(1 - zi) + log_pois)
+  },
   # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo）：nu 偏態、tau 尾部（tau < 1 厚尾）
   dshash = function(x, mu, sigma, nu, tau) {
     z <- (x - mu) / sigma

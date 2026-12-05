@@ -458,6 +458,19 @@ subst_marg <- function(e, mz) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_marg, mz = mz)))
 }
 
+# 式子裡第一個常數範圍 a:b 的長度（沒有時 NA）
+range_length <- function(e) {
+  if (!is.call(e)) return(NA_integer_)
+  if (identical(e[[1]], as.name(":")) && is.numeric(e[[2]]) && is.numeric(e[[3]])) {
+    return(as.integer(e[[3]] - e[[2]] + 1))
+  }
+  for (k in seq_along(e)[-1]) {
+    r <- range_length(e[[k]])
+    if (!is.na(r)) return(r)
+  }
+  NA_integer_
+}
+
 # 把式子裡的範圍索引 a:b 換成 .kz（dcat 的 prob[1:K] → prob[.kz]）
 subst_range <- function(e) {
   if (!is.call(e)) return(e)
@@ -472,8 +485,10 @@ marg_setup <- function(ir, z) {
   if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
   dz <- decls[[z_decl]]
   multi <- identical(dz$distributionName, "dbern")
-  if (!multi && !identical(dz$distributionName, "dcat")) {
-    stop("marginalize: ", z, " must be dcat() (one class per unit) or dbern() (several binary attributes per unit)")
+  # dcatlogit：類別的 logit（潛在類別迴歸，類別機率隨共變數變）
+  if (!multi && !dz$distributionName %in% c("dcat", "dcatlogit")) {
+    stop("marginalize: ", z, " must be dcat() or dcatlogit() (one class per unit) or dbern() (several binary ",
+      "attributes per unit)")
   }
   # 組別編號 = z 宣告的展開列順序（列編號已依列順序排好）
   z_row <- z_gid - ir$gid0[z_decl]
@@ -505,10 +520,12 @@ marg_setup <- function(ir, z) {
     dimnames(state_tab) <- NULL
     n_class <- nrow(state_tab)
   } else {
-    # 類別數 = prob 在第一列的長度
+    # 類別數 = prob（或 logit z）在第一列的長度；算不出來時（參數沒有值）取式子裡的範圍 a:b
     env <- list2env(c(ir$inputs, ir$values), parent = list2env(vec_fun, parent = baseenv()))
-    prob <- as.list(dz$valueExpr)[["prob"]]
-    n_class <- length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env))
+    prob <- as.list(dz$valueExpr)[[if (identical(dz$distributionName, "dcatlogit")) "z" else "prob"]]
+    n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
+      error = function(e) range_length(prob))
+    if (is.na(n_class) || n_class < 2) stop("marginalize: cannot tell the number of classes of ", z)
     label[z_gid] <- seq_along(z_gid)
   }
   # 從 z 的列往下標記組別：經過決定性列繼續傳，遇到其他隨機列就停；一列收到兩個不同組別就報錯

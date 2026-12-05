@@ -42,6 +42,13 @@ Suggests:
     mnlfa,
     quantreg,
     survival,
+    CDM,
+    GDINA,
+    glmmTMB,
+    lme4,
+    MASS,
+    ordinal,
+    poLCA,
     testthat (>= 3.0.0),
     withr
 Config/testthat/edition: 3

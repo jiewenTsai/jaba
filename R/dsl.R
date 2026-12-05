@@ -32,6 +32,12 @@
 # - shash(mu, sigma, skew, tail)、asymmetric_laplace(mu, sigma, p)：SHASH 殘差與第 p 分位數迴歸
 # - R ~ lkj_corr(eta, dim = K)：相關矩陣（對角為 1），由典型偏相關建 Cholesky，再接 multi_normal(cov = R)
 # - y ~ 分配(...) |> censor(lower =, upper =)：設限資料（例如作答時間上限）；y 不能有 NA
+# - negative_binomial(mu 或 log =, phi)、zero_inflated_poisson(mu 或 log =, zi)、weibull(shape, scale)、
+#   logistic(mu, s)、beta_proportion(mu, phi)：計數、存活（可接 censor()）、比例
+# - cls ~ categorical(logit = k01 * (g0 + g1 * z), dim = n) |> enumerate()：潛在類別迴歸
+#   （k01 = c(0, 1) 是長度 K 的資料向量；式子裡長度 K 的名稱是整個向量，長度 n 的加 [i]）
+# - X %*% beta：每列 inprod(X[列, ], beta)；彙總函數（sum、inprod …）裡的名稱是整個向量
+# - 敘述的順序不影響意思（依相依關係排序）；translated code 用不到的 data 會略過
 #
 # R 剖析時就把 x |> f(m) 改寫成 f(x, m)，所以這裡看到的是 quadrature(分配, points = 15)
 
@@ -75,6 +81,24 @@ dsl_dists <- list(
   poisson = list(args = c("mu", "log"), bugs = \(a) {
     dsl_one_of(a, c("mu", "log"), "poisson")
     call("dpois", if (is.null(a$log)) a$mu else call("exp", a$log))
+  }),
+  # 負二項（Stan 的 neg_binomial_2、glm.nb 的 theta）：平均 mu，變異數 mu + mu^2 / phi
+  negative_binomial = list(args = c("mu", "phi", "log"), bugs = \(a) {
+    dsl_one_of(a, c("mu", "log"), "negative_binomial")
+    mu <- if (is.null(a$log)) a$mu else call("exp", a$log)
+    call("dnegbin", call("/", a$phi, call("+", a$phi, mu)), a$phi)
+  }),
+  # 零膨脹 Poisson：zi 是結構零的機率
+  zero_inflated_poisson = list(args = c("mu", "zi", "log"), bugs = \(a) {
+    dsl_one_of(a, c("mu", "log"), "zero_inflated_poisson")
+    call("dzipois", if (is.null(a$log)) a$mu else call("exp", a$log), a$zi)
+  }),
+  # Weibull（R 的 shape、scale；survreg 的 scale = 1 / shape、截距 = log(scale)）
+  weibull = list(args = c("shape", "scale"), bugs = \(a) call("dweib", a$shape, scale = a$scale)),
+  logistic = list(args = c("mu", "s"), bugs = \(a) call("dlogis", a$mu, scale = a$s)),
+  # Beta 迴歸（betareg、glmmTMB 的 beta_family）：平均 mu、精準度 phi
+  beta_proportion = list(args = c("mu", "phi"), bugs = \(a) {
+    call("dbeta", call("*", a$mu, a$phi), call("*", call("-", 1, a$mu), a$phi))
   }),
   # 類別：p = 機率（會正規化），或 logit = 每個類別的 logit（nominal response model、多項 logit）
   categorical = list(args = c("p", "logit"), vec = c("p", "logit"), bugs = \(a) {
@@ -440,11 +464,10 @@ dsl_constant <- function(e, ctx, label) {
 
 # 向量引數 → list(expr, K)：名稱是整個向量；v[rows, ] 每列一個向量；只用到資料的式子先算出來
 dsl_vec_arg <- function(e, ctx, n, i, label) {
-  if (is.call(e) && !identical(e[[1]], as.name("[")) && dsl_has_empty(e)) return(dsl_vec_expr(e, ctx, n, i, label))
+  # 式子：只用到資料就先算成常數；否則逐列的向量式（整列 v[rows, ]、長度 K 的向量、長度 n 的名稱加 [i]）
   if (is.call(e) && !identical(e[[1]], as.name("["))) {
-    cn <- dsl_constant(e, ctx, label)
-    if (is.null(cn)) stop(sprintf("jaba_model: write the vector `%s` as a name, v[rows, ], or an expression of data only", label),
-      call. = FALSE)
+    cn <- if (dsl_has_empty(e)) NULL else dsl_constant(e, ctx, label)
+    if (is.null(cn)) return(dsl_vec_expr(e, ctx, n, i, label))
     e <- cn
   }
   if (is.name(e)) {
@@ -457,6 +480,10 @@ dsl_vec_arg <- function(e, ctx, n, i, label) {
     v <- as.character(e[[2]])
     d <- dsl_dims_of(v, ctx$dims)
     if (length(d) != 2) stop(sprintf("jaba_model: `%s` is not a matrix: %s", v, deparse1(e)), call. = FALSE)
+    if (dsl_is_empty(e[[3]])) {
+      stop(sprintf("jaba_model: give the rows in %s[rows, ] (an index such as person): %s", v, deparse1(e)),
+        call. = FALSE)
+    }
     rows <- dsl_rows(e[[3]], ctx$dims)
     if (rows != 1L && rows != n) stop(sprintf("jaba_model: the rows in %s must have length 1 or %d", deparse1(e), n), call. = FALSE)
     e[[3]] <- dsl_index(e[[3]], ctx$dims, n, i)
@@ -490,6 +517,10 @@ dsl_vec_expr <- function(e, ctx, n, i, label) {
     x
   }
   out <- walk(e)
+  if (length(K) == 0) {
+    stop(sprintf(paste0("jaba_model: the vector `%s` needs a whole row v[rows, ] or a vector of length K (for ",
+      "example k01 * (g0 + g1 * z) with k01 = c(0, 1) in data): %s"), label, deparse1(e)), call. = FALSE)
+  }
   if (length(unique(K)) != 1) {
     stop(sprintf("jaba_model: the rows in the vector `%s` have different lengths (%s)", label, paste(unique(K), collapse = ", ")),
       call. = FALSE)

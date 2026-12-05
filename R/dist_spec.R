@@ -57,6 +57,7 @@ dist_spec <- list(
   dcatlogit = list(pos = "z", canon = "z", alt = list()),
   dshash = list(pos = c("mu", "sigma", "nu", "tau"), canon = c("mu", "sigma", "nu", "tau"), alt = list()),
   dald = list(pos = c("mu", "sigma", "tau"), canon = c("mu", "sigma", "tau"), alt = list()),
+  dzipois = list(pos = c("lambda", "zi"), canon = c("lambda", "zi"), alt = list()),
   dpc_sd = list(pos = c("u", "alpha"), canon = c("u", "alpha"), alt = list()),
   dpc_prec = list(pos = c("u", "alpha"), canon = c("u", "alpha"), alt = list())
 )

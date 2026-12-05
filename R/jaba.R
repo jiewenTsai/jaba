@@ -741,7 +741,7 @@ all_discrete_data <- function(model) {
   rows <- which(ir$row_obs)
   if (length(rows) == 0) return(FALSE)
   dists <- unique(ir_row_dist(ir, rows))
-  all(dists %in% c("dbern", "dbin", "dpois", "dcat", "dnegbin", "dmulti", "dgeom"))
+  all(dists %in% c("dbern", "dbin", "dpois", "dcat", "dnegbin", "dmulti", "dgeom", "dzipois"))
 }
 
 # 起始值的目標函數不是有限值：先說清楚是哪些起始值，而不是讓 nlminb 第一步就停在 NaN
