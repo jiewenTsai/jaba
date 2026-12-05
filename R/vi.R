@@ -486,9 +486,13 @@ vi_node_plan <- function(model, ul, latent) {
   # 從元素本身出發（讀到這個元素的列），不從它所在的列出發：z[i, 1:2] 是一列，但 z[i, 1] 只被一部分的項讀到
   elem_var <- rep(latent, lengths(model$idx[latent]))
   elem_el <- unlist(model$idx[latent], use.names = FALSE)
+  # 讀取表先依（變數, 元素）分組一次；逐元素呼叫 ir_var_readers() 每次都掃整張表（K 4、N 500 時約 7 秒）
+  rd <- ir$reads
+  in_lat <- rd$var %in% latent
+  readers_of <- split(rd$row[in_lat], paste(rd$var[in_lat], rd$elem[in_lat], sep = "\r"))
   n_dep <- integer(n_g)
   for (e in seq_along(elem_var)) {
-    readers <- ir_var_readers(ir, elem_var[e], elem_el[e])
+    readers <- unique(readers_of[[paste(elem_var[e], elem_el[e], sep = "\r")]] %||% integer())
     ids <- ir_dependents(ir, integer(), first = readers, stoch_only = TRUE)
     own <- ul$elem_gid[e]
     if (!is.na(own)) ids <- union(own, ids)
