@@ -51,6 +51,20 @@
 #' of the inverse Hessian of each unit). Starting from `jaba_ml()` avoids local
 #' optima in which a loading collapses to 0.
 #'
+#' Optimizers: `"newton"` (default) tapes the gradient and the sparse Hessian
+#' of -ELBO once with RTMB and takes damped Newton steps (Levenberg damping and
+#' step halving), usually fewer than 10; the Hessian at the solution also
+#' gives the standard errors. If Newton stops before convergence, `nlminb()`
+#' continues from where it stopped. `"lbfgs"` (`optim()` L-BFGS-B) and
+#' `"nlminb"` use the gradient only and need no Hessian tape; with many units
+#' `nlminb()` spends most of its time in its own dense quasi-Newton algebra.
+#'
+#' When several fits run in parallel (for example a simulation with one
+#' worker per core), set the BLAS to one thread in every worker
+#' (`RhpcBLASctl::blas_set_num_threads(1)`, or `OPENBLAS_NUM_THREADS=1` before
+#' R starts): a multithreaded BLAS in every worker oversubscribes the cores and
+#' can make each fit many times slower.
+#'
 #' @param model A model from [jaba()], a `jaba_fit` from [jaba_ml()] (its
 #'   model, with its estimates as the start), or BUGS code.
 #' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
@@ -60,10 +74,13 @@
 #' @param S Number of draws for `method = "draws"`.
 #' @param seed Seed of the draws.
 #' @param start Optional start for `model$obj$par`.
-#' @param control Extra `nlminb()` settings.
+#' @param control Extra `nlminb()` settings (used by `optimizer = "nlminb"`
+#'   and when Newton hands over to `nlminb()`).
 #' @param se Compute standard errors (default `TRUE`).
 #' @param max_nodes Refuse product rules or draws larger than this (the model
 #'   is evaluated at every node, so memory and time grow with it).
+#' @param optimizer `"newton"` (sparse Hessian from RTMB), `"lbfgs"` or
+#'   `"nlminb"`; see Details.
 #' @return An object of class `c("jaba_vi", "jaba_fit")`: `par` (outer
 #'   estimates; `summary()`, `vcov()`, `jaba_delta()` and
 #'   `summary(scale = "original")` work as for `jaba_ml()`), `elbo`,
@@ -72,8 +89,9 @@
 #'   unit).
 #' @export
 jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S = 200, seed = 1, start = NULL,
-                    control = list(), se = TRUE, max_nodes = 3000) {
+                    control = list(), se = TRUE, max_nodes = 3000, optimizer = c("newton", "nlminb", "lbfgs")) {
   method <- match.arg(method)
+  optimizer <- match.arg(optimizer)
   ff <- from_fit(model, start, "jaba_vi")
   model <- model_or_build(ff$model, data, list(...), "jaba_vi")
   start <- check_outer_start(model, ff$start, "jaba_vi")
@@ -83,8 +101,29 @@ jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S
   n_outer <- setup$n_outer
   lower <- c(model$lower, rep(-Inf, length(obj_vi$par) - n_outer))
   upper <- c(model$upper, rep(Inf, length(obj_vi$par) - n_outer))
-  opt <- outer_nlminb(obj_vi$par, obj_vi$fn, obj_vi$gr, lower, upper,
-    utils::modifyList(list(iter.max = 5000, eval.max = 10000), control), caller = "jaba_vi")
+  nlminb_ctrl <- utils::modifyList(list(iter.max = 5000, eval.max = 10000), control)
+  if (optimizer == "newton" && identical(setup$tape, "atomic")) {
+    # atomic 磁帶對 TMBad 是一整塊，Hessian 會變成稠密的
+    message("jaba_vi: optimizer = \"newton\" needs the expanded tape; using \"lbfgs\"")
+    optimizer <- "lbfgs"
+  }
+  hess_at <- NULL
+  if (optimizer == "newton") {
+    nt <- vi_newton(setup, lower, upper)
+    if (is.null(nt)) {
+      optimizer <- "nlminb"
+    } else {
+      opt <- nt$opt
+      hess_at <- nt$hess_at
+      if (opt$convergence != 0) {
+        message("jaba_vi: Newton stopped before convergence (", opt$message, "); continuing with nlminb")
+        opt <- outer_nlminb(opt$par, obj_vi$fn, obj_vi$gr, lower, upper, nlminb_ctrl, caller = "jaba_vi")
+      }
+    }
+  }
+  if (optimizer == "lbfgs") opt <- vi_lbfgs(obj_vi, lower, upper)
+  if (optimizer == "nlminb") opt <- outer_nlminb(obj_vi$par, obj_vi$fn, obj_vi$gr, lower, upper, nlminb_ctrl,
+    caller = "jaba_vi")
   sec <- proc.time()[["elapsed"]] - t0
   if (!is.finite(opt$objective)) {
     stop("jaba_vi: the ELBO is not finite at the end of the optimization; try other starting values", call. = FALSE)
@@ -95,19 +134,134 @@ jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S
   grad <- as.numeric(obj_vi$gr(x))
   free <- c(!at_bound(psi, model$lower, model$upper, tol = 1e-4), rep(TRUE, length(x) - n_outer))
   max_grad <- if (any(free)) max(abs(grad[free])) else 0
-  cov <- if (se) vi_cov(setup, x, model) else matrix(NA_real_, n_outer, n_outer)
+  cov <- if (!se) {
+    matrix(NA_real_, n_outer, n_outer)
+  } else if (!is.null(hess_at)) {
+    vi_cov(setup, x, model, hess = hess_at(x))
+  } else {
+    vi_cov(setup, x, model)
+  }
   lat <- vi_latent_table(setup, x)
   fit <- structure(list(model = model, opt = opt, par = psi, nll = NA_real_, elbo = -opt$objective,
     convergence = opt$convergence, max_grad = max_grad, sec_fit = sec, cov = cov, n_nan_eval = opt$n_nan_eval,
-    vi = list(method = method, tape = setup$tape, q = if (method == "gh") q else NA, S = if (method == "draws") S else NA,
+    vi = list(method = method, optimizer = optimizer, tape = setup$tape, q = if (method == "gh") q else NA,
+      S = if (method == "draws") S else NA,
       seed = if (method == "draws") seed else NA, n_nodes = setup$n_t, d_max = setup$d_max, latent = lat,
       par_vi = x[-outer_idx])),
     class = c("jaba_vi", "jaba_fit"))
   if (opt$convergence != 0) {
-    warning("jaba_vi: nlminb did not report convergence (", opt$message, "); give control = list(iter.max = ) ",
-      "a larger value or start from jaba_ml()", call. = FALSE)
+    warning("jaba_vi: the optimizer did not report convergence (", opt$message, "); give control = ",
+      "list(iter.max = ) a larger value, try another `optimizer`, or start from jaba_ml()", call. = FALSE)
   }
   fit
+}
+
+# Newton 法：-ELBO 的梯度與稀疏 Hessian 都由 TMBad 的磁帶給（MakeTape -> jacfun() -> jacfun(sparse = TRUE)）。
+# 每步解 (H + lam I) d = g，H 非正定或 d 不是下降方向時 lam 加倍；步長從 1 減半到 -ELBO 下降。
+# 碰到界限的參數（梯度指向界外）那一步固定不動。收斂時的 Hessian 直接給 SE（Schur 補數）。
+# 磁帶和 obj$fn 不一致時回傳 NULL（改用 nlminb）
+vi_newton <- function(setup, lower, upper, max_iter = 100, tol = 1e-6) {
+  obj <- setup$obj
+  x <- obj$par
+  unpack <- vi_unpacker(setup$par_list, setup$map_outer, length(x))
+  if (is.null(unpack)) return(NULL)
+  tape <- RTMB::MakeTape(function(v) setup$f_vi(unpack(v)), x)
+  f_x <- tape(x)
+  f_obj <- obj$fn(x)
+  if (!isTRUE(abs(f_x - f_obj) <= 1e-8 * max(1, abs(f_obj)))) return(NULL)
+  grad_tape <- tape$jacfun()
+  hess_tape <- grad_tape$jacfun(sparse = TRUE)
+  hess_at <- function(v) Matrix::forceSymmetric(hess_tape(v))
+  n_f <- 1L
+  n_g <- 0L
+  conv <- 1L
+  msg <- "iteration limit reached"
+  n_iter <- 0L
+  for (iter in seq_len(max_iter)) {
+    g <- as.vector(grad_tape(x))
+    n_g <- n_g + 1L
+    if (any(!is.finite(g))) {
+      msg <- "the gradient is not finite"
+      break
+    }
+    free <- !((x <= lower & g > 0) | (x >= upper & g < 0))
+    if (max(abs(g[free])) < tol) {
+      conv <- 0L
+      msg <- "gradient below tolerance"
+      break
+    }
+    h <- hess_at(x)
+    if (!all(free)) h <- h[free, free]
+    g_free <- g[free]
+    lam <- 0
+    step_free <- NULL
+    while (lam < 1e12) {
+      step_free <- tryCatch(as.vector(Matrix::solve(h + Matrix::Diagonal(sum(free), lam), g_free)),
+        error = function(e) NULL)
+      if (!is.null(step_free) && all(is.finite(step_free)) && sum(step_free * g_free) > 0) break
+      step_free <- NULL
+      lam <- max(2 * lam, 1e-3)
+    }
+    if (is.null(step_free)) {
+      msg <- "no descent direction"
+      break
+    }
+    step <- numeric(length(x))
+    step[free] <- step_free
+    t <- 1
+    repeat {
+      x_new <- pmin(pmax(x - t * step, lower), upper)
+      f_new <- tape(x_new)
+      n_f <- n_f + 1L
+      if (isTRUE(f_new <= f_x) || t < 1e-10) break
+      t <- t / 2
+    }
+    if (!isTRUE(f_new <= f_x)) {
+      msg <- "the line search found no decrease"
+      break
+    }
+    x <- x_new
+    f_x <- f_new
+    n_iter <- iter
+  }
+  opt <- list(par = stats::setNames(x, names(obj$par)), objective = f_x, convergence = conv, message = msg,
+    iterations = n_iter, evaluations = c("function" = n_f, gradient = n_g), n_nan_eval = 0)
+  list(opt = opt, hess_at = hess_at)
+}
+
+# 平坦向量 -> 參數清單（AD），照 MakeADFun 的 map：同一層級共用一個值，NA 固定在起始值。
+# 向量長度和 obj$par 不同時回傳 NULL
+vi_unpacker <- function(par_list, map, n_par) {
+  nms <- names(par_list)
+  idx <- lapply(nms, \(nm) if (nm %in% names(map)) as.integer(map[[nm]]) else seq_along(par_list[[nm]]))
+  n_free <- vapply(nms, \(nm) if (nm %in% names(map)) nlevels(map[[nm]]) else length(par_list[[nm]]), integer(1))
+  off <- cumsum(c(0, n_free))
+  if (off[length(off)] != n_par) return(NULL)
+  function(v) {
+    "[<-" <- RTMB::ADoverload("[<-")
+    pl <- par_list
+    for (j in seq_along(nms)) {
+      val <- RTMB::AD(par_list[[j]])
+      ok <- !is.na(idx[[j]])
+      val[ok] <- v[off[j] + idx[[j]][ok]]
+      pl[[j]] <- val
+    }
+    pl
+  }
+}
+
+# L-BFGS-B：只記最近幾步的梯度，不做稠密的準牛頓矩陣運算（參數多時比 nlminb 快）
+vi_lbfgs <- function(obj, lower, upper) {
+  o <- tryCatch(stats::optim(obj$par, obj$fn, obj$gr, method = "L-BFGS-B", lower = lower, upper = upper,
+    control = list(maxit = 10000, factr = 1, pgtol = 0, lmm = 20)),
+    error = function(e) stop(nan_message("jaba_vi", e), call. = FALSE))
+  # 容忍度設到 0，所以 L-BFGS-B 通常在線搜尋到數值極限時停下（碼 52）；梯度已經很小就當作收斂
+  if (identical(o$convergence, 52L) && grepl("LNSRCH", o$message %||% "") &&
+    isTRUE(max(abs(obj$gr(o$par))) < 1e-3)) {
+    o$convergence <- 0L
+  }
+  list(par = o$par, objective = o$value, convergence = o$convergence, message = o$message %||% "",
+    iterations = o$counts[[2]], evaluations = o$counts, n_nan_eval = 0)
 }
 
 # 建立變分目標函數：單位、起始值（Laplace）、節點、RTMB 物件
@@ -224,6 +378,17 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
   x_elem <- t(x_nodes[, pos_in_unit, drop = FALSE])
   x_sig_elem <- t(x_sig[, pos_in_unit, drop = FALSE])
   agg <- if (n_off > 0) Matrix::sparseMatrix(i = off_row, j = seq_len(n_off), x = 1, dims = c(k, n_off)) else NULL
+  # 把非對角項加到所屬的列：分組使每組的列不重複，用索引相加。不用 agg %*%：AD 乘稀疏矩陣在 RTMB
+  # 是稠密的矩陣乘法，所有單位會在磁帶上連在一起，稀疏 Hessian 變得很貴
+  off_groups <- if (n_off > 0) split(seq_len(n_off), stats::ave(off_row, off_row, FUN = seq_along)) else list()
+  add_off <- function(base, v) {
+    "[<-" <- RTMB::ADoverload("[<-")
+    for (g_idx in off_groups) {
+      rows <- off_row[g_idx]
+      base[rows] <- base[rows] + v[g_idx]
+    }
+    base
+  }
   n_t <- (if (has[1]) q else 0) + (if (has[2]) 2 * d_max else 0) + n_prod_t
   if (n_t == 0) n_t <- 1
   tape_kind <- vi_tape_choice(model, n_t)
@@ -278,12 +443,12 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
     }
     l_times <- function(x_t) {
       lx <- sd_e * x_t
-      if (n_off > 0) lx <- lx + as.vector(agg %*% (p$vi_off * x_t[off_col]))
+      if (n_off > 0) lx <- add_off(lx, p$vi_off * x_t[off_col])
       lx
     }
     if (has[1]) {
       var_e <- sd_e^2
-      if (n_off > 0) var_e <- var_e + as.vector(agg %*% (p$vi_off^2))
+      if (n_off > 0) var_e <- add_off(var_e, p$vi_off^2)
       s_marg <- sqrt(var_e)
       for (t in seq_len(q)) acc <- acc - gh$weights[t] * eval_at(p$vi_m + s_marg * gh$nodes[t])[1]
     }
@@ -381,8 +546,9 @@ vi_tape_choice <- function(model, n_eval) {
 }
 
 # 外層的共變異：-ELBO 的 Hessian 對外層的 Schur 補數之反矩陣（等於 profile 掉 m、L 後的曲率）。
-# H_psi,psi 與 H_lambda,psi 用梯度的中央差分（外層參數不多），H_lambda,lambda 用 TMB 的稀疏 Hessian
-vi_cov <- function(setup, x, model) {
+# 有 hess（Newton 收斂時 TMBad 的稀疏 Hessian）就直接用；否則 H_psi,psi 與 H_lambda,psi 用梯度的中央差分
+# （外層參數不多），H_lambda,lambda 用著色差分（vi_hess_lambda()）
+vi_cov <- function(setup, x, model, hess = NULL) {
   obj <- setup$obj
   n_outer <- setup$n_outer
   n_all <- length(x)
@@ -392,23 +558,29 @@ vi_cov <- function(setup, x, model) {
   free <- which(!at_bound(psi, model$lower, model$upper))
   cov <- matrix(NA_real_, n_outer, n_outer)
   if (length(free) == 0) return(cov)
-  cols <- lapply(free, \(j) {
-    h <- 1e-5 * max(1, abs(x[j]))
-    xp <- x
-    xm <- x
-    xp[j] <- xp[j] + h
-    xm[j] <- xm[j] - h
-    (as.numeric(obj$gr(xp)) - as.numeric(obj$gr(xm))) / (2 * h)
-  })
-  obj$fn(x)
-  h_cols <- do.call(cbind, cols)
-  h_pp <- h_cols[free, , drop = FALSE]
-  h_pp <- (h_pp + t(h_pp)) / 2
-  h_lp <- h_cols[lam_idx, , drop = FALSE]
-  h_ll <- vi_hess_lambda(setup, x, lam_idx)
+  if (!is.null(hess)) {
+    h_pp <- as.matrix(hess[free, free, drop = FALSE])
+    h_lp <- as.matrix(hess[lam_idx, free, drop = FALSE])
+    h_ll <- hess[lam_idx, lam_idx]
+  } else {
+    cols <- lapply(free, \(j) {
+      h <- 1e-5 * max(1, abs(x[j]))
+      xp <- x
+      xm <- x
+      xp[j] <- xp[j] + h
+      xm[j] <- xm[j] - h
+      (as.numeric(obj$gr(xp)) - as.numeric(obj$gr(xm))) / (2 * h)
+    })
+    obj$fn(x)
+    h_cols <- do.call(cbind, cols)
+    h_pp <- h_cols[free, , drop = FALSE]
+    h_pp <- (h_pp + t(h_pp)) / 2
+    h_lp <- h_cols[lam_idx, , drop = FALSE]
+    h_ll <- vi_hess_lambda(setup, x, lam_idx)
+  }
   schur <- tryCatch({
     sol <- as.matrix(Matrix::solve(h_ll, h_lp))
-    h_pp - crossprod(h_lp, sol)
+    as.matrix(h_pp - crossprod(h_lp, sol))
   }, error = function(e) NULL)
   if (is.null(schur)) {
     warning("jaba_vi: the Hessian of -ELBO in m and L is singular; no standard errors", call. = FALSE)

@@ -33,6 +33,29 @@ test_that("for a Gaussian model the ELBO, estimates and SEs equal ML", {
   expect_true(all(lat$sd > 0))
 })
 
+test_that("Newton, L-BFGS-B and nlminb reach the same ELBO and SEs", {
+  # 兩個潛在變數、有非對角項（vi_off）：Newton 的 SE 來自 TMBad 的稀疏 Hessian，其他兩個來自差分
+  dat <- make_lmm(slope = TRUE)
+  code <- quote({
+    for (j in 1:G) {
+      u[j] ~ dnorm(0, sd = tau1)
+      v[j] ~ dnorm(0, sd = tau2)
+    }
+    for (i in 1:N) y[i] ~ dbern(ilogit(b0 + u[g[i]] + (b1 + v[g[i]]) * x[i] - y_cut[i]))
+  })
+  dat$y_cut <- 1 + 0.5 * dat$x
+  dat$y <- as.integer(dat$y > dat$y_cut)
+  ml <- jaba_ml(code, dat)
+  fits <- lapply(c(newton = "newton", lbfgs = "lbfgs", nlminb = "nlminb"), \(o) jaba_vi(ml, q = 7, optimizer = o))
+  expect_equal(fits$newton$vi$optimizer, "newton")
+  expect_equal(fits$newton$convergence, 0L)
+  expect_lt(fits$newton$max_grad, 1e-5)
+  expect_equal(fits$lbfgs$elbo, fits$newton$elbo, tolerance = 1e-7)
+  expect_equal(fits$nlminb$elbo, fits$newton$elbo, tolerance = 1e-7)
+  expect_equal(fits$nlminb$par, fits$newton$par, tolerance = 1e-4)
+  expect_equal(summary(fits$newton)$se, summary(fits$nlminb)$se, tolerance = 1e-4)
+})
+
 test_that("two latent variables per unit use the within-unit covariance of q", {
   dat <- make_lmm(slope = TRUE)
   code <- quote({

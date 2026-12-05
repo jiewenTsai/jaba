@@ -15,7 +15,8 @@ jaba_vi(
   start = NULL,
   control = list(),
   se = TRUE,
-  max_nodes = 3000
+  max_nodes = 3000,
+  optimizer = c("newton", "nlminb", "lbfgs")
 )
 }
 \arguments{
@@ -35,12 +36,16 @@ standard-normal draws).}
 
 \item{start}{Optional start for \code{model$obj$par}.}
 
-\item{control}{Extra \code{nlminb()} settings.}
+\item{control}{Extra \code{nlminb()} settings (used by \code{optimizer = "nlminb"}
+and when Newton hands over to \code{nlminb()}).}
 
 \item{se}{Compute standard errors (default \code{TRUE}).}
 
 \item{max_nodes}{Refuse product rules or draws larger than this (the model
 is evaluated at every node, so memory and time grow with it).}
+
+\item{optimizer}{\code{"newton"} (sparse Hessian from RTMB), \code{"lbfgs"} or
+\code{"nlminb"}; see Details.}
 }
 \value{
 An object of class \code{c("jaba_vi", "jaba_fit")}: \code{par} (outer
@@ -94,4 +99,18 @@ given as \code{model}, or from the model; \code{m_i} and \code{L_i} from the Lap
 approximation at those values (the conditional mode and the Cholesky factor
 of the inverse Hessian of each unit). Starting from \code{jaba_ml()} avoids local
 optima in which a loading collapses to 0.
+
+Optimizers: \code{"newton"} (default) tapes the gradient and the sparse Hessian
+of -ELBO once with RTMB and takes damped Newton steps (Levenberg damping and
+step halving), usually fewer than 10; the Hessian at the solution also
+gives the standard errors. If Newton stops before convergence, \code{nlminb()}
+continues from where it stopped. \code{"lbfgs"} (\code{optim()} L-BFGS-B) and
+\code{"nlminb"} use the gradient only and need no Hessian tape; with many units
+\code{nlminb()} spends most of its time in its own dense quasi-Newton algebra.
+
+When several fits run in parallel (for example a simulation with one
+worker per core), set the BLAS to one thread in every worker
+(\code{RhpcBLASctl::blas_set_num_threads(1)}, or \code{OPENBLAS_NUM_THREADS=1} before
+R starts): a multithreaded BLAS in every worker oversubscribes the cores and
+can make each fit many times slower.
 }
