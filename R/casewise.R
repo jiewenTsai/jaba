@@ -859,26 +859,46 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     q <- model$sr_adaptive
     ul <- model$sr_units$ul
     dim_u <- max(tabulate(ul$elem_unit))
+    # 兩個點數的差用 SE 衡量（E4）：另一個點數的目標函數在估計值的梯度，配上這個點數的 Hessian，
+    # Newton 減量就是另一個點數的估計值離這裡幾個聯合 SE（見 converge.R）。-logLik 的差 ε 最多造成
+    # 約 2√ε 個 SE 的移動，所以只看 -logLik 差時 0.01、0.05 分別放過最壞 0.2、0.45 個 SE
+    free_q <- !at_bound(fit$par, model$lower, model$upper, tol = 1e-4)
+    h_q <- tryCatch(outer_hessian(fit$model$obj, fit$par, which(free_q)), error = function(e) NULL)
+    shift_se <- function(obj_other) {
+      if (is.null(h_q) || is.null(obj_other)) return(NA_real_)
+      g <- tryCatch(as.numeric(obj_other$gr(fit$par))[free_q], error = function(e) NULL)
+      if (is.null(g)) return(NA_real_)
+      newton_decrement(g, h_q)
+    }
+    se_tol <- 0.1
     # 二維以上時點數是 (2q)^d，記憶體吃不消（2 維 GRM 的 20 × 20 點已超過 20 GB）：只在一維時加倍重估，
     # 二維時改用一半的點數比較，差很多就提醒
     if (dim_u > 1) {
       q_low <- max(2, ceiling(q / 2))
-      nll_low <- tryCatch(as.numeric(adaptive_obj(model, fit$par, q_low)$fn(fit$par)), error = function(e) NA_real_)
-      fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low)
-      if (is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05) {
+      obj_low <- tryCatch(adaptive_obj(model, fit$par, q_low), error = function(e) NULL)
+      nll_low <- if (is.null(obj_low)) NA_real_ else tryCatch(as.numeric(obj_low$fn(fit$par)), error = function(e) NA_real_)
+      se_low <- shift_se(obj_low)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low, shift_se = se_low)
+      # 沒有 SE 可用（Hessian 不正定）時退回 -logLik 的差
+      big <- if (is.finite(se_low)) se_low > se_tol else is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05
+      if (big) {
         # 求積誤差大致隨點數幾何遞減：q/2 與 q 的差主要是 q/2 的誤差，q 本身通常小得多
         # （kp08 二維 GRM：8 與 15 點差 0.37，15 點對 RTMB 細格點只差 0.004）
-        message(sprintf(paste0("jaba_ml: -logLik is %.4f with %d quadrature points per dimension and %.4f with %d. ",
-          "The error with %d points is usually much smaller than this difference; to check, refit with ",
-          "sr_adaptive = %d (memory grows with the square of the points)"), fit$nll, q, nll_low, q_low,
-          q, q + 5))
+        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension the estimate would move %.2g joint ",
+          "SEs (-logLik %.4f vs %.4f with %d). The error with %d points is usually much smaller than this; to check, ",
+          "refit with sr_adaptive = %d (memory grows with the square of the points)"), q_low, se_low, nll_low,
+          fit$nll, q, q, q + 5))
       }
     } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
-      nll_2q <- tryCatch(as.numeric(adaptive_obj(model, fit$par, 2 * q)$fn(fit$par)), error = function(e) NA_real_)
-      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q)
-      if (is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01) {
-        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension -logLik is %.4f, with %d it is %.4f; ",
-          "refitting with %d (set sr_adaptive to choose)"), q, fit$nll, 2 * q, nll_2q, 2 * q))
+      obj_2q <- tryCatch(adaptive_obj(model, fit$par, 2 * q), error = function(e) NULL)
+      nll_2q <- if (is.null(obj_2q)) NA_real_ else tryCatch(as.numeric(obj_2q$fn(fit$par)), error = function(e) NA_real_)
+      se_2q <- shift_se(obj_2q)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q, shift_se = se_2q)
+      big <- if (is.finite(se_2q)) se_2q > se_tol else is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01
+      if (big) {
+        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension the estimate would move %.2g joint ",
+          "SEs (-logLik %.4f with %d, %.4f with %d); refitting with %d (set sr_adaptive to choose)"), 2 * q, se_2q,
+          fit$nll, q, nll_2q, 2 * q, 2 * q))
         model_2q <- model
         model_2q$sr_adaptive <- 2 * q
         fit_2q <- tryCatch(adaptive_ml(model_2q, start = fit$par, control = control, max_rounds = max_rounds,

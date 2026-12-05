@@ -222,13 +222,16 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   opt <- mo$opt
   prep_mode <- outer_ff(model, recentre = FALSE)
   prep <- outer_ff(model)
-  # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
-  grad_mode <- max(abs(prep_mode$ff$gr(opt$par)))
-  if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {
-    warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s, max |gradient| %.2g); the summaries may be off",
-      opt$message, grad_mode), call. = FALSE)
-  }
+  # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）：離眾數不到 1e-3 個聯合 SE
+  # （Newton 減量，和參數尺度無關；以前用 max|gradient| < 1e-3）就不算失敗（E31）
+  g_mode <- prep_mode$ff$gr(opt$par)
+  grad_mode <- max(abs(g_mode))
   hess <- prep$ff$he(opt$par)
+  nu_mode <- newton_decrement(g_mode, -hess)
+  if (opt$convergence != 0 && !(is.finite(nu_mode) && nu_mode < nu_tol)) {
+    warning(sprintf(paste0("jaba_elgm: finding the posterior mode did not converge (%s; the estimate is %.2g joint ",
+      "SEs from the mode by the Newton decrement); the summaries may be off"), opt$message, nu_mode), call. = FALSE)
+  }
   # 格點節點與重要性抽樣會在眾數以外呼叫 fn()，改寫 obj 的 last.par.best 等狀態（見 engine_tmb.R）。
   # 先把最佳點設在眾數（找眾數時它可能停在別處），結束時還原成這個狀態，
   # 之後的 sdreport() 與內層起點才不會落在某個節點上（E3）
@@ -256,7 +259,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
-  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws)
+  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode)
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
@@ -271,7 +274,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
 # ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用重要性抽樣另外估一次 log p(y)。
 # 以前用較粗的格點比較（k − 2 或 level − 1），但兩個格點的誤差大部分相同，d 大時會低估：
 # 2PL（d = 16）level 3 對 level 2 差 0.0035，實際誤差 0.06（bench/elgm）。重要性抽樣的誤差和格點無關
-elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
+elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200, nu_mode = NA_real_) {
   # 尺度化（對角變 1）後的條件數：和參數的單位無關，大代表某些參數的組合幾乎沒有資訊（接近不可辨識）
   h <- optres$hessian
   dh <- sqrt(abs(diag(h)))
@@ -281,8 +284,8 @@ elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
   log_ml <- if (inherits(quad, "aghq")) aghq::get_log_normconst(quad) else quad$lognormconst
   is <- tryCatch(is_check(optres, check_draws, cores = cores), error = function(e) NULL)
   # weight_cancel：稀疏格點的相消比 Σ|w p| / Σ w p（乘積格點是 1），見 grid_normalize()
-  out <- list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw),
-    weight_cancel = quad$cancel %||% 1)
+  out <- list(max_grad = grad_mode, newton_decrement = nu_mode, hess_cond = cond,
+    n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw), weight_cancel = quad$cancel %||% 1)
   if (is.null(is)) return(out)
   c(out, list(is_draws = is$n_draw, is_log_ml = is$log_ml, is_se = is$se, pareto_k = is$pareto_k,
     pareto_k_max = is$k_max, is_ess = is$ess, log_ml_change = log_ml - is$log_ml))
@@ -810,8 +813,8 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   ck <- x$checks
   if (!is.null(ck)) {
-    cat(sprintf("  checks: max |gradient| at the mode %.2g; scaled Hessian condition number %.3g\n", ck$max_grad,
-      ck$hess_cond))
+    cat(sprintf(paste0("  checks: distance to the mode %.2g joint SEs (Newton decrement; max |gradient| %.2g); ",
+      "scaled Hessian condition number %.3g\n"), ck$newton_decrement %||% NA_real_, ck$max_grad, ck$hess_cond))
     if (!is.null(ck$pareto_k)) {
       cat(sprintf(paste0("  importance sampling (%d draws at the mode): log p(y) %.4f (SE %.2g), the grid ",
         "differs by %.3g; Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change, ck$pareto_k))

@@ -486,11 +486,18 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' @return An object of class `jaba_fit`, a list with, among others: `par`
 #'   (estimates on the estimation scale; `coef()` labels them), `nll`
 #'   (-logLik at the estimate), `convergence` (0 when `nlminb()` reported
-#'   convergence) and `opt$message`, `max_grad` (largest absolute gradient,
+#'   convergence, or when it did not but the estimate is within 0.001 joint
+#'   standard errors of the optimum by the Newton decrement
+#'   \eqn{\sqrt{g^\top H^{-1} g}}{sqrt(g' H^-1 g)}, after up to three Newton
+#'   steps; then `opt$newton_decrement` and `opt$message_nlminb` record it)
+#'   and `opt$message`, `max_grad` (largest absolute gradient,
 #'   parameters at a bound left out), `n_nan_eval` (non-finite evaluations
 #'   that the optimizer stepped back from), and for adaptive quadrature
 #'   `adaptive_path` (log-likelihood per round), `rounds_settled`,
-#'   `quad_check` (the -logLik with other numbers of points) and `quad_tape`;
+#'   `quad_check` (the -logLik with other numbers of points, and `shift_se`:
+#'   how many joint standard errors the estimate would move with them; above
+#'   0.1 a one-dimensional fit is redone with twice the points) and
+#'   `quad_tape`;
 #'   for weights `cov` (sandwich) and `cov_model`; with `n_starts` the table
 #'   `starts`.
 #' @export
@@ -645,6 +652,20 @@ ml_one <- function(model, start, control, check_grid, weights) {
   if (!is.finite(opt$objective)) {
     stop("jaba_ml: the objective is not finite at the end of the optimization (-logLik ", opt$objective,
       "); try other `inits`", call. = FALSE)
+  }
+  # nlminb 沒回報收斂：用 Newton 減量再判斷（見 converge.R）。離眾數 < 1e-3 個 SE 就接受，
+  # 否則試幾步 Newton。只在這種情形做（要算 Hessian），正常收斂的配適不變
+  if (opt$convergence != 0) {
+    free <- !at_bound(opt$par, model$lower, model$upper, tol = 1e-4)
+    nc <- newton_check(obj, opt$par, opt$objective, free)
+    opt$par <- nc$par
+    opt$objective <- nc$objective
+    opt$newton_decrement <- nc$nu
+    opt$newton_steps <- nc$newton_steps
+    if (nc$accepted) {
+      opt$message_nlminb <- opt$message
+      opt$convergence <- 0L
+    }
   }
   # 格點檢查要讀 BUGS 的先驗並重建模式：jaba_rtmb() 的模式沒有這些，跳過
   has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !isTRUE(model$skip_grid_check) &&
@@ -1385,6 +1406,11 @@ print.jaba_fit <- function(x, ...) {
   if (is.finite(x$max_grad) && x$max_grad > 1e-3) {
     cat("  note: the gradient is not near 0, so this may not be the maximum. Common causes: a probability\n",
       "  estimated at 0 or 1, or a parameter running off to infinity. Check summary() and jaba_values().\n", sep = "")
+  }
+  if (!is.null(x$opt$message_nlminb)) {
+    cat(sprintf(paste0("  note: nlminb stopped with \"%s\", but the estimate is %.2g joint SEs from the optimum ",
+      "(Newton decrement%s), so it is accepted\n"), x$opt$message_nlminb, x$opt$newton_decrement,
+      if (isTRUE(x$opt$newton_steps > 0)) sprintf(", after %d Newton steps", x$opt$newton_steps) else ""))
   }
   if (x$convergence != 0) {
     msg <- x$opt$message
