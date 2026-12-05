@@ -668,6 +668,20 @@ ir_ancestors <- function(ir, rows) {
   setdiff(which(seen), rows)
 }
 
+# 每列的角色，只看圖與資料、不看分層：
+#   obs：觀測到的隨機列；latent：沒觀測、往下碰得到觀測列的隨機列；
+#   det：往下碰得到觀測列的決定性列；gen：碰不到任何觀測列的列（生成量：預測用的 y_new、事後算的差值等）。
+# 「往下」經過隨機列也繼續。row_obs 會隨資料改（ir_set_values()），所以不快取
+ir_row_role <- function(ir) {
+  obs <- which(ir$row_obs)
+  reach <- logical(ir_n_rows(ir))
+  reach[c(obs, ir_ancestors(ir, obs))] <- TRUE
+  role <- ifelse(ir$row_stoch, "latent", "det")
+  role[ir$row_obs] <- "obs"
+  role[!reach] <- "gen"
+  role
+}
+
 # 決定性列的值（同 nimble 的 calculate()）：依拓撲順序逐列算 rhs，寫進 values 後回傳。
 # values 預設是 IR 的現值；上游要先算的列由呼叫者一起給（見 ir_ancestors()）
 ir_calculate <- function(ir, rows, values = ir$values) {

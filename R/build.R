@@ -78,9 +78,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 不是資料、也不估計的隨機節點（例如資料裡的 NA）積分為 1，不算
   keep_row <- ir$row_obs
   keep_row[est_rows] <- TRUE
+  # 決定性列只留往下（經過隨機列也算）碰得到保留列的。其餘是生成量（例如 y_rep 的平均、事後的差值），
+  # 每次評估都算是白工；要它們的值時由 jaba_values() 在 IR 上算
+  kept_rows <- which(keep_row)
+  need_det <- logical(ir_n_rows(ir))
+  need_det[c(kept_rows, ir_ancestors(ir, kept_rows))] <- TRUE
   decl_gids <- function(kk) {
     g <- ir_decl_rows(ir, kk)
-    if (decls[[kk]]$type != "stoch") return(g)
+    if (decls[[kk]]$type != "stoch") return(g[need_det[g]])
     if (!in_block(kk)) g <- g[calc[g]]
     g[keep_row[g]]
   }
@@ -381,6 +386,9 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 只出現在右邊、沒有宣告的名稱（例如 pi）不是模式變數：不要初始化成 0，讓它從環境取值
   target_vars <- unique(vapply(decls, \(d) all.vars(d$lhs)[1], character(1)))
   model_vars <- intersect(model_vars, union(target_vars, vars_est))
+  # 整個變數都是生成量（沒有一列留在目標函數裡）時，連初始化都不必
+  used_row <- need_det | keep_row
+  model_vars <- Filter(\(v) v %in% vars_est || any(used_row[ir_var_rows(ir, v)]), model_vars)
   init_vals <- lapply(setNames(model_vars, model_vars), \(v) {
     x <- ir$values[[v]]
     x[is.na(x)] <- 0
@@ -632,7 +640,8 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
   stoch_vars <- unique(target_of[unique(ir$row_decl[ir$row_stoch & !ir$row_obs])])
   loose <- setdiff(stoch_vars, c(placed, names(data)))
   # 不影響資料的節點（例如預測用的 y_new）不必分層：它們的密度積分為 1
-  affects_data <- vapply(loose, \(v) any(ir$row_obs[ir_var_dependents(ir, v, through_stoch = TRUE)]), logical(1))
+  role <- ir_row_role(ir)
+  affects_data <- vapply(loose, \(v) any(role[ir_latent_rows(ir, v)] == "latent"), logical(1))
   loose <- loose[affects_data]
   if (length(loose) > 0) {
     stop(sprintf(paste0("jaba: %s has a prior in the BUGS code but is in no layer, so it would be held ",

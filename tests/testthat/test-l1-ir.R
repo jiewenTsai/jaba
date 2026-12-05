@@ -206,3 +206,37 @@ test_that("a parameter without a prior gets its dimensions from inits", {
   expect_equal(ir$vars$beta$dims, 3L)
   expect_setequal(ir$reads$elem[ir$reads$var == "beta"], 1:2)
 })
+
+test_that("generated quantities get role gen and stay out of the objective", {
+  gq_code <- quote({
+    mu ~ dnorm(0, sd = 10)
+    s ~ dexp(1)
+    for (i in 1:N) {
+      m[i] <- mu + x[i]
+      y[i] ~ dnorm(m[i], sd = s)
+    }
+    m_new <- mu + 5
+    y_new ~ dnorm(m_new, sd = s)
+    gap <- m_new - mu
+  })
+  dat <- list(y = c(0.3, 1.2, -0.4, 2.1), x = c(0, 1, 0, 1))
+  ir <- parse_model(gq_code, list(N = 4), list(y = dat$y), list(mu = 0, s = 1))$ir
+  role <- ir_row_role(ir)
+  target_of <- vapply(ir$decls, `[[`, character(1), "target")[ir$row_decl]
+  expect_true(all(role[target_of %in% c("m_new", "y_new", "gap")] == "gen"))
+  expect_true(all(role[target_of == "m"] == "det"))
+  expect_true(all(role[target_of %in% c("mu", "s")] == "latent"))
+  expect_true(all(role[target_of == "y"] == "obs"))
+  mod <- jaba(gq_code, data = list(y = dat$y), constants = list(N = 4, x = dat$x),
+    inits = list(mu = 0, s = 1), fixed = c("mu", "s"), log_par = "s")
+  code_txt <- paste(mod$code_text, collapse = "\n")
+  expect_false(grepl("m_new <-", code_txt, fixed = TRUE))
+  expect_false(grepl("gap <-", code_txt, fixed = TRUE))
+  par <- c(mu = 0.5, s = log(1.3))
+  nll_ref <- -sum(dnorm(dat$y, 0.5 + dat$x, 1.3, log = TRUE))
+  expect_equal(mod$obj$fn(par), nll_ref, tolerance = 1e-12)
+  # 生成量仍可在事後由 IR 算出
+  fit <- jaba_ml(mod)
+  vals <- jaba_values(fit)
+  expect_equal(vals$gap, 5, tolerance = 1e-12)
+})
