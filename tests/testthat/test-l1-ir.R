@@ -240,3 +240,22 @@ test_that("generated quantities get role gen and stay out of the objective", {
   vals <- jaba_values(fit)
   expect_equal(vals$gap, 5, tolerance = 1e-12)
 })
+
+test_that("marginalizing a Markov chain of classes is refused with the reason", {
+  hmm <- quote({
+    for (k in 1:2) {
+      A[k, 1:2] ~ ddirch(alpha[1:2])
+      mu[k] ~ dnorm(0, sd = 5)
+    }
+    for (i in 1:N) {
+      z[i, 1] ~ dcat(delta[1:2])
+      y[i, 1] ~ dnorm(mu[z[i, 1]], sd = 1)
+      for (t in 2:T) {
+        z[i, t] ~ dcat(A[z[i, t - 1], 1:2])
+        y[i, t] ~ dnorm(mu[z[i, t]], sd = 1)
+      }
+    }
+  })
+  dat <- list(y = matrix(rnorm(12), 4, 3), N = 4, T = 3, alpha = c(1, 1), delta = c(0.5, 0.5))
+  expect_error(jaba(hmm, data = dat, latent = list(sum = "z"), method = "ml"), "Markov chain")
+})

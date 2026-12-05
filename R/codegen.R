@@ -457,6 +457,15 @@ subst_range <- function(e) {
 marg_setup <- function(ir, z) {
   decls <- ir$decls
   z_gid <- ir_var_rows(ir, z)
+  # 一個 z 元素的分配依賴另一個 z 元素（z[i, t] ~ dcat(A[z[i, t - 1], ])：隱 Markov 鏈）：
+  # 逐元素加總不成立，要沿鏈做 forward 遞迴，目前不支援。先於其他檢查報出，訊息才指向真正的原因
+  chain <- intersect(ir_stoch_parents(ir, z_gid), z_gid)
+  if (length(chain) > 0) {
+    to <- z_gid[vapply(z_gid, \(g) any(ir_stoch_parents(ir, g) %in% z_gid), logical(1))][1]
+    stop("marginalize: ", ir_row_name(ir, to), " depends on another element of ", z,
+      " (a Markov chain); summing over each element separately would be wrong, and chains (the forward ",
+      "algorithm) are not supported yet", call. = FALSE)
+  }
   z_decl <- unique(ir$row_decl[z_gid])
   if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
   dz <- decls[[z_decl]]
