@@ -709,6 +709,15 @@ ml_one <- function(model, start, control, check_grid, weights) {
   }
   check_grid <- isTRUE(check_grid) && has_sr
   if (has_sr) report_sr_resolution(res_sr, check_range = !check_grid)
+  # 格距對後驗 SD（E7）：要多錄一次 Laplace 磁帶，所以和範圍檢查一樣只在建模快的模式上做
+  if (has_sr && sum(model$timing) < 10) {
+    sp <- tryCatch(check_sr_spacing(model, opt$par), error = function(e) NULL)
+    if (length(sp$msgs) > 0) {
+      warning(paste0("jaba_ml: the sr grid is coarse relative to the posterior SD of ", paste(sp$msgs, collapse = ", "),
+        ". The error of an evenly spaced grid sum does not shrink with more data, it adds up over units. Use a finer ",
+        "`sr_grid`, or adaptive quadrature (`sr_adaptive = 10`)"), call. = FALSE)
+    }
+  }
   if (check_grid) check_sr_range(model, opt$par)
   new_fit(model, opt, sec, extra = list(refine_convergence = refine_code, n_nan_eval = n_nan_eval))
 }
@@ -949,8 +958,15 @@ coef.jaba_bayes <- function(object, ...) {
 #'   labelled `v`; `NA` for `pd_par` elements). The covariance matrix of the
 #'   estimates (estimation scale) is attached as `attr(, "cov")`;
 #'   [stats::vcov()] returns the same matrix. Rows and columns of parameters
-#'   without a standard error are `NA`. With `scale = "original"`: columns
-#'   `par`, `est`, `se`, `z`, `p`, `lower`, `upper`.
+#'   without a standard error are `NA`. With up to 30 parameters, `-logLik`
+#'   is also evaluated 2 SEs either side of each estimate (the others moved
+#'   along with it by their regression on it); `attr(, "wald_ratio")` is the
+#'   rise divided by the quadratic value 2, and a warning names parameters
+#'   with a ratio below 0.7 (or a non-finite `-logLik` there), for which Wald
+#'   intervals are too narrow. Ratios above 1 are not flagged: the other
+#'   parameters move along a straight line rather than being re-optimized,
+#'   so the rise is an upper bound on the profile likelihood's. With `scale = "original"`: columns `par`, `est`, `se`, `z`, `p`,
+#'   `lower`, `upper`.
 #' @export
 summary.jaba_fit <- function(object, scale = c("estimation", "original"), level = 0.95, ...) {
   scale <- match.arg(scale)
@@ -1005,6 +1021,19 @@ summary.jaba_fit <- function(object, scale = c("estimation", "original"), level 
   }
   if (length(c(at_bound, fc$edge, ridge, boundary)) == 0 && !fc$bad_hessian && !fc$pd_hess) {
     warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
+  }
+  # Wald 可信度（E35，見 wald_check.R）：沿各參數 ±2 SE，目標函數的上升和二次近似的 2 差很多時提醒。
+  # 2p 次目標函數求值，只在 30 個參數以內做
+  wc <- tryCatch(wald_check(object, fc$cov), error = function(e) NULL)
+  if (!is.null(wc)) {
+    attr(out, "wald_ratio") <- wc$ratio
+    if (length(wc$flagged) > 0) {
+      warning(sprintf(paste0("summary.jaba_fit: 2 SEs from the estimate, -logLik rises much less than the ",
+        "quadratic approximation says for %s (see attr(, \"wald_ratio\"): the rise divided by 2 is below 0.7, or ",
+        "-logLik is not finite there), so their Wald intervals are too narrow. A likelihood-ratio (profile) ",
+        "interval, or a reparameterization such as log_par, is more reliable"), paste(wc$flagged, collapse = ", ")),
+        call. = FALSE)
+    }
   }
   attr(out, "cov") <- fc$cov
   out

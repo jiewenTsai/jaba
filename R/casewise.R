@@ -34,6 +34,15 @@
 #'     `par + n * H^{-1} score_i`, with H the Hessian of the negative
 #'     log-likelihood and n the number of units;
 #'   * `eap`, `post_sd`: posterior means and SDs of the latent elements;
+#'   * `latent_moments`: for each latent variable with a `dnorm(m, s)` prior
+#'     whose `m` and `s` are the same for all elements, `mean_eap` =
+#'     (mean EAP − m) / s and `total_var` = (mean posterior variance +
+#'     variance of the EAPs) / s². When an affine change of the latent
+#'     variable can be absorbed by the other parameters (2PL, GRM: not Rasch
+#'     with slopes fixed at 1), these are 0 and 1 at the maximum likelihood
+#'     estimate under exact integration (Schilling & Bock, 2005), so their
+#'     distance from 0 and 1 measures the quadrature error; `NULL` when no
+#'     variable qualifies;
 #'   * `units`: the latent nodes of each unit.
 #' @export
 jaba_casewise <- function(fit, q = 7, max_points = 2000) {
@@ -74,9 +83,42 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   eap <- rowSums(post[elem_unit, , drop = FALSE] * u_mat)
   post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
   names(eap) <- names(post_sd) <- g$ul$elem_name
+  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
   list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
     loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
-    post_sd = post_sd, units = unit_table(g$ul), q = q)
+    post_sd = post_sd, latent_moments = lm, units = unit_table(g$ul), q = q)
+}
+
+# PX 型的潛在動差診斷（doc2 E56；Schilling & Bock, 2005, 式 20–21）。
+# 先驗 θ ~ N(m, s²) 的 m、s 固定，而模式對 θ 的仿射變換可由其他參數吸收時（2PL、GRM：a、b 跟著變），
+# 在 MLE 上 m、s 的分數為 0，也就是
+#   平均 EAP = m，平均後驗變異 + EAP 的變異 = s²（全變異公式；變異用 1/n）。
+# 積分精確時這是恆等式，偏離量就是求積誤差的量尺（S&B 用它看點數夠不夠）。
+# 吸收不了的模式（Rasch 斜率固定為 1 時，s 不能被吸收）偏離是正常的，所以只回報、不警告。
+# 只看先驗是 dnorm 且所有元素的 m、s 相同的變數
+latent_moments <- function(fit, eap, post_sd) {
+  model <- fit$model
+  ir <- model$ir
+  vals <- jaba_values(fit)
+  values <- utils::modifyList(ir$values, vals)
+  var_of <- sub("\\[.*$", "", names(eap))
+  out <- lapply(unique(var_of), \(v) {
+    rows <- ir_var_rows(ir, v)
+    if (length(rows) == 0 || !all(ir_row_dist(ir, rows) %in% "dnorm")) return(NULL)
+    up <- ir_ancestors(ir, rows)
+    vv <- ir_calculate(ir, up[!ir$row_stoch[up]], values)
+    m <- vapply(rows, \(g) ir_row_param(ir, g, "mean", vv), numeric(1))
+    s <- vapply(rows, \(g) ir_row_param(ir, g, "sd", vv), numeric(1))
+    if (!all(is.finite(c(m, s))) || diff(range(m)) > 1e-12 || diff(range(s)) > 1e-12) return(NULL)
+    e <- eap[var_of == v]
+    p <- post_sd[var_of == v]
+    total <- mean(p^2) + mean(e^2) - mean(e)^2
+    data.frame(var = v, n = length(e), mean_eap = (mean(e) - m[1]) / s[1], total_var = total / s[1]^2)
+  })
+  out <- do.call(rbind, out)
+  if (is.null(out)) return(NULL)
+  rownames(out) <- NULL
+  out
 }
 
 unit_table <- function(ul) {
@@ -861,8 +903,10 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     dim_u <- max(tabulate(ul$elem_unit))
     # 兩個點數的差用 SE 衡量（E4）：另一個點數的目標函數在估計值的梯度，配上這個點數的 Hessian，
     # Newton 減量就是另一個點數的估計值離這裡幾個聯合 SE（見 converge.R；讀書筆記 doc1 §7.3）。
-    # 以前看兩個目標函數在同一點的 -logLik 差，但那是高度差，不決定眾數移動多少：差一個常數時眾數不動，
-    # 差很小的斜面時眾數可以移很遠。估計值要問的是移動，所以比梯度。
+    # 以前看兩個目標函數在同一點的 -logLik 差。doc1 §3.4 的界：兩者之差在估計值附近「處處」不超過 ε 時，
+    # 估計值最多移動 2√ε 個 SE（F̃(θ̃) ≤ F̃(θ̂) 推得 F(θ̃) − F(θ̂) ≤ 2ε，再用 F − F̂ ≈ ν²/2）。
+    # 但一個點上的差不是附近的上界：差幾乎是常數時（求積誤差多半如此）眾數不動，差在變時一個點又可能低估。
+    # 估計值要問的是移動，所以直接比梯度。
     # 門檻 0.1 SE：求積誤差造成的偏誤遠小於抽樣誤差（doc1 §7.1 的誤差預算）。內層求積是指數收斂，
     # q/2 與 q 差 Δ 時 q 本身的誤差約 Δ²（doc1 §7.1），所以二維時比 q/2 是保守的
     free_q <- !at_bound(fit$par, model$lower, model$upper, tol = 1e-4)

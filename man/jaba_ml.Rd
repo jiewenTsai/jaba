@@ -58,11 +58,18 @@ where the optimizer stops at the one-class solution.}
 An object of class \code{jaba_fit}, a list with, among others: \code{par}
 (estimates on the estimation scale; \code{coef()} labels them), \code{nll}
 (-logLik at the estimate), \code{convergence} (0 when \code{nlminb()} reported
-convergence) and \code{opt$message}, \code{max_grad} (largest absolute gradient,
+convergence, or when it did not but the estimate is within 0.001 joint
+standard errors of the optimum by the Newton decrement
+\eqn{\sqrt{g^\top H^{-1} g}}{sqrt(g' H^-1 g)}, after up to three Newton
+steps; then \code{opt$newton_decrement} and \code{opt$message_nlminb} record it)
+and \code{opt$message}, \code{max_grad} (largest absolute gradient,
 parameters at a bound left out), \code{n_nan_eval} (non-finite evaluations
 that the optimizer stepped back from), and for adaptive quadrature
 \code{adaptive_path} (log-likelihood per round), \code{rounds_settled},
-\code{quad_check} (the -logLik with other numbers of points) and \code{quad_tape};
+\code{quad_check} (the -logLik with other numbers of points, and \code{shift_se}:
+how many joint standard errors the estimate would move with them; above
+0.1 a one-dimensional fit is redone with twice the points) and
+\code{quad_tape};
 for weights \code{cov} (sandwich) and \code{cov_model}; with \code{n_starts} the table
 \code{starts}.
 }

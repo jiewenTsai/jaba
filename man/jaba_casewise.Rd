@@ -27,6 +27,15 @@ A list with
 \verb{par + n * H^\{-1\} score_i}, with H the Hessian of the negative
 log-likelihood and n the number of units;
 \item \code{eap}, \code{post_sd}: posterior means and SDs of the latent elements;
+\item \code{latent_moments}: for each latent variable with a \code{dnorm(m, s)} prior
+whose \code{m} and \code{s} are the same for all elements, \code{mean_eap} =
+(mean EAP − m) / s and \code{total_var} = (mean posterior variance +
+variance of the EAPs) / s². When an affine change of the latent
+variable can be absorbed by the other parameters (2PL, GRM: not Rasch
+with slopes fixed at 1), these are 0 and 1 at the maximum likelihood
+estimate under exact integration (Schilling & Bock, 2005), so their
+distance from 0 and 1 measures the quadrature error; \code{NULL} when no
+variable qualifies;
 \item \code{units}: the latent nodes of each unit.
 }
 }

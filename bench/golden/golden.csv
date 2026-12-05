@@ -157,6 +157,8 @@
 "test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",2,7,306.289106836852,304.325484290781
 "test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",1,12,282.564403355256,282.224872317704
 "test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",2,12,282.564403355256,282.224872317704
+"test-l3-latent-moments.R","2PL latent moments approach 0 and 1 as the points increase",1,12,1152.71202302995,1151.16983762807
+"test-l3-latent-moments.R","2PL latent moments approach 0 and 1 as the points increase",2,12,1152.71202302995,1151.16983762807
 "test-l3-latent.R","ELGM finds the mode on the unconstrained scale when the original-scale mode is at the boundary",1,2,39.3481933216941,39.3621540497674
 "test-l3-latent.R","jaba_latent() averages the latent posterior over the outer posterior (eight schools)",1,2,39.3481933216941,39.3621540497674
 "test-l3-latent.R","ELGM checks: gradient, scaled Hessian condition, log p(y) by importance sampling",1,2,39.3481933216941,39.3621540497674
@@ -194,7 +196,11 @@
 "test-l3-simulate.R","simulate() draws at the fit's parameters even after the same obj was fitted elsewhere",1,2,152.589095422141,151.460031590502
 "test-l3-simulate.R","truncated data are drawn inside the bounds (IR engine; RTMB would ignore them)",1,2,240.241597568303,229.464800908614
 "test-l3-simulate.R","the IR engine uses the estimated default cut points (jaba_c1_cut, gaps)",1,4,593.419950160493,593.387835333219
+"test-l3-sr-spacing.R","a step of 0.5 warns for 40 items, not for 20",1,40,2571.22835933746,2571.25140078466
+"test-l3-sr-spacing.R","a step of 0.5 warns for 40 items, not for 20",2,80,4912.04464458692,4911.48486500908
 "test-l3-stan.R","jaba_stan() with laplace = TRUE and no inner layer falls back to FALSE",1,1,17.2575433987853,17.2845169670181
+"test-l3-wald-check.R","an exactly quadratic -logLik gives ratio 1 and no flag",1,2,21.428631199228,21.117181199228
+"test-l3-wald-check.R","a skewed binomial likelihood on the logit scale is flagged (Wald too narrow)",1,1,10.8672113376449,10.9574613366033
 "test-l4-casewise.R","2PL (sr): case-wise scores and EAP equal mirt",1,10,1014.56203780609,1014.70602009231
 "test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024
 "test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923
