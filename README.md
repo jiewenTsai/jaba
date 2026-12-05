@@ -7,7 +7,9 @@ It is **an engine, not a new estimator**: every integration method is an existin
 - It lets users describe a model in the familiar BUGS syntax.
 - It lets each unknown use its own integration method.
 
-Version: 0.4.2 (2026-12-04). v0.1 had only an ML outer layer. v0.2 added Bayesian outer layers (EB, AGHQ/ELGM, tmbstan, MH, Gibbs). v0.3 consolidates the estimation functions into `jaba()` plus three entry points: `jaba_ml()`, `jaba_elgm()` and `jaba_mcmc()`. v0.4 adds `jaba_vi()` (Gaussian variational approximation with an ELBO and Schur-complement SEs) and fixes from a review of the whole package. v0.4.1 lets `jaba(code, data, method = "vi")` run it, so every estimator goes through the one entry point. v0.4.2 re-centres the latent quadrature at each value of the outer parameters in the Bayesian estimators. See [NEWS.md](NEWS.md) for the changes in each version.
+Version: 0.6.1 (2026-12-05). v0.1 had only an ML outer layer. v0.2 added Bayesian outer layers (EB, AGHQ/ELGM, tmbstan, MH, Gibbs). v0.3 consolidates the estimation functions into `jaba()` plus three entry points: `jaba_ml()`, `jaba_elgm()` and `jaba_mcmc()`. v0.4 adds `jaba_vi()` (Gaussian variational approximation with an ELBO and Schur-complement SEs) and fixes from a review of the whole package. v0.4.1 lets `jaba(code, data, method = "vi")` run it, so every estimator goes through the one entry point. v0.4.2 re-centres the latent quadrature at each value of the outer parameters in the Bayesian estimators. v0.5 reads BUGS code itself, without nimble, and adds the R-embedded syntax (`jaba_model()`). v0.6 gives jaba its own intermediate representation (IR) and `simulate()`. See [NEWS.md](NEWS.md) for the changes in each version.
+
+The earlier line, with nimble parsing the BUGS code, continues as the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs) (jaba 0.4.2 renamed; its branch `exp-0.5` holds jaba 0.5.0), so it can be installed next to this one.
 
 Installation:
 

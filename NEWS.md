@@ -1,3 +1,15 @@
+# jaba 0.6.1 (2026-12-05)
+
+- `jaba_ml()` and the other ML fits were slower in 0.6.0: the rerun of `nlminb()` with
+  `scale = sqrt|diag H|` (added for badly scaled parameters) was triggered by the message of the
+  refinement pass, which at `rel.tol = 1e-14` usually ends in false or singular convergence. It then
+  spent 2p gradient evaluations on the Hessian diagonal without changing the estimates (IMPS MGRM,
+  161 parameters: 12.0 s instead of 3.7 s). The rerun now depends on the first pass only, as intended.
+  Estimates are unchanged (IMPS MGRM: identical; a 2-D latent test model: parameters within 4e-5,
+  logLik within 6e-8).
+- The BUGS line with nimble parsing continues as the separate package jabaBugs
+  (<https://github.com/jiewenTsai/jabaBugs>; jaba 0.4.2 renamed, branch `exp-0.5` = jaba 0.5.0).
+
 # jaba 0.6.0 (2026-12-05)
 
 ## jaba's own IR
