@@ -1,3 +1,23 @@
+# jaba 0.6.0 (development, branch own-ir)
+
+## jaba's own IR
+
+- IR fields are `lhs`, `rhs` and `dist` (were nimble's `targetExpr`,
+  `valueExpr`, `distributionName`).
+- Multivariate distributions take the matrix itself:
+  - `dmnorm(mean, cov)`: `prec = Q` becomes `cov = inverse(Q)`, and
+    `cholesky = U, prec_param =` becomes `t(U) %*% U` (inverted for a
+    precision). The density is `RTMB::dmvnorm()`.
+  - `dwish(df, scale)` and `dinvwish(df, scale)`: the BUGS `R` form becomes
+    `scale = inverse(R)`.
+  - The `lifted_chol_*` declarations and their substitution in the generator
+    are gone. A matrix argument no longer has to be written with its ranges.
+  - New test: the three densities against their definitions.
+- `bench/golden/golden.R` sets a fixed seed at the start of every test. Some
+  tests draw data without a seed, so a new test earlier in the suite changed
+  their data. Each step of the rewrite is checked against `golden.csv`: 282
+  models, 0 differ.
+
 # jaba 0.5.0 (2026-12-05)
 
 ## ELGM

@@ -837,7 +837,7 @@ jaba_values <- function(fit) {
 derived_vars <- function(ir, model) {
   fixed <- model$layers$fixed
   cand <- setdiff(names(ir$vars), c(fixed, unlist(model$layers[c("random", "sr", "marginalize")])))
-  cand <- cand[!startsWith(cand, "lifted_") & !startsWith(cand, "jaba_")]
+  cand <- cand[!startsWith(cand, "jaba_")]
   target_of <- vapply(ir$decls, `[[`, character(1), "target")
   ok <- vapply(cand, \(v) {
     rows <- ir_var_rows(ir, v)

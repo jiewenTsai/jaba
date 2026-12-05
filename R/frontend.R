@@ -47,7 +47,6 @@ unknown_vars <- function(ir, data_names) {
   rows <- rows[order(ir$row_decl[rows], rows)]
   target_of <- vapply(ir$decls, `[[`, character(1), "target")
   vars <- unique(target_of[ir$row_decl[rows]])
-  vars <- vars[!startsWith(vars, "lifted_")]
   # downstream：經過其他未知量也算（例如 tau → u → y），超參數才不會漏掉
   affects <- vapply(vars, \(v) length(ir_data_dependents(ir, v)) > 0, logical(1))
   vars <- vars[affects]

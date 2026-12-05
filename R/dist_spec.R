@@ -40,10 +40,10 @@ dist_spec <- list(
   dflat = list(pos = character(), canon = character(), alt = list()),
   dhalfflat = list(pos = character(), canon = character(), alt = list()),
   ddirch = list(pos = "alpha", canon = "alpha", alt = list()),
-  # 多變量：ir_lift_mv() 已經把 BUGS 的寫法換成這裡的標準參數
-  dmnorm = list(pos = c("mean", "cholesky", "prec_param"), canon = c("mean", "cholesky", "prec_param"), alt = list()),
-  dwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
-  dinvwish = list(pos = c("cholesky", "df", "scale_param"), canon = c("cholesky", "df", "scale_param"), alt = list()),
+  # 多變量：ir_standardize_mv() 已經把 BUGS 的寫法換成這裡的標準參數
+  dmnorm = list(pos = c("mean", "cov"), canon = c("mean", "cov"), alt = list()),
+  dwish = list(pos = c("df", "scale"), canon = c("df", "scale"), alt = list()),
+  dinvwish = list(pos = c("df", "scale"), canon = c("df", "scale"), alt = list()),
   # 自訂對數概似（內嵌語法的 loglik()）：每列的對數密度就是 ll
   dloglik = list(pos = "ll", canon = "ll", alt = list()),
   # 設限資料：c ~ dinterval(t, cut)。不是密度，由 censor_lines()（build.R）換成區間機率

@@ -116,43 +116,24 @@ vec_dist <- list(
     p <- prob[x]
     log(0.5 * (p + sqrt(p * p + 1e-30)))
   },
-  # nimble 的 dmnorm 標準化成 cholesky（上三角）＋ prec_param；
-  # mat：引擎把提升的 chol(X) 節點換回 X 時直接給矩陣（prec_param = 1 時是精確矩陣），不做 Cholesky
-  dmnorm_chol = function(x, mean, cholesky, prec_param, mat = NULL) {
-    m_full <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    sig <- if (prec_param == 1) solve(m_full) else m_full
-    RTMB::dmvnorm(x, mean, sig, log = TRUE)
-  },
+  # 多變量常態：IR 的標準形式是共變異數矩陣（見 ir_standardize_mv()）
+  dmnorm = function(x, mean, cov) RTMB::dmvnorm(x, mean, cov, log = TRUE),
   ddirch = function(x, alpha) lgamma(sum(alpha)) - sum(lgamma(alpha)) + sum((alpha - 1) * log(x)),
-  # nimble 把 dwish(R = , df) 標準化成 cholesky = chol(R)、scale_param = 0；dwish(S = , df) 則是 chol(S)、1
-  dwish = function(x, cholesky, df, scale_param, mat = NULL) {
+  # Wishart(df, scale)：E[x] = df * scale
+  dwish = function(x, df, scale) {
     p <- nrow(x)
     log_det_x <- ad_logdet(x)
-    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
-    if (scale_param == 1) {
-      log_det_scale <- log_det_chol
-      trace_term <- sum(diag(solve(chol_mat, x)))
-    } else {
-      log_det_scale <- -log_det_chol
-      trace_term <- sum(diag(chol_mat %*% x))
-    }
+    log_det_scale <- ad_logdet(scale)
+    trace_term <- sum(diag(solve(scale, x)))
     lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
     (df - p - 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - df / 2 * log_det_scale - lmgamma
   },
-  # 逆 Wishart：scale_param = 1 時 cholesky = chol(S)（S 是 Ψ），0 時是 chol(R)，R = S 的反矩陣
-  dinvwish = function(x, cholesky, df, scale_param, mat = NULL) {
+  # 逆 Wishart(df, scale)：scale 是 Ψ，E[x] = Ψ / (df - p - 1)
+  dinvwish = function(x, df, scale) {
     p <- nrow(x)
     log_det_x <- ad_logdet(x)
-    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
-    if (scale_param == 1) {
-      log_det_psi <- log_det_chol
-      trace_term <- sum(diag(chol_mat %*% solve(x)))
-    } else {
-      log_det_psi <- -log_det_chol
-      trace_term <- sum(diag(solve(chol_mat, solve(x))))
-    }
+    log_det_psi <- ad_logdet(scale)
+    trace_term <- sum(diag(scale %*% solve(x)))
     lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
     df / 2 * log_det_psi - (df + p + 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - lmgamma
   }
@@ -196,12 +177,10 @@ elementwise_fns <- c("+", "-", "*", "/", "^", "(", "exp", "log", "sqrt", "expit"
 
 
 # 多列版：x 是 n × p 矩陣，回傳每列的對數密度
-vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
-  chol_prod <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-  sig <- if (prec_param == 1) solve(chol_prod) else chol_prod
+vec_dist$dmnorm_rows <- function(x, mean, cov) {
   ones <- matrix(1, nrow(x), 1)
   xc <- x - ones %*% matrix(mean, 1)
-  RTMB::dmvnorm(xc, 0 * mean, sig, log = TRUE)
+  RTMB::dmvnorm(xc, 0 * mean, cov, log = TRUE)
 }
 
 

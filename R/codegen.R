@@ -210,7 +210,7 @@ ordlogit_vec_dens <- function(d, value, cenv) {
 }
 
 # ---- 多變量常態逐列宣告的分組 ----
-# y[i, 1:J] ~ dmnorm(mu[grp[i], 1:J], cholesky = U[grp[i], 1:J, 1:J], ...)：
+# y[i, 1:J] ~ dmnorm(mu[grp[i], 1:J], cov = S[grp[i], 1:J, 1:J])：
 # 把每列參數式子裡的索引代入列值並求值（只含常數、資料與索引變數才行），
 # 參數式子相同的列合成一組，一組只做一次分解，x 用矩陣一次算完
 eval_index_expr <- function(e, env) {
@@ -253,26 +253,13 @@ mvn_group_plan <- function(d, value, rows, cenv) {
   }, error = \(e) NULL)
   if (is.null(plan)) return(NULL)
   keys <- vapply(plan, \(p) p$key, character(1))
-  # 幾乎每列都不同（例如 chol(Sig[c[i], , ]) 提升成逐列節點）就不分組
+  # 幾乎每列都不同就不分組
   if (length(unique(keys)) > length(keys) / 2) return(NULL)
   x_len <- vapply(plan[[1]]$x_idx, length, integer(1))
   if (sum(x_len > 1) != 1) return(NULL)
   list(keys = keys, plan = plan, var = x[[2]], dim_x = max(x_len))
 }
 
-# ---- 提升的 chol 節點換回原矩陣 ----
-# ir_lift_mv() 把 dmnorm(cov = X)、dwish(S = X) 的 X 提升成 lifted_chol[...] <- chol(X)，密度再由 Cholesky 重組 X；
-# 參數剛好是某個提升節點的左邊時，改成 mat = X，跳過帶子上的 Cholesky（提升節點變成死碼，錄帶最佳化會刪掉）
-lifted_chol_map <- function(decls) {
-  out <- list()
-  for (d in decls) {
-    if (d$type != "determ") next
-    v <- d$rhs
-    if (!is.call(v) || !identical(v[[1]], as.name("chol"))) next
-    out[[paste(deparse(d$lhs), collapse = "")]] <- v[[2]]
-  }
-  out
-}
 # ---- 連結尺度的決定性變數 ----
 # 機率或強度在原尺度上會溢位：ilogit(eta) 在 eta > 37 時等於 1，exp(eta) 在 |eta| > 709 時是 Inf 或 0，
 # 接著 log(1 - p)、log(lambda)、Inf / Inf 變成 -Inf 或 NaN，sr 的格點加總再把它變成 NaN。
@@ -427,17 +414,6 @@ log_pos_arg <- function(e) {
   sq <- s[[3]]
   if (!is.call(sq) || !identical(sq[[1]], as.name("sqrt"))) return(NULL)
   s[[2]]
-}
-
-subst_lifted_chol <- function(value, chol_map) {
-  if (length(chol_map) == 0 || !is.call(value)) return(value)
-  args <- as.list(value)
-  if (!"cholesky" %in% names(args)) return(value)
-  key <- paste(deparse(args$cholesky), collapse = "")
-  if (is.null(chol_map[[key]])) return(value)
-  names(args)[names(args) == "cholesky"] <- "mat"
-  args$mat <- chol_map[[key]]
-  as.call(args)
 }
 
 # ---- 離散索引節點的邊際化（marginalize = "z"）----

@@ -85,13 +85,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     g[keep_row[g]]
   }
 
-  chol_map <- lifted_chol_map(decls)
   lv <- link_vars(decls, exclude = c(vars_est, names(data)))
 
   # 每個宣告的一行程式（向量版與逐列版）
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
-    value <- normalize_logistic(subst_lifted_chol(d$rhs, chol_map))
+    value <- normalize_logistic(d$rhs)
     if (acc %in% c("grp_vec", "grp_row")) value <- subst_marg(value, mz)
     target <- d$lhs
     if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
@@ -102,8 +101,6 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     if (length(all.vars(target)) > 1) target <- subst_link(target, lv)
     if (d$type == "determ") return(call("<-", target, value))
     dist <- d$dist
-    # nimble 標準化後的多變量分配：有 _chol 版本就用它
-    if (!dist %in% names(vec_dist) && paste0(dist, "_chol") %in% names(vec_dist)) dist <- paste0(dist, "_chol")
     if (dist == "dcat" && dcat_sum_one) dist <- "dcat_sum_one"
     if (!dist %in% names(vec_dist)) stop("distribution not supported: ", dist, " (add it with jaba_register(dist = list(", dist, " = function(x, ...) ...)))")
     args <- as.list(value)[-1]
@@ -187,7 +184,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       acc <- if (blk) "grp_vec" else if (unit_mode) "unit_vec" else "ll"
       g_name <- sprintf(if (!blk && unit_mode) ".U%d" else ".G%d", k)
       idx_names <- decl_index_names(d)
-      value <- normalize_logistic(subst_lifted_chol(d$rhs, chol_map))
+      value <- normalize_logistic(d$rhs)
       if (blk) value <- subst_marg(value, mz)
       is_dcat <- identical(d$dist, "dcat")
       dcat_dens <- NULL
@@ -304,7 +301,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
 
     # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
-    lines <- c(lines, censor_lines(ir, chol_map, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
+    lines <- c(lines, censor_lines(ir, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
     if (!is.null(mz)) {
       dz <- decls[[mz$z_decl]]
       sub <- list()
@@ -567,7 +564,6 @@ loop_size_names <- function(code) {
 # 影響資料的隨機節點都有放進某一層（否則會被當成常數，固定在 inits 的值）
 check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_par) {
   var_names <- names(ir$vars)
-  var_names <- var_names[!startsWith(var_names, "lifted_")]
   layers <- list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
     pd_par = pd_par)
   for (lay in names(layers)) {
@@ -633,7 +629,6 @@ check_layers <- function(ir, data, fixed, random, sr, marginalize, log_par, pd_p
   }
   # 決定性變數也一樣：mu[1] <- a，但模型也用到 mu[2]。沒有定義的元素會是 0（實測：收斂碼 0、沒有警告）
   determ_vars <- unique(target_of[unique(ir$row_decl[!ir$row_stoch])])
-  determ_vars <- determ_vars[!startsWith(determ_vars, "lifted_")]
   # 其餘元素是待估參數（a[1] <- 1 而 a[2:J] 在 fixed）的不算
   half_d <- rhs_only[rhs_var %in% setdiff(determ_vars, c(names(data), placed))]
   if (length(half_d) > 0) {
@@ -836,7 +831,7 @@ dist_cdf <- function(dist, args, q, d, what) {
 # y 觀測到的列照常算密度（dinterval 的機率是 1）；y 是 NA 的列換成區間機率
 # log(F(上界) - F(下界))，界限由觀測的 c 與 cut 決定（nimble 的定義：c = 0 若 y <= cut[1]，
 # c = k 若 cut[k] < y <= cut[k + 1]，c = K 若 y > cut[K]）。左設限、右設限、區間設限分三行向量化
-censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
+censor_lines <- function(ir, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
   decls <- ir$decls
   out <- character(0)
   dk <- which(vapply(decls, \(d) identical(d$dist, "dinterval"), logical(1)))
@@ -880,7 +875,7 @@ censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, 
     hi <- vapply(rows[na_rows], \(r) if (r$cval >= length(r$cuts)) Inf else r$cuts[r$cval + 1], numeric(1))
     if (anyNA(c(lo, hi))) stop("jaba: dinterval(): the observed `", all.vars(d$lhs)[1], "` must be data without NA where `", y_var, "` is missing", call. = FALSE)
     # y 的分配與參數，y 的索引換成 dinterval 裡 t 的下標
-    yv <- subst_link(normalize_logistic(subst_lifted_chol(dy$rhs, chol_map)), lv)
+    yv <- subst_link(normalize_logistic(dy$rhs), lv)
     y_dist <- dy$dist
     sub_y <- setNames(as.list(t_expr)[-(1:2)], vapply(y_idx, as.character, character(1)))
     y_args <- lapply(as.list(yv)[-1], \(e) do.call(substitute, list(e, sub_y)))

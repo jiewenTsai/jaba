@@ -25,6 +25,8 @@ GoldenReporter <- R6::R6Class("GoldenReporter", inherit = testthat::Reporter, pu
   start_test = function(context, test) {
     gold$test <- test
     gold$idx <- 0L
+    # 有些測試沒設種子就抽資料：每個測試開頭固定種子，結果才不受前面測試（及新增的測試）影響
+    set.seed(20261205)
   }
 ))
 
