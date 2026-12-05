@@ -193,7 +193,7 @@ outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
 #'   table on the original scale (`$summary`).
 #' @noRd
 jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
-                      max_points = 1e5, quantiles = c("skew", "marginal", "sir"), cores = 1L) {
+                      max_points = 1e5, quantiles = c("skew", "marginal", "sir"), cores = 1L, check_draws = 200) {
   check_bayes(model, "jaba_elgm")
   grid <- match.arg(grid)
   quantiles <- match.arg(quantiles)
@@ -239,7 +239,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
-  checks <- elgm_checks(optres, grad_mode, quad, k, basegrid, cores)
+  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws)
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
@@ -251,10 +251,10 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     class = "jaba_bayes")
 }
 
-# ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用較粗的格點（乘積格點 k − 2，
-# 稀疏格點 level − 1；k = 3 時就是眾數的 Laplace，只多一次求值）算的 log p(y)。
-# 兩者的差是粗格點誤差的估計，通常比 k 本身的誤差大，所以是保守的
-elgm_checks <- function(optres, grad_mode, quad, k, basegrid, cores) {
+# ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用重要性抽樣另外估一次 log p(y)。
+# 以前用較粗的格點比較（k − 2 或 level − 1），但兩個格點的誤差大部分相同，d 大時會低估：
+# 2PL（d = 16）level 3 對 level 2 差 0.0035，實際誤差 0.06（bench/elgm）。重要性抽樣的誤差和格點無關
+elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
   # 尺度化（對角變 1）後的條件數：和參數的單位無關，大代表某些參數的組合幾乎沒有資訊（接近不可辨識）
   h <- optres$hessian
   dh <- sqrt(abs(diag(h)))
@@ -262,18 +262,93 @@ elgm_checks <- function(optres, grad_mode, quad, k, basegrid, cores) {
   cond <- if (all(is.finite(ev)) && min(ev) > 0) max(ev) / min(ev) else Inf
   nw <- if (inherits(quad, "aghq")) aghq::get_nodesandweights(quad) else quad$nodesandweights
   log_ml <- if (inherits(quad, "aghq")) aghq::get_log_normconst(quad) else quad$lognormconst
-  k_low <- if (is.null(basegrid)) k - 2 else k - 1
-  log_ml_low <- NA_real_
-  if (k_low >= 1) {
-    bg_low <- if (is.null(basegrid) || k_low == 1) NULL else
-      mvQuad::createNIGrid(basegrid$dim, "GHe", k_low, "sparse")
-    log_ml_low <- tryCatch(suppressWarnings(grid_normalize(optres, k_low, bg_low, cores)$lognormconst),
-      error = function(e) NA_real_)
+  is <- tryCatch(is_check(optres, check_draws, cores = cores), error = function(e) NULL)
+  out <- list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw))
+  if (is.null(is)) return(out)
+  c(out, list(is_draws = is$n_draw, is_log_ml = is$log_ml, is_se = is$se, pareto_k = is$pareto_k,
+    pareto_k_max = is$k_max, is_ess = is$ess, log_ml_change = log_ml - is$log_ml))
+}
+
+# 重要性抽樣：提案是眾數上、以 Hessian 定尺度的防禦性混合（一半常態、一半 t(6)），成對反號（z 與 −z），
+# 權重 = 後驗 / 提案。反號配對消掉權重裡的奇次項（偏態），log p(y) 的 SE 用配對平均算（delta 法）。
+# 只用常態提案時，近似常態的後驗最準，但 eight schools 的 log tau 有往 −∞ 的指數尾巴，常態抽不到：
+# 估計低了 0.1（5 個 SE），Pareto k 0.47 也沒抓到。混合的 t 成分補上尾巴。
+# 200 次抽樣、5 個種子的 RMSE（bench/elgm 的參考值）：eight schools 0.045、GLMM 0.025、2PL 0.050
+# （純常態：0.073、0.020、0.020）。Pareto k（PSIS 的診斷，Vehtari et al., 2024）小於
+# min(1 − 1 / log10(S), 0.7) 時估計可靠。不動使用者的亂數狀態（固定種子抽完再還原）
+is_check <- function(optres, n_draw = 200, cores = 1L, seed = 1, df = 6) {
+  if (is.null(n_draw) || n_draw < 10) return(NULL)
+  n_half <- ceiling(n_draw / 2)
+  n_draw <- 2 * n_half
+  d <- length(optres$mode)
+  l_mat <- tryCatch(t(chol(solve(optres$hessian))), error = function(e) NULL)
+  if (is.null(l_mat)) return(NULL)
+  genv <- globalenv()
+  old_seed <- if (exists(".Random.seed", envir = genv, inherits = FALSE)) get(".Random.seed", envir = genv) else NULL
+  on.exit({
+    if (is.null(old_seed)) {
+      if (exists(".Random.seed", envir = genv, inherits = FALSE)) rm(".Random.seed", envir = genv)
+    } else {
+      assign(".Random.seed", old_seed, envir = genv)
+    }
+  })
+  set.seed(seed)
+  z <- matrix(stats::rnorm(n_half * d), n_half)
+  is_t <- seq_len(n_half) %% 2 == 0
+  z[is_t, ] <- z[is_t, ] / sqrt(stats::rchisq(sum(is_t), df) / df)
+  z <- rbind(z, -z)
+  u <- sweep(z %*% t(l_mat), 2, optres$mode, "+")
+  zz <- rowSums(z^2)
+  log_g <- -d / 2 * log(2 * pi) - zz / 2
+  log_t <- lgamma((df + d) / 2) - lgamma(df / 2) - d / 2 * log(df * pi) - (df + d) / 2 * log1p(zz / df)
+  top_q <- pmax(log_g, log_t)
+  log_q <- top_q + log(0.5 * exp(log_g - top_q) + 0.5 * exp(log_t - top_q)) - sum(log(diag(l_mat)))
+  rows <- lapply(seq_len(n_draw), \(i) u[i, ])
+  cores <- if (.Platform$OS.type == "windows") 1L else max(1L, as.integer(cores))
+  logpost <- if (cores > 1) {
+    unlist(parallel::mclapply(rows, optres$ff$fn, mc.cores = cores))
   } else {
-    k_low <- NA_integer_
+    vapply(rows, optres$ff$fn, numeric(1))
   }
-  list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw),
-    k_low = k_low, log_ml_low = log_ml_low, log_ml_change = log_ml - log_ml_low)
+  # log 後驗是 -Inf（支撐外）時權重是 0；NaN 也當 0
+  lw <- logpost - log_q
+  lw[!is.finite(lw)] <- -Inf
+  top <- max(lw)
+  if (!is.finite(top)) return(NULL)
+  w <- exp(lw - top)
+  log_ml <- top + log(mean(w))
+  w_pair <- (w[seq_len(n_half)] + w[n_half + seq_len(n_half)]) / 2
+  list(n_draw = n_draw, log_ml = log_ml, se = stats::sd(w_pair) / sqrt(n_half) / mean(w_pair),
+    pareto_k = pareto_k(lw[is.finite(lw)]), k_max = min(1 - 1 / log10(n_draw), 0.7),
+    ess = sum(w)^2 / sum(w^2))
+}
+
+# PSIS 的 Pareto k：最大的 M = min(0.2 S, 3 sqrt(S)) 個權重，超過門檻的部分配廣義 Pareto 分配
+# （Zhang & Stephens, 2009 的估計，加上 Vehtari et al., 2024 的弱資訊修正 (M k + 5) / (M + 10)）
+pareto_k <- function(lw) {
+  n <- length(lw)
+  m <- ceiling(min(0.2 * n, 3 * sqrt(n)))
+  if (n < 10 || m < 5) return(NA_real_)
+  lw <- sort(lw - max(lw))
+  cutoff <- lw[n - m]
+  x <- exp(lw[(n - m + 1):n]) - exp(cutoff)
+  if (all(x <= 0)) return(NA_real_)
+  x <- sort(x)
+  n_x <- length(x)
+  n_grid <- 30 + floor(sqrt(n_x))
+  jj <- seq_len(n_grid)
+  xstar <- x[floor(n_x / 4 + 0.5)]
+  theta <- 1 / x[n_x] + (1 - sqrt(n_grid / (jj - 0.5))) / 3 / xstar
+  prof <- vapply(theta, \(th) {
+    k <- mean(log1p(-th * x))
+    log(-th / k) - k - 1
+  }, numeric(1))
+  l_theta <- n_x * prof
+  w_theta <- exp(l_theta - max(l_theta))
+  w_theta <- w_theta / sum(w_theta)
+  theta_hat <- sum(theta * w_theta)
+  k <- mean(log1p(-theta_hat * x))
+  (n_x * k + 10 * 0.5) / (n_x + 10)
 }
 
 # mvQuad 稀疏格點（Smolyak，GHe）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
@@ -660,12 +735,18 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   ck <- x$checks
   if (!is.null(ck)) {
-    low <- if (is.na(ck$k_low)) "" else sprintf("; log p(y) with %s %d differs by %.3g", if (identical(x$grid, "sparse"))
-      "level" else "k =", ck$k_low, ck$log_ml_change)
-    cat(sprintf("  checks: max |gradient| at the mode %.2g; scaled Hessian condition number %.3g%s\n", ck$max_grad,
-      ck$hess_cond, low))
-    if (isTRUE(abs(ck$log_ml_change) > 0.1)) {
-      cat("  note: log p(y) still changes with the grid; check with a larger k (the summaries may change too)\n")
+    cat(sprintf("  checks: max |gradient| at the mode %.2g; scaled Hessian condition number %.3g\n", ck$max_grad,
+      ck$hess_cond))
+    if (!is.null(ck$pareto_k)) {
+      cat(sprintf(paste0("  importance sampling (%d draws at the mode): log p(y) %.4f (SE %.2g), the grid ",
+        "differs by %.3g; Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change, ck$pareto_k))
+      if (isTRUE(ck$pareto_k > ck$pareto_k_max)) {
+        cat(sprintf(paste0("  note: Pareto k is above %.2f, so the importance-sampling check is not reliable: the ",
+          "posterior is far from Gaussian (check with jaba_mcmc())\n"), ck$pareto_k_max))
+      } else if (isTRUE(abs(ck$log_ml_change) > max(0.1, 3 * ck$is_se))) {
+        cat(paste0("  note: log p(y) on the grid differs from importance sampling; use a larger k (product grid) ",
+          "or level (sparse grid), or check with jaba_mcmc() (the summaries may change too)\n"))
+      }
     }
     if (ck$n_nonfinite > 0) cat(sprintf("  note: %d of %d grid points had a non-finite log posterior (weight 0)\n",
       ck$n_nonfinite, ck$n_nodes))

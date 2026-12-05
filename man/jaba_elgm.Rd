@@ -14,7 +14,8 @@ jaba_elgm(
   control = list(),
   max_points = 1e+05,
   quantiles = c("skew", "marginal", "sir"),
-  cores = 1L
+  cores = 1L,
+  check_draws = 200
 )
 }
 \arguments{
@@ -43,7 +44,11 @@ mode from \code{jaba_ml()}.}
 
 \item{cores}{Evaluate the grid points on this many cores
 (\code{parallel::mclapply()}; not on Windows). Worth it when one evaluation is
-slow, for example a large \code{quadrature()} layer.
+slow, for example a large \code{quadrature()} layer.}
+
+\item{check_draws}{Number of importance-sampling draws for the check of
+log p(y) in \verb{$checks} (each draw costs one evaluation, like a grid
+point). 0 skips the check.
 The grid is centred at the posterior mode on the unconstrained scale (with
 the Jacobian of the transformation), which can be far from the mode on the
 original scale: for a variance whose original-scale mode is 0, the
@@ -53,10 +58,18 @@ before the grid is built.
 \verb{$checks} (also printed) holds the largest gradient at the mode, the
 condition number of the scaled Hessian (large values mean a nearly
 unidentified combination of parameters), the number of grid points with a
-non-finite log posterior, and log p(y) on a coarser grid (\code{k - 2} for the
-product grid, level \code{k - 1} for the sparse grid; for \code{k = 3} this is the
-Laplace approximation at the mode). When log p(y) changes by more than 0.1
-between the two, use a larger \code{k}.}
+non-finite log posterior, and a separate estimate of log p(y) by importance
+sampling: \code{check_draws} draws at the mode, scaled by the inverse Hessian,
+from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
+antithetic pairs. It reports the estimate, its SE, the
+difference from the grid (\verb{$log_ml_change}) and the Pareto k of the weights
+(Vehtari et al., 2024). The estimate is reliable when k is below
+\code{min(1 - 1 / log10(check_draws), 0.7)}. When the grid differs from it by
+more than 0.1 (and 3 SE), use a larger \code{k} or check with \code{jaba_mcmc()}.
+With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
+catches differences of about 0.15 or more; smaller grid errors (0.06 for a
+2PL with 16 outer parameters) need more draws.
+The draws use a fixed seed and leave the random-number state unchanged.}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the

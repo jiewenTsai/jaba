@@ -1,5 +1,39 @@
 # jaba 0.5.0 (2026-12-05)
 
+## ELGM
+
+- New `jaba_latent()`: posterior means, SDs and quantiles of the latent
+  variables, averaged over the outer posterior (a mixture over the ELGM nodes
+  or over MCMC draws; Stringer, Brown & Stafford, 2023). In eight schools the
+  means are within 0.02 of the closed form. The plug-in SDs at the mode are
+  4.4 to 4.9 against true 6.2 to 8.1.
+- `jaba_elgm()`, `jaba_mcmc("mh")` and `jaba_mcmc("stan")` now find the mode on
+  the unconstrained scale and move the inner quadrature there. In eight schools
+  τ's original-scale mode is 0. Before this change ELGM reported E[τ] = 7e-6
+  and MH had R-hat 14.
+- Fixed: the one-step Newton re-centring of 0.4.3 did not move. `Matrix::solve()`
+  reused a stale factorization cached on TMB's Hessian. Its accuracy claims
+  measured extrapolation only.
+- `$checks` (printed): the largest gradient at the mode, the condition number
+  of the scaled Hessian, non-finite grid points, and log p(y) by importance
+  sampling (`check_draws = 200`). The importance-sampling estimate uses an
+  equal Gaussian/t(6) mixture at the mode in antithetic pairs, and comes with
+  its SE and the Pareto k. It replaces a comparison with a coarser grid, which
+  shares most of the grid's error. For the 2PL with d = 16 that comparison
+  showed 0.0035 where the error is 0.06. The check costs about as much as 200
+  grid points; `check_draws = 0` skips it.
+- Faster adaptive quadrature. The rounds stop once the estimate stops moving
+  (a fixed-point iteration, Schilling & Bock, 2005). The unit structure is
+  computed once, and one-dimensional units skip the per-unit loop. The 2PL with
+  d = 16 and 3000 persons takes 8 s instead of 14.6 s, with log p(y) unchanged.
+- `bench/elgm/` (not in the package): stage timing and grid accuracy against
+  brute force, a product grid and importance sampling. Run it before claiming
+  speed or accuracy. A central composite design (as in INLA) was tried there
+  and not adopted: on the 2PL its mean error was 0.12 SD against 0.017 for the
+  sparse grid.
+
+## Front end
+
 - nimble is no longer needed. jaba reads the BUGS code itself (`bugs_ir()`),
   including `T()` truncation, `dinterval()` censoring and the multivariate
   distributions (`dmnorm`, `dwish`, `dinvwish`), standardized as nimble does.

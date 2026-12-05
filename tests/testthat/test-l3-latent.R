@@ -63,19 +63,40 @@ test_that("jaba_latent() refuses fits it cannot handle", {
   expect_error(jaba_latent(list()), "jaba_elgm")
 })
 
-test_that("ELGM checks: gradient, scaled Hessian condition, log p(y) on a coarser grid", {
+test_that("ELGM checks: gradient, scaled Hessian condition, log p(y) by importance sampling", {
   dat <- eight_schools()
-  fit3 <- suppressMessages(jaba_elgm(eight_code, dat, k = 3))
-  fit1 <- suppressMessages(jaba_elgm(eight_code, dat, k = 1))
-  ck <- fit3$checks
+  set.seed(5)
+  before <- stats::runif(1)
+  set.seed(5)
+  fit7 <- suppressMessages(jaba_elgm(eight_code, dat, k = 7))
+  # 檢查用固定種子抽樣，抽完還原：使用者的亂數狀態不變
+  expect_equal(stats::runif(1), before)
+  ck <- fit7$checks
   expect_lt(ck$max_grad, 1e-3)
   expect_true(is.finite(ck$hess_cond) && ck$hess_cond >= 1)
   expect_equal(ck$n_nonfinite, 0)
-  # k = 3 的粗格點是 k = 1，也就是眾數的 Laplace：和 jaba_elgm(k = 1) 的 log p(y) 相同
-  expect_equal(ck$k_low, 1)
-  expect_equal(ck$log_ml_low, fit1$log_ml, tolerance = 1e-6)
-  expect_equal(ck$log_ml_change, fit3$log_ml - fit1$log_ml)
-  expect_match(paste(utils::capture.output(print(fit3)), collapse = "\n"), "checks: max \\|gradient\\|")
-  # k = 1 沒有更粗的格點
-  expect_true(is.na(fit1$checks$k_low))
+  expect_equal(ck$is_draws, 200)
+  expect_equal(ck$log_ml_change, fit7$log_ml - ck$is_log_ml)
+  # 參考 log p(y) = -32.5051（乘積格點 k = 15，bench/elgm）：重要性抽樣實測差 0.025（SE 0.069）
+  expect_lt(abs(ck$is_log_ml + 32.5051), 3 * ck$is_se)
+  # log tau 往 tau → 0 有指數尾巴，離常態遠：Pareto k 0.74，超過 200 次抽樣的門檻 0.57，印出提醒
+  expect_gt(ck$pareto_k, ck$pareto_k_max)
+  out <- paste(utils::capture.output(print(fit7)), collapse = "\n")
+  expect_match(out, "checks: max \\|gradient\\|")
+  expect_match(out, "Pareto k is above")
+  # check_draws = 0 不做重要性抽樣
+  fit0 <- suppressMessages(jaba_elgm(eight_code, dat, k = 3, check_draws = 0))
+  expect_null(fit0$checks$is_log_ml)
+})
+
+test_that("pareto_k() matches loo::psis()", {
+  # 參考值由 loo 2.10.1 的 psis(lw, r_eff = 1)$diagnostics$pareto_k 算出
+  set.seed(11)
+  x <- stats::rnorm(1000)
+  lw1 <- stats::dnorm(x, 0, 1.5, log = TRUE) - stats::dnorm(x, log = TRUE)
+  set.seed(12)
+  x <- stats::rt(1000, 6)
+  lw2 <- stats::dnorm(x, log = TRUE) - stats::dt(x, 6, log = TRUE)
+  expect_equal(pareto_k(lw1), 0.597965, tolerance = 1e-5)
+  expect_equal(pareto_k(lw2), -1.377107, tolerance = 1e-5)
 })

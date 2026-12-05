@@ -147,6 +147,9 @@ refreeze_adaptive <- function(model, par) {
 #' @param cores Evaluate the grid points on this many cores
 #'   (`parallel::mclapply()`; not on Windows). Worth it when one evaluation is
 #'   slow, for example a large `quadrature()` layer.
+#' @param check_draws Number of importance-sampling draws for the check of
+#'   log p(y) in `$checks` (each draw costs one evaluation, like a grid
+#'   point). 0 skips the check.
 #' The grid is centred at the posterior mode on the unconstrained scale (with
 #' the Jacobian of the transformation), which can be far from the mode on the
 #' original scale: for a variance whose original-scale mode is 0, the
@@ -156,10 +159,18 @@ refreeze_adaptive <- function(model, par) {
 #' `$checks` (also printed) holds the largest gradient at the mode, the
 #' condition number of the scaled Hessian (large values mean a nearly
 #' unidentified combination of parameters), the number of grid points with a
-#' non-finite log posterior, and log p(y) on a coarser grid (`k - 2` for the
-#' product grid, level `k - 1` for the sparse grid; for `k = 3` this is the
-#' Laplace approximation at the mode). When log p(y) changes by more than 0.1
-#' between the two, use a larger `k`.
+#' non-finite log posterior, and a separate estimate of log p(y) by importance
+#' sampling: `check_draws` draws at the mode, scaled by the inverse Hessian,
+#' from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
+#' antithetic pairs. It reports the estimate, its SE, the
+#' difference from the grid (`$log_ml_change`) and the Pareto k of the weights
+#' (Vehtari et al., 2024). The estimate is reliable when k is below
+#' `min(1 - 1 / log10(check_draws), 0.7)`. When the grid differs from it by
+#' more than 0.1 (and 3 SE), use a larger `k` or check with `jaba_mcmc()`.
+#' With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
+#' catches differences of about 0.15 or more; smaller grid errors (0.06 for a
+#' 2PL with 16 outer parameters) need more draws.
+#' The draws use a fixed seed and leave the random-number state unchanged.
 #'
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
 #'   aghq object (`$quad`), the log evidence (`$log_ml`) and the checks
@@ -168,7 +179,7 @@ refreeze_adaptive <- function(model, par) {
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
                       control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir"),
-                      cores = 1L) {
+                      cores = 1L, check_draws = 200) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
   quantiles <- match.arg(quantiles)
@@ -195,7 +206,7 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
     stop("jaba_elgm: quantiles = \"marginal\" needs the product grid; use \"skew\" or \"sir\"", call. = FALSE)
   }
   out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points,
-    quantiles = quantiles, cores = cores)
+    quantiles = quantiles, cores = cores, check_draws = check_draws)
   out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
   if (quantiles == "sir" && k > 1) {
     # SIR：每個提議點都要算一次目標函數（含內層），比格點本身貴很多

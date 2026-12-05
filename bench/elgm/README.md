@@ -25,14 +25,14 @@ In `grids.csv`:
 
 ### Timing: 2PL, d = 16, sparse level 3, 6 cores
 
-7.6 s in total, log p(y) −13668.5248.
+8.05 s in total, log p(y) −13668.5248. `timing.csv` holds the run with the importance-sampling check. Before the check, the total was 7.6 s and `elgm_checks` took 0.4 s.
 
 | Stage | Seconds |
 |---|---|
-| grid points (`grid_normalize`) | 4.3 |
-| adaptive ML (2 rounds and the 2q check) | 1.5 |
+| grid points (`grid_normalize`) | 3.6 |
+| adaptive ML (2 rounds and the 2q check) | 1.6 |
 | re-centred objective (`recentred_ff`) | 1.1 |
-| `elgm_checks` | 0.4 |
+| `elgm_checks` (200 importance-sampling draws) | 1.1 |
 | `outer_mode` | 0.15 |
 
 ### Grids
@@ -64,6 +64,16 @@ For the 2PL, a second importance-sampling run (40,000 draws, ESS 23,000, another
    - log p(y) is 0.06 too low at level 3, the same as k = 1.
    - SDs are up to 5 to 8% too small, at both level 3 and level 4.
    - Means are good (0.02 to 0.03 SD).
-3. **`$checks` understates the error for the 2PL.** Level 3 against level 2 differs by 0.0035, but the error of level 3 is 0.06. Both levels share most of their error, so the coarser-grid comparison is optimistic at larger d.
-   - A check that does not share the grid's error would be better, for example a small importance-sampling run with a Pareto-k diagnostic. This is not done yet.
+3. **The coarser-grid check understated the error, so it was replaced.** For the 2PL, level 3 against level 2 differed by 0.0035, but the error of level 3 is 0.06. Both levels share most of their error.
+   - `$checks` now estimates log p(y) by importance sampling: 200 draws at the mode, an equal mixture of a Gaussian and a t(6), in antithetic pairs. It also reports the Pareto k (`pareto_k()`, the same as `loo::psis()`).
+   - Proposals compared (RMSE of log p(y) over 5 seeds, 200 draws):
+
+     | Proposal | eight schools | GLMM | 2PL |
+     |---|---|---|---|
+     | t(6) | 0.019 | 0.048 | 0.053 |
+     | Gaussian, antithetic | 0.073 | 0.020 | 0.020 |
+     | mixture, antithetic (used) | 0.045 | 0.025 | 0.050 |
+
+   - The Gaussian-only proposal was rejected. On eight schools, log τ has an exponential tail towards τ → 0. The Gaussian estimate was 0.1 too low (5 SE), and its Pareto k of 0.47 did not flag this. With the mixture, the Pareto k is 0.74, above the threshold of 0.57 for 200 draws, so the check says it is unreliable there.
+   - With 200 draws the check catches errors of about 0.15 or more. The 0.06 of the 2PL needs more draws (`check_draws`).
 4. **Importance sampling with a t proposal works well for the 2PL.** It has ESS 5,600 out of 10,000 draws, and it took 55 s against 4.2 s for sparse level 3.
