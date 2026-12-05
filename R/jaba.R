@@ -789,38 +789,12 @@ fit_values <- function(fit, internal = FALSE) {
   if (is.null(fit$model$ir)) stop("jaba_values: needs a model built from BUGS code; use coef()", call. = FALSE)
   model <- fit$model
   ir <- model$ir
+  # 自由參數換回模式裡的值：和目標函數同一組變換（transform.R）。
+  # 用 parList()：有 map 時 fit$par 少了固定住的元素，parList() 把它們補回來
   par_list <- model$obj$env$parList(fit$par)
-  out <- list()
-  for (v in model$layers$fixed) {
-    val <- ir$values[[v]]
-    if (v %in% model$layers$simplex_par) {
-      th_all <- fit$par[names(fit$par) == v]
-      off <- 0
-      for (pos in environment(model$f)$.sx[[v]]) {
-        e <- c(exp(th_all[off + seq_len(length(pos) - 1)]), 1)
-        val[pos] <- e / sum(e)
-        off <- off + length(pos) - 1
-      }
-    } else if (v %in% model$layers$pd_par) {
-      env <- environment(model$f)
-      th_all <- fit$par[names(fit$par) == v]
-      off <- 0
-      for (bi in env$.pd[[v]]) {
-        n_th <- length(bi$lt)
-        th <- th_all[off + seq_len(n_th)]
-        th[bi$dg] <- exp(th[bi$dg])
-        low <- matrix(0, bi$p, bi$p)
-        low[bi$lt] <- th
-        val[bi$pos] <- as.vector(low %*% t(low))
-        off <- off + n_th
-      }
-    } else {
-      x <- par_list[[v]]
-      if (v %in% model$layers$log_par) x <- exp(x)
-      val[model$idx[[v]]] <- x
-    }
-    out[[v]] <- val
-  }
+  p_full <- unlist(lapply(names(par_list), \(v) setNames(as.vector(par_list[[v]]), rep(v, length(par_list[[v]])))))
+  tv <- transform_values(ir, p_full)
+  out <- tv$values[model$layers$fixed]
   # 有確定性宣告的元素（例如 lam[1, 2] <- 0，其餘元素估計），以及只由估計參數算出的確定性變數
   # （例如預設切點 cut[k] = c1 + 間距的累加）：把估計值代入，在 IR 上算這些列（和它們上游的決定性列）
   det_rows <- unlist(lapply(names(out), \(v) {

@@ -371,69 +371,25 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   assign(".init", init_vals, envir = cenv)
   assign(".idx", idx, envir = cenv)
   head_lines <- vapply(model_vars, \(v) sprintf("%s <- RTMB::AD(.init[[\"%s\"]])", v, v), character(1))
-  # 正定矩陣參數：每個多變量節點一段
-  pd_info <- lapply(setNames(pd_par, pd_par), \(v) {
-    lapply(ir_node_elems(ir, v), \(pos) {
-      p <- round(sqrt(length(pos)))
-      lt <- which(lower.tri(diag(p), diag = TRUE))
-      list(pos = pos, p = p, lt = lt, dg = which(lt %in% ((seq_len(p) - 1) * (p + 1) + 1)))
-    })
-  })
-  assign(".pd", pd_info, envir = cenv)
-  # ddirch 的參數（fixed 裡的機率向量）：每個節點 K 個元素只有 K - 1 個自由度。
-  # 逐元素估計時總和不受限制，dcat 又會自己正規化，估計值因此不在單純形上（實測總和 0.84）。
-  # 改用加法對數比 p = (exp(th), 1) / sum：K - 1 個參數，Jacobian 是 sum(log p)
-  simplex_par <- Filter(\(v) {
-    rows <- ir_var_rows(ir, v)
-    rows <- rows[ir$row_stoch[rows]]
-    dists <- vapply(unique(ir$row_decl[rows]), \(k) decls[[k]]$dist, character(1))
-    length(rows) > 0 && all(dists == "ddirch")
-  }, setdiff(fixed, pd_par))
-  bad_log <- intersect(simplex_par, log_par)
-  if (length(bad_log) > 0) {
-    stop("jaba: `", bad_log[1], "` has a ddirch() prior and is estimated on the simplex automatically; ",
-      "remove it from `log_par`", call. = FALSE)
-  }
+  # fixed 變數的值空間變換（log、單純形、log-Cholesky）：ir_layer() 決定種類，函數在 transform.R，
+  # 這裡只產生呼叫。函數的環境換成 cenv，才用得到 AD 版的 [<-
+  tr_plan <- lay$transform
+  simplex_par <- names(Filter(\(tr) tr$kind == "simplex", tr_plan))
   bad_map <- intersect(simplex_par, names(map))
   if (length(bad_map) > 0) stop("jaba: `map` is not supported for the ddirch() parameter `", bad_map[1], "`", call. = FALSE)
-  sx_info <- lapply(setNames(simplex_par, simplex_par), \(v) ir_node_elems(ir, v, stoch_only = TRUE))
-  assign(".sx", sx_info, envir = cenv)
+  for (kind in names(value_tr)) {
+    fb <- value_tr[[kind]]$backward
+    environment(fb) <- cenv
+    assign(paste0(".tr_", kind), fb, envir = cenv)
+  }
+  assign(".tri", lapply(tr_plan, `[[`, "info"), envir = cenv)
   par_lines <- vapply(vars_est, \(v) {
-    if (v %in% simplex_par) {
-      off <- 0
-      blocks <- character(0)
-      for (b in seq_along(sx_info[[v]])) {
-        n_th <- length(sx_info[[v]][[b]]) - 1
-        blocks <- c(blocks, sprintf(paste0(".e <- c(exp(pars[[\"%s\"]][%d:%d]), 1); .s <- .e / sum(.e); ",
-          ".jac <- .jac + sum(log(.s)); %s[.sx[[\"%s\"]][[%d]]] <- .s"), v, off + 1, off + n_th, v, v, b))
-        off <- off + n_th
-      }
-      return(paste(blocks, collapse = "; "))
-    }
-    if (v %in% pd_par) {
-      blocks <- vapply(seq_along(pd_info[[v]]), \(b) {
-        bi <- pd_info[[v]][[b]]
-        n_th <- length(bi$lt)
-        off <- (b - 1) * n_th
-        # Jacobian（Σ = L Lᵀ，L 的對角在 log 尺度）：p log 2 + Σ_i (p − i + 2) log L_ii，和 Stan 的共變異矩陣轉換相同
-        jac_coef <- paste(bi$p - seq_len(bi$p) + 2, collapse = ", ")
-        sprintf(paste0(".th <- pars[[\"%s\"]][%d:%d]; ",
-          ".jac <- .jac + %d * log(2) + sum(c(%s) * .th[.pd[[\"%s\"]][[%d]]$dg]); ",
-          ".th[.pd[[\"%s\"]][[%d]]$dg] <- exp(.th[.pd[[\"%s\"]][[%d]]$dg]); ",
-          ".L <- RTMB::AD(matrix(0, %dL, %dL)); .L[.pd[[\"%s\"]][[%d]]$lt] <- .th; ",
-          "%s[.pd[[\"%s\"]][[%d]]$pos] <- as.vector(.L %%*%% t(.L))"),
-          v, off + 1, off + n_th, bi$p, jac_coef, v, b, v, b, v, b, bi$p, bi$p, v, b, v, v, b)
-      }, character(1))
-      return(paste(blocks, collapse = "; "))
-    }
-    if (v %in% log_par) {
-      sprintf(".jac <- .jac + sum(pars[[\"%s\"]]); %s[.idx[[\"%s\"]]] <- exp(pars[[\"%s\"]])", v, v, v, v)
-    } else if (v %in% c(random, sr)) {
+    if (v %in% c(random, sr)) {
       # obj$simulate() 重抽隨機效果時 pars 是 simref（見 put_random()）
-      sprintf("%s <- .put_random(%s, .idx[[\"%s\"]], pars[[\"%s\"]])", v, v, v, v)
-    } else {
-      sprintf("%s[.idx[[\"%s\"]]] <- pars[[\"%s\"]]", v, v, v)
+      return(sprintf("%s <- .put_random(%s, .idx[[\"%s\"]], pars[[\"%s\"]])", v, v, v, v))
     }
+    sprintf(".tr <- .tr_%s(pars[[\"%s\"]], %s, .tri[[\"%s\"]])\n  %s <- .tr$x\n  .jac <- .jac + .tr$jac",
+      tr_plan[[v]]$kind, v, v, v, v)
   }, character(1))
   tail_line <- if (bayes) "-.ll - .jac" else "-.ll"
   # 觀測值標成 OBS()：obj$simulate() 依各列的 RTMB 密度重抽它們（隨機效果也從先驗重抽），
@@ -451,30 +407,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   sec_gen <- proc.time()[["elapsed"]] - t_gen
 
   par0 <- lapply(setNames(vars_est, vars_est), \(v) {
-    if (v %in% simplex_par) {
-      th <- unlist(lapply(sx_info[[v]], \(pos) {
-        p <- as.numeric(ir$values[[v]])[pos]
-        if (anyNA(p) || any(p <= 0)) {
-          stop("jaba: `", v, "` (ddirch) needs positive starting values in `inits`", call. = FALSE)
-        }
-        log(p[-length(p)] / p[length(p)])
-      }))
-      return(th)
+    if (v %in% fixed) {
+      tr <- tr_plan[[v]]
+      return(value_tr[[tr$kind]]$forward(ir$values[[v]], tr$info, v))
     }
-    if (v %in% pd_par) {
-      th <- unlist(lapply(pd_info[[v]], \(bi) {
-        mat <- matrix(as.numeric(ir$values[[v]])[bi$pos], bi$p, bi$p)
-        low <- t(chol(mat))
-        out <- low[bi$lt]
-        out[bi$dg] <- log(out[bi$dg])
-        out
-      }))
-      return(th)
-    }
-    x <- as.numeric(ir$values[[v]])[idx[[v]]]
     # random 與 sr 沒給 inits 時從 0 開始（內層每次評估都會重新找眾數或加總）
-    if (v %in% c(random, sr)) x[is.na(x)] <- 0
-    if (v %in% log_par) log(x) else x
+    x <- as.numeric(ir$values[[v]])[idx[[v]]]
+    x[is.na(x)] <- 0
+    x
   })
   check_start(par0, log_par)
   # sr_adaptive：先用 Laplace 錄帶，jaba_ml() 再換成適應性 Gauss–Hermite（見 adaptive_obj()）

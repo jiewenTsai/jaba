@@ -92,6 +92,8 @@
 "test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",1,2,182.565581772077,179.642536829811
 "test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",2,2,182.565581772077,179.642536829811
 "test-l1-structure.R","BUGS/JAGS model text with T() truncation gives the same model as quote()",3,2,182.565581772077,179.642536829811
+"test-l1-transform.R","ir_layer() picks the transform from the prior and the layers",1,3,84.0010165196829,83.8718406612175
+"test-l1-transform.R","ir_layer() picks the transform from the prior and the layers",2,1,60.9912910785487,60.6531993718532
 "test-l2-bayes.R","pd_par Jacobian matches the numerical Jacobian of theta -> vech(W)",1,3,84.0010165196829,83.8718406612175
 "test-l2-bayes.R","pd_par Jacobian matches the numerical Jacobian of theta -> vech(W)",2,3,80.0645271646055,80.0050999661132
 "test-l2-bayes.R","bayes objective adds the priors of the fixed variables",1,1,60.9912910785487,60.6531993718532

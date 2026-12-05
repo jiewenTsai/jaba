@@ -25,47 +25,15 @@ oracle_rows <- function(model) {
 }
 
 # 參數向量（所有參數，依 MakeADFun 的順序與名稱）→ IR 上的值，以及轉換的 log Jacobian
+# fixed 的變換和產生的程式呼叫同一組函數（transform.R），所以這裡比不到變換本身；
+# 變換另由 test-l1-transform.R 對數值 Jacobian 檢查
 oracle_values <- function(model, p) {
   ir <- model$ir
-  lay <- model$layers
-  fenv <- environment(model$f)
-  values <- ir$values
-  jac <- 0
-  for (v in c(lay$fixed, lay$random, lay$sr)) {
-    th <- unname(p[names(p) == v])
-    val <- values[[v]]
-    if (v %in% lay$simplex_par) {
-      off <- 0
-      for (pos in fenv$.sx[[v]]) {
-        e <- c(exp(th[off + seq_len(length(pos) - 1)]), 1)
-        s <- e / sum(e)
-        val[pos] <- s
-        jac <- jac + sum(log(s))
-        off <- off + length(pos) - 1
-      }
-    } else if (v %in% lay$pd_par) {
-      off <- 0
-      for (bi in fenv$.pd[[v]]) {
-        n_th <- length(bi$lt)
-        lt <- th[off + seq_len(n_th)]
-        log_diag <- lt[bi$dg]
-        # Σ = L Lᵀ、L 的對角在 log 尺度：log|J| = p log 2 + Σ_i (p − i + 2) log L_ii
-        jac <- jac + bi$p * log(2) + sum((bi$p - seq_len(bi$p) + 2) * log_diag)
-        lt[bi$dg] <- exp(log_diag)
-        low <- matrix(0, bi$p, bi$p)
-        low[bi$lt] <- lt
-        val[bi$pos] <- as.vector(low %*% t(low))
-        off <- off + n_th
-      }
-    } else if (v %in% lay$log_par) {
-      val[model$idx[[v]]] <- exp(th)
-      jac <- jac + sum(th)
-    } else {
-      val[model$idx[[v]]] <- th
-    }
-    values[[v]] <- val
+  out <- transform_values(ir, p)
+  for (v in c(model$layers$random, model$layers$sr)) {
+    out$values[[v]][model$idx[[v]]] <- unname(p[names(p) == v])
   }
-  list(values = values, jac = jac)
+  out
 }
 
 # 一組隨機列在 values 下的對數密度總和（逐列直譯；決定性的上游先在 IR 上算好）

@@ -14,6 +14,7 @@
 #   need_det    決定性列裡要算的：保留列的上游（其餘是生成量）
 #   row_in_obj  每一列是否進目標函數（codegen 的 decl_gids() 依這個取列）
 #   row_layer   每一列的角色："data"、"fixed"、"random"、"sr"、"marginalize"、"determ"，不進目標函數的是 "out"
+#   transform   每個 fixed 變數的值空間變換（kind："identity"、"log"、"simplex"、"pd"，與 info；見 transform.R）
 ir_layer <- function(ir, data, fixed = character(), random = character(), sr = character(),
                      marginalize = character(), log_par = character(), pd_par = character(), bayes = FALSE) {
   check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
@@ -72,8 +73,9 @@ ir_layer <- function(ir, data, fixed = character(), random = character(), sr = c
   row_layer[!row_in_obj] <- "out"
   # z 的列不經 decl_gids()：codegen 對 z 的宣告另外產生加總（含部分觀測的遮罩）
   if (!is.null(mz)) row_layer[mz$z_gid] <- "marginalize"
+  transform <- transform_plan(ir, fixed, log_par, pd_par, idx)
   ir$layer <- list(vars = list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
     pd_par = pd_par), bayes = bayes, idx = idx, est_rows = est_rows, calc = calc, mz = mz, keep_row = keep_row,
-    need_det = need_det, row_in_obj = row_in_obj, row_layer = row_layer)
+    need_det = need_det, row_in_obj = row_in_obj, row_layer = row_layer, transform = transform)
   ir
 }
