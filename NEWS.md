@@ -34,9 +34,11 @@
     itself. SHASH, asymmetric Laplace, inverse gamma, zero-inflated Poisson,
     and the logit, probit and cloglog Bernoulli and binomial forms have their
     own draws.
-  - Coverage: of the 287 models the test suite builds, 127 simulate.
-    - 111 integrate on a grid (`sr`) and 21 sum out a discrete latent
-      variable; these give an error for now.
+  - Grid-integrated latent variables (`sr`, including adaptive quadrature)
+    are drawn from their prior, like the Laplace ones. For an adaptive fit,
+    `simulate()` uses the Laplace-taped objective (`$laplace_obj`).
+  - Coverage: of the 288 models the test suite builds, 232 simulate.
+    - 23 sum out a discrete latent variable (`marginalize`).
     - The rest: `dcat` data, grouped multivariate normal rows, a CFA with the
       data inside matrix algebra, discrete parameters (Gibbs) and `dloglik`.
     - `bench/golden/simulate_coverage.R` lists them.

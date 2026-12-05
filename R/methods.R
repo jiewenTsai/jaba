@@ -161,12 +161,13 @@ residuals.jaba_fit <- function(object, ...) not_implemented("residuals()")
 #' in the generated objective, so `RTMB::checkConsistency(fit$model$obj)`
 #' also works, a check of the Laplace approximation.
 #'
-#' Not every model can be simulated: the outcome's density must be one RTMB
-#' can draw from (`dnorm`, `dbern`, `dbin`, `dpois`, `dgamma`, `dbeta`,
-#' `dmnorm` and the other RTMB densities). Densities that are jaba's own
-#' (ordinal, partial credit, zero-inflated, Wishart, ...), latent variables
-#' integrated on a grid (`sr`) and discrete latent variables that are summed
-#' out are not simulated. These give an error.
+#' Latent variables integrated on a grid (`sr`, also with adaptive
+#' quadrature) are drawn from their prior like the Laplace ones. Outcomes can
+#' have any RTMB density and jaba's own ordinal, partial-credit, category,
+#' SHASH, asymmetric Laplace, inverse gamma and zero-inflated Poisson
+#' densities. Not simulated (an error): discrete latent variables that are
+#' summed out (`marginalize`), `dcat` data, `loglik()` outcomes, and
+#' multivariate normal data grouped by rows.
 #'
 #' @param object A `jaba_fit`.
 #' @param nsim Number of data sets.
@@ -179,11 +180,8 @@ residuals.jaba_fit <- function(object, ...) not_implemented("residuals()")
 #' @export
 simulate.jaba_fit <- function(object, nsim = 1, seed = NULL, random = FALSE, ...) {
   model <- object$model
-  obj <- model$obj
-  if (length(model$layers$sr) > 0 || !is.null(model$sr_adaptive)) {
-    stop("simulate(): latent variables integrated on a grid (sr) cannot be simulated yet; integrate them by Laplace",
-      call. = FALSE)
-  }
+  # 適應性求積的估計結果：$obj 是求積的目標函數（沒有隨機效果層），錄帶時的 Laplace 版留在 $laplace_obj
+  obj <- model$laplace_obj %||% model$obj
   local_seed(seed)
   # 外層參數放在估計值；obj$fn() 也把隨機效果放在眾數，simulate() 再從先驗重抽
   obj$fn(object$par)

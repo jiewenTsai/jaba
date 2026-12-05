@@ -160,7 +160,8 @@
 "test-l3-simulate.R","checkConsistency() works on a jaba model",1,7,1385.33353443396,1381.46406801401
 "test-l3-simulate.R","jaba's own densities simulate: ordinal, SHASH, asymmetric Laplace, probit",1,2,3115.34730897921,3115.54991907573
 "test-l3-simulate.R","models simulate() cannot draw from give a clear error",1,1,13.0191738772073,12.8745176973707
-"test-l3-simulate.R","models simulate() cannot draw from give a clear error",2,7,1382.82725245997,1378.95838638985
+"test-l3-simulate.R","simulate() draws grid-integrated latent variables (sr, adaptive) from their prior",1,7,1382.82725245997,1378.95838638985
+"test-l3-simulate.R","simulate() draws grid-integrated latent variables (sr, adaptive) from their prior",2,7,1385.33353443396,1381.46406801401
 "test-l4-casewise.R","2PL (sr): case-wise scores and EAP equal mirt",1,10,1014.56203780609,1014.70602009231
 "test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024
 "test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923

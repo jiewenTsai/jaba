@@ -110,8 +110,18 @@ test_that("models simulate() cannot draw from give a clear error", {
     y ~ loglik(-(y - mu)^2 / 2, dim = n)
   }), data = list(y = rnorm(30), n = 30))
   expect_error(simulate(jaba_ml(ll_mod)), "cannot be simulated")
-  # 格點積分的潛在變數
+})
+
+test_that("simulate() draws grid-integrated latent variables (sr, adaptive) from their prior", {
   dat <- sim_data()
-  mod_sr <- jaba(sim_code, data = dat, latent = list(sr = "theta"))
-  expect_error(simulate(jaba_ml(mod_sr)), "grid")
+  for (lat in list(list(sr = "theta"), list(quadrature = "theta"))) {
+    mod <- jaba(sim_code, data = dat, latent = lat)
+    fit <- jaba_ml(mod)
+    sims <- simulate(fit, nsim = 60, seed = 2, random = TRUE)
+    item_means <- rowMeans(sapply(sims, \(s) colMeans(s$y)))
+    expect_lt(max(abs(item_means - colMeans(dat$y))), 0.02)
+    expect_lt(abs(mean(sapply(sims, \(s) sd(s$theta))) - 1), 0.05)
+    # 估計用的目標函數（適應性求積時是求積版）在模擬後照舊
+    expect_equal(fit$model$obj$fn(fit$par), fit$nll, tolerance = 1e-6, ignore_attr = TRUE)
+  }
 })

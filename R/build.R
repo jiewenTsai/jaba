@@ -453,7 +453,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
     if (v %in% log_par) {
       sprintf(".jac <- .jac + sum(pars[[\"%s\"]]); %s[.idx[[\"%s\"]]] <- exp(pars[[\"%s\"]])", v, v, v, v)
-    } else if (v %in% random) {
+    } else if (v %in% c(random, sr)) {
       # obj$simulate() 重抽隨機效果時 pars 是 simref（見 put_random()）
       sprintf("%s <- .put_random(%s, .idx[[\"%s\"]], pars[[\"%s\"]])", v, v, v, v)
     } else {

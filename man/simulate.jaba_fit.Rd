@@ -32,10 +32,11 @@ in the generated objective, so \code{RTMB::checkConsistency(fit$model$obj)}
 also works, a check of the Laplace approximation.
 }
 \details{
-Not every model can be simulated: the outcome's density must be one RTMB
-can draw from (\code{dnorm}, \code{dbern}, \code{dbin}, \code{dpois}, \code{dgamma}, \code{dbeta},
-\code{dmnorm} and the other RTMB densities). Densities that are jaba's own
-(ordinal, partial credit, zero-inflated, Wishart, ...), latent variables
-integrated on a grid (\code{sr}) and discrete latent variables that are summed
-out are not simulated. These give an error.
+Latent variables integrated on a grid (\code{sr}, also with adaptive
+quadrature) are drawn from their prior like the Laplace ones. Outcomes can
+have any RTMB density and jaba's own ordinal, partial-credit, category,
+SHASH, asymmetric Laplace, inverse gamma and zero-inflated Poisson
+densities. Not simulated (an error): discrete latent variables that are
+summed out (\code{marginalize}), \code{dcat} data, \code{loglik()} outcomes, and
+multivariate normal data grouped by rows.
 }

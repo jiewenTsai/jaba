@@ -17,9 +17,8 @@ CovReporter <- R6::R6Class("CovReporter", inherit = testthat::Reporter, public =
 orig_jaba <- get("jaba", envir = asNamespace("jaba"))
 try_sim <- function(mod) {
   model <- if (!is.null(mod$obj)) mod else mod$model
-  if (length(model$layers$sr) > 0 || !is.null(model$sr_adaptive)) return("sr (grid)")
   if (length(model$layers$marginalize) > 0) return("marginalize (summed discrete)")
-  obj <- model$obj
+  obj <- model$laplace_obj %||% model$obj
   seed <- .Random.seed
   on.exit(assign(".Random.seed", seed, envir = globalenv()))
   out <- tryCatch({
@@ -56,6 +55,6 @@ utils::write.csv(cur, "bench/golden/simulate_coverage.csv", row.names = FALSE)
 cat(sprintf("%d models: %d simulate\n", nrow(cur), sum(cur$result == "ok")))
 reason <- ifelse(cur$result == "ok", "ok", sub(" \\(.*", "", cur$result))
 print(sort(table(reason), decreasing = TRUE))
-cat("\nlikelihood distributions of models that fail (not sr/marginalize):\n")
-bad <- cur$result != "ok" & !grepl("^sr|^marginalize", cur$result)
+cat("\nlikelihood distributions of models that fail (not marginalize):\n")
+bad <- cur$result != "ok" & !grepl("^marginalize", cur$result)
 print(sort(table(unlist(strsplit(cur$lik_dists[bad], " "))), decreasing = TRUE))
