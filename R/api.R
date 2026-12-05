@@ -70,8 +70,28 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
     lap_model <- model
     lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
     frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    frozen$quad_tape <- lap_model$quad_tape
   }
   list(model = frozen, start = fit$par)
+}
+
+# 把固定的格點（與 recentred 的外推起點）改放在外層值 par。jaba_elgm() 用：freeze_adaptive() 的格點在原尺度的
+# 後驗眾數，ELGM 要的是無界尺度（含轉換的 Jacobian）的眾數；兩者差很多時（例如變異數的眾數在邊界 0），
+# 固定在原尺度眾數的格點在 u 尺度的眾數附近已經不準。做不到時回傳 NULL
+refreeze_adaptive <- function(model, par) {
+  if (is.null(model$sr_frozen) || is.null(model$laplace_obj) || isTRUE(model$sr_laplace)) return(NULL)
+  lap_model <- model
+  lap_model$obj <- model$laplace_obj
+  q <- model$sr_frozen
+  new_obj <- tryCatch(adaptive_obj(lap_model, par, q), error = function(e) NULL)
+  if (is.null(new_obj) || !is.finite(as.numeric(new_obj$fn(par)))) return(NULL)
+  model$obj <- new_obj
+  if (!is.null(model$recentred)) {
+    rc <- tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    if (is.null(rc)) return(NULL)
+    model$recentred <- rc
+  }
+  model
 }
 
 #' Integrate the outer layer by quadrature (ELGM)
@@ -126,9 +146,24 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #' @param cores Evaluate the grid points on this many cores
 #'   (`parallel::mclapply()`; not on Windows). Worth it when one evaluation is
 #'   slow, for example a large `quadrature()` layer.
+#' The grid is centred at the posterior mode on the unconstrained scale (with
+#' the Jacobian of the transformation), which can be far from the mode on the
+#' original scale: for a variance whose original-scale mode is 0, the
+#' quadrature of the latent variables is re-placed at the unconstrained mode
+#' before the grid is built.
+#'
+#' `$checks` (also printed) holds the largest gradient at the mode, the
+#' condition number of the scaled Hessian (large values mean a nearly
+#' unidentified combination of parameters), the number of grid points with a
+#' non-finite log posterior, and log p(y) on a coarser grid (`k - 2` for the
+#' product grid, level `k - 1` for the sparse grid; for `k = 3` this is the
+#' Laplace approximation at the mode). When log p(y) changes by more than 0.1
+#' between the two, use a larger `k`.
+#'
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
-#'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
-#'   and `jaba_moment()` on it.
+#'   aghq object (`$quad`), the log evidence (`$log_ml`) and the checks
+#'   (`$checks`). Use `jaba_draws()` and `jaba_moment()` on it, and
+#'   [jaba_latent()] for the posterior of the latent variables.
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
                       control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir"),
@@ -280,7 +315,10 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
-    model <- freeze_adaptive(model, control = control)$model
+    fz <- freeze_adaptive(model, control = control)
+    model <- fz$model
+    # 格點固定在 u 尺度的眾數（tmbstan 在無界尺度上抽樣），不是原尺度的眾數
+    if (!is.null(model$recentred)) model <- outer_mode(model, fz$start, control, "jaba_mcmc")$model
     if (!is.null(model$sr_frozen)) {
       message("jaba_mcmc: with method = \"stan\" the quadrature of the latent variables stays centred at the ",
         "posterior mode (tmbstan needs one fixed tape); far from the mode it can be off. method = \"mh\" ",
@@ -298,7 +336,12 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     start <- check_outer_start(model, start, "jaba_mcmc")
     fz <- freeze_adaptive(model, start, control)
     model <- fz$model
-    st <- outer_start(model, fz$start, control)$par
+    # 起點與提議分布（眾數的 Hessian）用 u 尺度的眾數：原尺度的眾數可能在邊界（變異數 0），
+    # 那裡的 Hessian 給的步長太小，鏈走不動（eight schools 的 mu：R-hat 14）
+    mo <- outer_mode(model, outer_start(model, fz$start, control)$par, control, "jaba_mcmc")
+    model <- mo$model
+    st <- outer_transform(model$lower, model$upper)$to_x(mo$opt$par)
+    names(st) <- names(model$obj$par)
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
     if (chains == 1) {

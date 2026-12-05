@@ -178,7 +178,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
 #' @export
 blavaan_estimates <- function(fit, par = NULL) {
   if (!is.null(par) || !inherits(fit, "jaba_fit")) {
-    if (is.null(par)) par <- fit$mode
+    if (is.null(par)) par <- fit[["mode"]]
     if (is.null(par)) stop("blavaan_estimates: give `par` (this result stores no mode)")
     par <- stats::setNames(as.numeric(par), names(fit$model$obj$par))
     fit <- structure(list(model = fit$model, par = par), class = "jaba_fit")

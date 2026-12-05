@@ -113,9 +113,13 @@ test_that("one Newton step from the extrapolated mode matches the exact inner so
   pts <- rbind(c(-2.35, 24), c(-2.35, 30), c(-2.2, 18), c(-2.4, 34))
   one <- apply(pts, 1, fz$model$recentred$fn)
   exact <- apply(pts, 1, rc_exact$fn)
-  # 中心差一點點時適應性求積幾乎不變：實測最多差 1.2e-3（th2 = 18），比 Gauss–Hermite 本身對 integrate() 的誤差
-  # （0.006 到 0.008，見上一個測試）小
-  expect_lt(max(abs(one - exact)), 5e-3)
+  # 一步 Newton 的中心不是精確的條件眾數，但適應性求積對中心的小偏差不敏感：實測最多差 1.3e-4（th2 = 18），
+  # 比 Gauss–Hermite 本身對 integrate() 的誤差（0.006 到 0.008，見上一個測試）小得多
+  expect_lt(max(abs(one - exact)), 1e-3)
+  # 這一步真的有走：中心和外推的起點不同（之前 Matrix::solve() 用了 spHess() 帶的舊因式分解，步長約 1e-10）
+  e <- environment(fz$model$recentred$fn)
+  x <- c(-2.2, 18)
+  expect_gt(max(abs(e$newton_one(x)$centre - e$predict_u(x)[e$pos])), 1e-3)
   # 自己的正規化（可平行）和 aghq::normalize_logpost() 相同
   skip_on_os("windows")
   fit1 <- suppressMessages(jaba_elgm(fz$model, start = fz$start, k = 5))

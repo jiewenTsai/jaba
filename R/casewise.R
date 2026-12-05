@@ -87,7 +87,8 @@ unit_table <- function(ul) {
 # 逐單位求積的格點（jaba_casewise() 與加權估計共用）。在外層參數 par 下，所有連續潛在變數（random、sr）
 # 用 Laplace 取眾數與 Hessian；每個單位放 q^d 個 Gauss–Hermite 點，以眾數為中心、後驗共變異的 Cholesky 為尺度。
 # marginalize 的離散變數在 f_unit 裡已經加總掉
-unit_grid <- function(model, par, q, max_points, caller) {
+# lap：已建好的 Laplace 物件（同一個模式在很多外層值求格點時重用，例如 jaba_latent()）
+unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   obj <- model$obj
   lay <- model$layers
   latent <- c(lay$random, lay$sr)
@@ -107,10 +108,7 @@ unit_grid <- function(model, par, q, max_points, caller) {
   mode <- numeric(0)
   hess <- NULL
   if (k_lat > 0) {
-    # sr 變數已被積掉，parList() 給 NA：從 0 開始找眾數
-    start <- obj$env$parList(par)
-    for (v in latent) start[[v]][is.na(start[[v]])] <- 0
-    lap <- RTMB::MakeADFun(model$f, start, random = latent, map = obj$env$map, silent = TRUE)
+    if (is.null(lap)) lap <- unit_laplace(model, par)
     lap$fn(par)
     mode <- lap$env$last.par[lap$env$random]
     hess <- lap$env$spHess(lap$env$last.par, random = TRUE)
@@ -131,6 +129,16 @@ unit_grid <- function(model, par, q, max_points, caller) {
   build_pars <- casewise_par_builder(list(model = model, par = par), latent)
   list(ul = ul, n_unit = n_unit, f_unit = f_unit, u_mat = uq$u_mat, log_c = uq$log_c, ref = uq$ref,
     log_det = uq$log_det, n_t = uq$n_t, build_pars = build_pars, n_fallback = uq$n_fallback)
+}
+
+# 所有連續潛在變數（random、sr）都當 Laplace 的物件：unit_grid() 用它取各單位的眾數與 Hessian
+unit_laplace <- function(model, par) {
+  obj <- model$obj
+  latent <- c(model$layers$random, model$layers$sr)
+  # sr 變數已被積掉，parList() 給 NA：從 0 開始找眾數
+  start <- obj$env$parList(par)
+  for (v in latent) start[[v]][is.na(start[[v]])] <- 0
+  RTMB::MakeADFun(model$f, start, random = latent, map = obj$env$map, silent = TRUE)
 }
 
 # 單位內的尺度矩陣 L（L L' = H^{-1}，下三角）。H 不正定（單位的內層眾數沒收斂）時退回對角：
@@ -157,6 +165,18 @@ unit_quadrature <- function(mode, hess, elem_unit, n_unit, q) {
     list(x = x, lc = lc, ref = which.max(lw))
   })
   n_t <- max(vapply(grids, \(g) nrow(g$x), integer(1)))
+  if (all(dims == 1) && k_lat == n_unit) {
+    # 每個單位一維（每人一個 theta）：不用逐單位的迴圈。元素順序就是單位順序
+    ord <- order(elem_unit)
+    h_d <- as.vector(Matrix::diag(hess))[ord]
+    bad <- !(is.finite(h_d) & h_d > 0)
+    l <- 1 / sqrt(abs(h_d))
+    g1 <- grids[["1"]]
+    u_mat <- matrix(0, k_lat, n_t)
+    u_mat[ord, ] <- mode[ord] + outer(l, as.vector(g1$x))
+    return(list(u_mat = u_mat, log_c = matrix(g1$lc, n_unit, n_t, byrow = TRUE), ref = rep(g1$ref, n_unit),
+      log_det = log(l), n_t = n_t, n_fallback = sum(bad)))
+  }
   u_mat <- matrix(mode, k_lat, n_t)
   log_c <- matrix(-Inf, n_unit, n_t)
   ref <- integer(n_unit)
@@ -188,19 +208,36 @@ note_fallback <- function(n, caller) {
   invisible()
 }
 
-# 每個格點的逐單位對數概似 → 單位的邊際對數概似與格點上的後驗權重
-unit_post <- function(g, par) {
+# 每個格點的逐單位對數概似 → 單位的邊際對數概似與格點上的後驗權重。
+# vals：已算好的逐單位對數概似（(單位數 + 1) × 點，見 unit_ll_tape()），否則在這裡錄磁帶算
+unit_post <- function(g, par, vals = NULL) {
   n_unit <- g$n_unit
-  val_tape <- RTMB::MakeTape(function(th) {
-    out <- lapply(seq_len(g$n_t), \(t) g$f_unit(g$build_pars(th, g$u_mat[, t])))
-    do.call(c, out)
-  }, par)
-  ll_grid <- matrix(val_tape(par), n_unit + 1, g$n_t)
+  if (is.null(vals)) {
+    val_tape <- RTMB::MakeTape(function(th) {
+      out <- lapply(seq_len(g$n_t), \(t) g$f_unit(g$build_pars(th, g$u_mat[, t])))
+      do.call(c, out)
+    }, par)
+    vals <- val_tape(par)
+  }
+  ll_grid <- matrix(vals, n_unit + 1, g$n_t)
   a <- g$log_c + ll_grid[seq_len(n_unit), , drop = FALSE]
   a_ref <- a[cbind(seq_len(n_unit), g$ref)]
   log_sum <- log(rowSums(exp(a - a_ref)))
   list(loglik = g$log_det + a_ref + log_sum, post = exp(a - a_ref - log_sum), a_ref = a_ref,
     loglik_other = ll_grid[n_unit + 1, 1])
+}
+
+# 同 unit_post() 的逐單位對數概似，但格點上的潛在值也是磁帶的輸入：輸入 c(par, u_mat)。
+# 格點的形狀（單位、點數）只看資料，所以錄一次可以在很多外層值重用（jaba_latent()）
+unit_ll_tape <- function(g, par) {
+  n_par <- length(par)
+  RTMB::MakeTape(function(z) {
+    th <- z[seq_len(n_par)]
+    u_all <- z[-seq_len(n_par)]
+    k_lat <- nrow(g$u_mat)
+    out <- lapply(seq_len(g$n_t), \(t) g$f_unit(g$build_pars(th, u_all[(t - 1) * k_lat + seq_len(k_lat)])))
+    do.call(c, out)
+  }, c(par, as.vector(g$u_mat)))
 }
 
 # score：∂/∂θ log Σ_t c_t p(y, u_t | θ) = Σ_t π_t ∂/∂θ log p(y, u_t | θ)，π 固定在 par。

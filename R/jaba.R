@@ -1356,7 +1356,7 @@ post_class <- function(fit) {
       call. = FALSE)
   }
   if (length(fit$model$layers$marginalize) == 0) stop("post_class: the model has no marginalized node")
-  par <- if (inherits(fit, "jaba_bayes")) fit$mode else fit$par
+  par <- if (inherits(fit, "jaba_bayes")) fit[["mode"]] else fit$par
   if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")
   obj <- fit$model$obj
   obj$fn(par)

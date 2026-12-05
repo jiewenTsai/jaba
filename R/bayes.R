@@ -68,18 +68,17 @@ outer_transform <- function(lower, upper) {
 outer_ff <- function(model, recentre = TRUE) {
   obj <- model$obj
   tr <- outer_transform(model$lower, model$upper)
-  # 內層求積每個外層值各自重新放點（freeze_adaptive()）；求不出來時退回固定在眾數的格點。
-  # Hessian 只在眾數用到，那裡兩者相同，所以 he 用固定格點的 AD Hessian。
-  # recentre = FALSE 用固定在眾數的格點：找眾數時用它（梯度是精確的 AD 梯度；在眾數兩者的值相同）
+  # fn：內層求積每個外層值各自重新放點（freeze_adaptive()）；求不出來時退回固定在眾數的格點。
+  # gr 與 he 一律用固定格點的 AD 導數：它們只在眾數用到（找眾數、眾數的 Hessian），格點就固定在那裡，
+  # 兩個目標函數在那裡相同（outer_mode() 會把格點改放到 u 尺度的眾數）。重新放點的目標函數沒有可用的梯度：
+  # 中心跟著外層值移動，只對外層值的偏導數可以錯得很遠（eight schools 的 mu：偏導數 −22，實際約 0）。
+  # recentre = FALSE 的 fn 也用固定格點：找眾數時用它，fn 與 gr 一致
   rc <- if (recentre) model$recentred else NULL
   obj_fn <- if (is.null(rc)) obj$fn else function(x) {
     v <- rc$fn(x)
     if (is.finite(v)) v else obj$fn(x)
   }
-  obj_gr <- if (is.null(rc)) obj$gr else function(x) {
-    g <- rc$gr(x)
-    if (all(is.finite(g))) g else as.vector(obj$gr(x))
-  }
+  obj_gr <- obj$gr
   fn <- function(u) -obj_fn(tr$to_x(u)) + tr$log_jac(u)
   gr <- function(u) -as.vector(obj_gr(tr$to_x(u))) * tr$dx_du(u) + tr$dlog_jac(u)
   # AD 的 Hessian 可用時（沒有 Laplace 層）用連鎖律轉到 u 尺度：
@@ -109,6 +108,58 @@ outer_start <- function(model, start, control) {
   if (!is.null(start)) return(list(par = start, fit = NULL))
   fit <- jaba_ml(model, control = control)
   list(par = fit$par, fit = fit)
+}
+
+# 中央差分的梯度（步長隨 |u| 放大）
+central_grad <- function(f, u, h = 1e-5) {
+  vapply(seq_along(u), \(j) {
+    hj <- h * max(1, abs(u[j]))
+    up <- u
+    um <- u
+    up[j] <- up[j] + hj
+    um[j] <- um[j] - hj
+    (f(up) - f(um)) / (2 * hj)
+  }, numeric(1))
+}
+
+# 外層後驗在無界 u 尺度（含轉換的 Jacobian）的眾數：ELGM 的格點中心、MH 的提議分布與起點都用它。
+# 回傳 list(model, opt)；固定格點的模式（sr_adaptive）可能把格點改放到這個眾數（model 跟著換）
+outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
+  tr <- outer_transform(model$lower, model$upper)
+  u0 <- tr$to_u(x_start)
+  # 同 jaba_ml 的 outer_nlminb（精修與尺度差很多時的重跑），只是在無界的 u 尺度上
+  find_mode <- function(prep, u_start) {
+    outer_nlminb(u_start, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u), rep(-Inf, length(u_start)),
+      rep(Inf, length(u_start)), utils::modifyList(list(rel.tol = 1e-12), control), caller = caller)
+  }
+  opt <- find_mode(outer_ff(model, recentre = FALSE), u0)
+  if (!is.null(model$recentred) && all(is.finite(opt$par))) {
+    # 固定格點的模式（sr_adaptive）：freeze_adaptive() 把格點放在原尺度的後驗眾數 x_start，但這裡要的是 u 尺度
+    # （含 Jacobian）的眾數。兩者通常很近，固定格點在那裡仍準：先用它找（便宜，梯度是精確的 AD 梯度），
+    # 再和每個值重新放點的目標函數比一次。差超過 1e-3 時固定格點在新眾數附近已經不準，
+    # 例如變異數在原尺度的眾數在邊界 0（eight schools 的 tau：固定格點找到的 tau 是 7e-6，真正的眾數約 5）：
+    # 改用重新放點的目標函數找眾數，把格點改放到那裡，再用固定格點精修
+    x_mode <- tr$to_x(opt$par)
+    gap <- abs(model$recentred$fn(x_mode) - as.numeric(model$obj$fn(x_mode)))
+    if (!isTRUE(gap < 1e-3)) {
+      # 重新放點的目標函數沒有梯度（見 outer_ff()）：用中央差分。只有固定格點不準時才走這裡
+      prep_rc <- outer_ff(model)
+      prep_rc$ff$gr <- function(u) central_grad(prep_rc$ff$fn, u)
+      opt_rc <- find_mode(prep_rc, opt$par)
+      # 格點放到新的眾數，用固定格點精修；精修後眾數又移動時（重新放點的目標函數在舊格點的位置算出來的眾數
+      # 不一定準），格點再跟過去，使最後的格點中心就是眾數（眾數的 AD Hessian 才準）
+      u_fz <- opt_rc$par
+      for (r in 1:3) {
+        m_new <- if (all(is.finite(u_fz))) refreeze_adaptive(model, tr$to_x(u_fz)) else NULL
+        if (is.null(m_new)) break
+        model <- m_new
+        opt <- find_mode(outer_ff(model, recentre = FALSE), u_fz)
+        if (max(abs(opt$par - u_fz)) < 1e-4) break
+        u_fz <- opt$par
+      }
+    }
+  }
+  list(model = model, opt = opt)
 }
 
 #' Adaptive Gauss-Hermite quadrature for the outer parameters (ELGM)
@@ -165,13 +216,12 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   }
   t0 <- proc.time()[["elapsed"]]
   st <- outer_start(model, start, control)
-  prep <- outer_ff(model)
+  tr <- outer_transform(model$lower, model$upper)
+  mo <- outer_mode(model, st$par, control)
+  model <- mo$model
+  opt <- mo$opt
   prep_mode <- outer_ff(model, recentre = FALSE)
-  tr <- prep$transform
-  u0 <- tr$to_u(st$par)
-  # 同 jaba_ml 的 outer_nlminb（精修與尺度差很多時的重跑），只是在無界的 u 尺度上
-  opt <- outer_nlminb(u0, \(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u), rep(-Inf, length(u0)),
-    rep(Inf, length(u0)), utils::modifyList(list(rel.tol = 1e-12), control), caller = "jaba_elgm")
+  prep <- outer_ff(model)
   # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
   grad_mode <- max(abs(prep_mode$ff$gr(opt$par)))
   if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {
@@ -189,6 +239,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
+  checks <- elgm_checks(optres, grad_mode, quad, k, basegrid, cores)
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
@@ -196,8 +247,33 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
     optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
     convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid, quantiles),
-    quantile_source = quantile_label(quantiles, k), sec = sec),
+    quantile_source = quantile_label(quantiles, k), checks = checks, sec = sec),
     class = "jaba_bayes")
+}
+
+# ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用較粗的格點（乘積格點 k − 2，
+# 稀疏格點 level − 1；k = 3 時就是眾數的 Laplace，只多一次求值）算的 log p(y)。
+# 兩者的差是粗格點誤差的估計，通常比 k 本身的誤差大，所以是保守的
+elgm_checks <- function(optres, grad_mode, quad, k, basegrid, cores) {
+  # 尺度化（對角變 1）後的條件數：和參數的單位無關，大代表某些參數的組合幾乎沒有資訊（接近不可辨識）
+  h <- optres$hessian
+  dh <- sqrt(abs(diag(h)))
+  ev <- tryCatch(eigen(h / outer(dh, dh), symmetric = TRUE, only.values = TRUE)$values, error = function(e) NA_real_)
+  cond <- if (all(is.finite(ev)) && min(ev) > 0) max(ev) / min(ev) else Inf
+  nw <- if (inherits(quad, "aghq")) aghq::get_nodesandweights(quad) else quad$nodesandweights
+  log_ml <- if (inherits(quad, "aghq")) aghq::get_log_normconst(quad) else quad$lognormconst
+  k_low <- if (is.null(basegrid)) k - 2 else k - 1
+  log_ml_low <- NA_real_
+  if (k_low >= 1) {
+    bg_low <- if (is.null(basegrid) || k_low == 1) NULL else
+      mvQuad::createNIGrid(basegrid$dim, "GHe", k_low, "sparse")
+    log_ml_low <- tryCatch(suppressWarnings(grid_normalize(optres, k_low, bg_low, cores)$lognormconst),
+      error = function(e) NA_real_)
+  } else {
+    k_low <- NA_integer_
+  }
+  list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw),
+    k_low = k_low, log_ml_low = log_ml_low, log_ml_change = log_ml - log_ml_low)
 }
 
 # mvQuad 稀疏格點（Smolyak，GHe）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
@@ -581,6 +657,18 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   if (!is.null(x$summary_orig)) {
     cat("  on the original scale (mean and SD of v itself, not exp of the log-scale mean):\n")
     print(x$summary_orig, digits = digits, row.names = FALSE)
+  }
+  ck <- x$checks
+  if (!is.null(ck)) {
+    low <- if (is.na(ck$k_low)) "" else sprintf("; log p(y) with %s %d differs by %.3g", if (identical(x$grid, "sparse"))
+      "level" else "k =", ck$k_low, ck$log_ml_change)
+    cat(sprintf("  checks: max |gradient| at the mode %.2g; scaled Hessian condition number %.3g%s\n", ck$max_grad,
+      ck$hess_cond, low))
+    if (isTRUE(abs(ck$log_ml_change) > 0.1)) {
+      cat("  note: log p(y) still changes with the grid; check with a larger k (the summaries may change too)\n")
+    }
+    if (ck$n_nonfinite > 0) cat(sprintf("  note: %d of %d grid points had a non-finite log posterior (weight 0)\n",
+      ck$n_nonfinite, ck$n_nodes))
   }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {

@@ -11,8 +11,8 @@
 # 之後每個 x 用 û(x0) + J (x − x0) 當起點。inner = "newton1"（預設）從起點只走一步 Newton，
 # 用那裡的 Hessian 定尺度；inner = "exact" 從起點跑完整的內層 Newton（和舊做法相同，只是起點較近）。
 # 一步 Newton 給的中心不是精確的條件眾數，但適應性求積對中心的小偏差不敏感（見 tests 的比對）。
-# 函數值是在 x 重新放點的適應性 Gauss–Hermite。梯度只取對 x 的偏導數（中心與尺度視為固定）：
-# 求積夠準時積分值幾乎不隨中心改變，偏導數就近似全導數。
+# 函數值是在 x 重新放點的適應性 Gauss–Hermite。不提供梯度：磁帶只給對 x 的偏導數（中心與尺度固定），
+# 而中心跟著 x 移動，偏導數離全導數可以很遠；需要導數的地方（眾數、Hessian）用固定格點的 AD（見 outer_ff()）。
 # 只用在展開的磁帶（不是 atomic）；做不到時回傳 NULL，呼叫者沿用固定在眾數的格點。
 recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
   inner <- match.arg(inner)
@@ -114,8 +114,11 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
     p_full[-rnd] <- x
     p_full[rnd] <- predict_u(x)
     g <- lap$env$f(p_full, order = 1)[rnd]
-    h_u <- lap$env$spHess(p_full, random = TRUE)
-    step <- tryCatch(as.vector(Matrix::solve(Matrix::forceSymmetric(h_u), g)), error = function(e) NULL)
+    # spHess() 回傳的稀疏矩陣帶著 TMB 快取的因式分解（@factors，屬於別的值）：Matrix::solve() 會直接拿來用，
+    # 解出的步長是錯的（實測約 1e-10，正確的是 0.9）。先清掉快取再解
+    h_u <- Matrix::forceSymmetric(lap$env$spHess(p_full, random = TRUE))
+    h_u@factors <- list()
+    step <- tryCatch(as.vector(Matrix::solve(h_u, g)), error = function(e) NULL)
     if (is.null(step) || !all(is.finite(step))) return(NULL)
     f_pred <- lap$env$f(p_full, order = 0)
     p_full[rnd] <- p_full[rnd] - step
@@ -151,10 +154,5 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
     if (is.null(v)) return(NaN)
     as.numeric(rc$fn(v))
   }
-  gr <- function(x) {
-    v <- inputs(x)
-    if (is.null(v)) return(rep(NaN, n_x))
-    as.numeric(rc$gr(v))[seq_len(n_x)]
-  }
-  list(fn = fn, gr = gr, q = q, inner = inner)
+  list(fn = fn, q = q, inner = inner)
 }

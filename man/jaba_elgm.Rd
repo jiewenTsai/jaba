@@ -43,12 +43,26 @@ mode from \code{jaba_ml()}.}
 
 \item{cores}{Evaluate the grid points on this many cores
 (\code{parallel::mclapply()}; not on Windows). Worth it when one evaluation is
-slow, for example a large \code{quadrature()} layer.}
+slow, for example a large \code{quadrature()} layer.
+The grid is centred at the posterior mode on the unconstrained scale (with
+the Jacobian of the transformation), which can be far from the mode on the
+original scale: for a variance whose original-scale mode is 0, the
+quadrature of the latent variables is re-placed at the unconstrained mode
+before the grid is built.
+
+\verb{$checks} (also printed) holds the largest gradient at the mode, the
+condition number of the scaled Hessian (large values mean a nearly
+unidentified combination of parameters), the number of grid points with a
+non-finite log posterior, and log p(y) on a coarser grid (\code{k - 2} for the
+product grid, level \code{k - 1} for the sparse grid; for \code{k = 3} this is the
+Laplace approximation at the mode). When log p(y) changes by more than 0.1
+between the two, use a larger \code{k}.}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the
-aghq object (\verb{$quad}) and the log evidence (\verb{$log_ml}). Use \code{jaba_draws()}
-and \code{jaba_moment()} on it.
+aghq object (\verb{$quad}), the log evidence (\verb{$log_ml}) and the checks
+(\verb{$checks}). Use \code{jaba_draws()} and \code{jaba_moment()} on it, and
+\code{\link[=jaba_latent]{jaba_latent()}} for the posterior of the latent variables.
 }
 \description{
 Following Stringer, Brown and Stafford (2023), the inner layers are
