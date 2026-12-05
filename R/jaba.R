@@ -567,6 +567,8 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
   }
   opt <- tryCatch(quiet_nan(stats::nlminb(par, fn, gr, lower = lower, upper = upper, control = ctrl)),
     error = function(e) stop(nan_message(caller, e), call. = FALSE))
+  # 第一輪的訊息：精修（rel.tol 1e-14）停在 false convergence 是常態（已到數值極限），不能拿來判斷尺度問題
+  msg_first <- opt$message %||% ""
   refine_code <- NA_integer_
   if (refine) {
     ctrl$rel.tol <- 1e-14
@@ -582,8 +584,9 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
     }
   }
   # 參數的尺度差很多時（例如 y 以萬為單位，sigma 約 1e4），nlminb 常停在 singular / false convergence，
-  # 梯度的絕對值又小到看起來像收斂。用 Hessian 對角線（梯度的差分）給 nlminb 的 scale，從停下的地方再跑一次
-  if (grepl("singular|false", opt$message %||% "") && length(par) <= 200) {
+  # 梯度的絕對值又小到看起來像收斂。用 Hessian 對角線（梯度的差分）給 nlminb 的 scale，從停下的地方再跑一次。
+  # 只看第一輪：看精修那一輪的話幾乎每個模式都會觸發，差分要 2p 次梯度（IMPS MGRM 161 個參數多 8 秒，結果不變）
+  if (grepl("singular|false", msg_first) && length(par) <= 200) {
     hd <- vapply(seq_along(opt$par), \(j) {
       h <- 1e-5 * max(1, abs(opt$par[j]))
       xp <- opt$par
