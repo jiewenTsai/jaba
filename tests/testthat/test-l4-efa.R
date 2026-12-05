@@ -3,7 +3,7 @@ test_that("EFA: ML fit, geomin rotation and delta-method SEs match lavaan::efa",
   skip_if_not_installed("GPArotation")
   hs <- lavaan::HolzingerSwineford1939
   y <- as.matrix(hs[, paste0("x", 1:9)])
-  code <- nimbleCode({
+  code <- quote({
     lam[1, 2] <- 0
     for (i in 1:N) {
       for (k in 1:2) {

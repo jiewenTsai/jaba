@@ -52,12 +52,12 @@ code_body <- quote({
     rho[k] ~ dunif(-1, 1)
   }
 })
-code_fixed <- eval(substitute(nimbleCode(B), list(B = code_body)))
+code_fixed <- eval(substitute(quote(B), list(B = code_body)))
 # σ 估計版：再加 σ_d、σ_e ~ half-normal(0, 0.25)（RTMB ELGM 的先驗）
 body_est <- code_body
 body_est[[length(body_est) + 1]] <- quote(sd_d ~ T(dnorm(0, sd = 0.25), 0, Inf))
 body_est[[length(body_est) + 1]] <- quote(sd_e ~ T(dnorm(0, sd = 0.25), 0, Inf))
-code_est <- eval(substitute(nimbleCode(B), list(B = body_est)))
+code_est <- eval(substitute(quote(B), list(B = body_est)))
 
 base <- list(y = y, g = group, N = nrow(y), J = 9, f = rep(1:3, each = 3), s = c(1, -1), I9 = diag(9))
 # 起始值：先驗抽的 ρ、θ 會讓 Σ 不正定，給和 RTMB start_par 一樣的值

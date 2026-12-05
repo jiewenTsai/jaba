@@ -6,7 +6,7 @@ X <- as.matrix(d[, paste0("x", 1:6)])
 Y <- as.matrix(d[, paste0("y", 1:6)])
 dat <- list(X = X, Y = Y, N = nrow(d), J = 6)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # 非中心化：z1、z2 獨立標準常態，eta_x = z1，eta_y 與 eta_x 相關 rho
     z1[i] ~ dnorm(0, sd = 1)

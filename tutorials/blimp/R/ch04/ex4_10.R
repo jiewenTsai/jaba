@@ -5,7 +5,7 @@ df <- read_blimp("4.10")
 dat <- list(y = df$y, x1 = df$x1, x2 = df$x2, d1 = df$d1, d2f = ifelse(is.na(df$d2), 0, df$d2), o2 = as.numeric(!is.na(df$d2)),
   x2bar = mean(df$x2), d1bar = mean(df$d1), eps = 1e-12, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # d2 的模式（probit 潛在反應，門檻固定在 0）
     # jaba 不接受「部分遺漏的 dbern 變數」當潛在變數（marginalize 的變數不能同時是資料），

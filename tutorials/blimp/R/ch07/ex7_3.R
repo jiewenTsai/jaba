@@ -13,7 +13,7 @@ m <- as.matrix(d[, paste0("m", 1:6)])
 yobs <- which(!is.na(y), arr.ind = TRUE)
 mobs <- which(!is.na(m[, 2:6]), arr.ind = TRUE)
 
-code_sp <- nimbleCode({
+code_sp <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)
@@ -33,7 +33,7 @@ code_sp <- nimbleCode({
 })
 
 # MAR 對照：同一個成長模型，不要 dropout model
-code_mar <- nimbleCode({
+code_mar <- quote({
   for (i in 1:N) {
     z[i, 1] ~ dnorm(0, sd = 1)
     z[i, 2] ~ dnorm(0, sd = 1)

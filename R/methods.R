@@ -1,4 +1,4 @@
-# 標準的 S3 方法：nobs、anova、貝氏結果的 summary 與 vcov，以及還沒有實作的 fitted、residuals、simulate
+# 標準的 S3 方法：nobs、anova、貝氏結果的 summary 與 vcov、simulate，以及還沒有實作的 fitted、residuals
 
 #' Number of independent units
 #'
@@ -13,15 +13,14 @@
 #' @export
 nobs.jaba_fit <- function(object, ...) {
   model <- object$model
-  m <- model$nimble
-  if (is.null(m)) stop("nobs: needs a model built from BUGS code", call. = FALSE)
+  if (is.null(model$ir)) stop("nobs: needs a model built from BUGS code", call. = FALSE)
   lay <- model$layers
   latent <- c(lay$random, lay$sr)
   if (length(c(latent, lay$marginalize)) > 0) {
-    ul <- unit_labels(m, latent, lay$marginalize, model$idx)
+    ul <- unit_labels(model$ir, latent, lay$marginalize, model$idx)
     return(as.integer(ul$n_unit))
   }
-  as.integer(length(m$getNodeNames(dataOnly = TRUE)))
+  as.integer(sum(model$ir$row_obs))
 }
 
 #' Likelihood-ratio tests of nested fits
@@ -152,5 +151,122 @@ fitted.jaba_fit <- function(object, ...) not_implemented("fitted()")
 #' @export
 residuals.jaba_fit <- function(object, ...) not_implemented("residuals()")
 
+#' Simulate data from a fitted model
+#'
+#' Draws new data sets from the model at the estimate. Outer parameters stay
+#' at the estimate (the posterior mode for Bayesian fits); every latent
+#' variable is drawn again from its distribution for every data set:
+#' Laplace and grid-integrated (`sr`) effects, and discrete latent variables
+#' that are summed out (`marginalize`, e.g. latent classes).
+#'
+#' Two engines draw the same thing:
+#' * `"rtmb"`: RTMB's `obj$simulate()`. The observed variables are marked
+#'   with `RTMB::OBS()` in the generated objective, so
+#'   `RTMB::checkConsistency(fit$model$obj)` also works (a check of the
+#'   Laplace approximation). It does not draw summed-out discrete latent
+#'   variables or truncated variables correctly, so these models use `"ir"`;
+#'   it also cannot draw `dcat` data or multivariate normal data grouped by
+#'   rows.
+#' * `"ir"`: jaba's own forward sampling over the model's declarations in
+#'   computation order. It covers those models too.
+#' * `"auto"` (default) uses `"rtmb"` and falls back to `"ir"` when RTMB
+#'   cannot simulate the model.
+#'
+#' `loglik()` outcomes, flat priors on latent variables and registered
+#' densities without a sampler cannot be simulated (an error).
+#'
+#' @param object A `jaba_fit`.
+#' @param nsim Number of data sets.
+#' @param seed Optional seed; the random number state is restored afterwards.
+#' @param random Also return the drawn latent variables.
+#' @param engine `"auto"`, `"rtmb"` or `"ir"` (see Details).
+#' @param ... Unused.
+#' @return A list of `nsim` data sets. Each is a named list of the observed
+#'   variables in the shape of the data (and of the latent variables with
+#'   `random = TRUE`). The attribute `engine` says which engine drew them.
 #' @export
-simulate.jaba_fit <- function(object, nsim = 1, seed = NULL, ...) not_implemented("simulate()")
+simulate.jaba_fit <- function(object, nsim = 1, seed = NULL, random = FALSE, engine = c("auto", "rtmb", "ir"), ...) {
+  engine <- match.arg(engine)
+  model <- object$model
+  local_seed(seed)
+  layers <- model$layers
+  latent_vars <- c(layers$random, layers$sr, layers$marginalize)
+  ir <- model$ir
+  obs_vars <- if (is.null(ir)) character() else {
+    unique(unlist(lapply(ir$decls, \(d) if (d$kind == "lik") d$target)))
+  }
+  keep <- c(obs_vars, if (random) latent_vars)
+  blocker <- if (is.null(ir)) NULL else rtmb_sim_blocker(model)
+  if (engine == "auto") {
+    engine <- if (!is.null(blocker)) "ir" else "rtmb"
+    if (engine == "rtmb") {
+      first <- tryCatch(simulate_rtmb(object, 1, obs_vars), error = \(e) NULL)
+      if (is.null(first)) {
+        engine <- "ir"
+      } else {
+        # 試抽的那一組不浪費：當第一組
+        rest <- if (nsim > 1) simulate_rtmb(object, nsim - 1, obs_vars) else list()
+        sims <- c(first, rest)
+        return(structure(lapply(sims, simulate_keep, keep = keep, dims = ir_dims(ir)), engine = "rtmb"))
+      }
+    }
+  }
+  sims <- if (engine == "rtmb") {
+    if (!is.null(blocker)) {
+      stop(sprintf("simulate(): RTMB cannot draw %s; use engine = \"ir\"", blocker), call. = FALSE)
+    }
+    tryCatch(simulate_rtmb(object, nsim, obs_vars), error = \(e) {
+      stop("simulate(): RTMB cannot simulate this model (", conditionMessage(e), "); use engine = \"ir\"",
+        call. = FALSE)
+    })
+  } else {
+    ir_simulate(object, nsim)
+  }
+  structure(lapply(sims, simulate_keep, keep = keep, dims = ir_dims(ir)), engine = engine)
+}
+
+ir_dims <- function(ir) if (is.null(ir)) list() else lapply(ir$vars, \(v) v$dims)
+
+# 一組模擬：留下要的變數，照資料的形狀
+simulate_keep <- function(sim, keep, dims) {
+  keep <- intersect(keep, names(sim))
+  lapply(stats::setNames(keep, keep), \(v) {
+    x <- sim[[v]]
+    d <- dims[[v]]
+    if (!is.null(d) && length(d) > 1 && prod(d) == length(x)) dim(x) <- d else if (!is.null(d)) x <- as.vector(x)
+    x
+  })
+}
+
+# RTMB 的 obj$simulate()：外層參數在估計值，隨機效果從先驗重抽。
+# 密度沒有寫進 simref 時（例如註冊的自訂密度只讀 x 的值），RTMB 不報錯，只是結果裡沒有那個變數；
+# 這當作沒有抽（錯誤，auto 會改用 IR）。觀測變數每一組都和資料相同時，再多抽最多 10 組，
+# 還是都相同也當作沒有抽；小的離散資料（一個二項計數）單抽一組常和資料相同，不能只看一組
+simulate_rtmb <- function(object, nsim, obs_vars = character()) {
+  model <- object$model
+  # 適應性求積的估計結果：$obj 是求積的目標函數（沒有隨機效果層），錄帶時的 Laplace 版留在 $laplace_obj
+  obj <- model$laplace_obj %||% model$obj
+  obj$fn(object$par)
+  on.exit(obj$fn(object$par))
+  # last.par 是剛剛 fn(object$par) 的完整向量（隨機效果在內層眾數）；last.par.best 只在 fn 變好時更新，
+  # 同一個 obj 估計過以後它會停在估計值，不是 object$par
+  full <- obj$env$last.par
+  sims <- lapply(seq_len(nsim), \(r) obj$simulate(full))
+  data_vals <- model$ir$values
+  same_as_data <- function(sim, v) {
+    obs <- model$ir$observed[[v]]
+    identical(as.numeric(sim[[v]])[obs], as.numeric(data_vals[[v]])[obs])
+  }
+  missing <- setdiff(obs_vars, names(sims[[1]]))
+  if (length(missing) > 0) stop(sprintf("RTMB did not draw `%s`", missing[1]), call. = FALSE)
+  for (v in obs_vars) {
+    if (!all(vapply(sims, same_as_data, logical(1), v = v))) next
+    probes <- 0
+    repeat {
+      if (!same_as_data(obj$simulate(full), v)) break
+      probes <- probes + 1
+      if (probes >= 10) stop(sprintf("RTMB did not draw `%s`", v), call. = FALSE)
+    }
+  }
+  sims
+}

@@ -1,7 +1,7 @@
 # 對抗審查（2026-12-03）找到的靜默錯誤，各一個回歸測試
 
 test_that("a sum over two ranges of one array is the full sum, not the diagonal", {
-  code <- nimbleCode({
+  code <- quote({
     for (r in 1:2) {
       for (c in 1:2) {
         W[r, c] ~ dnorm(0, sd = 10)
@@ -18,7 +18,7 @@ test_that("a sum over two ranges of one array is the full sum, not the diagonal"
 })
 
 test_that("the Gibbs prior of a discrete parameter is added (non-uniform dcat)", {
-  code <- nimbleCode({
+  code <- quote({
     for (t in 1:N) {
       y[t] ~ dnorm(m1 + (m2 - m1) * step(t - cp - 0.5), sd = 1)
     }
@@ -27,11 +27,11 @@ test_that("the Gibbs prior of a discrete parameter is added (non-uniform dcat)",
   pi1 <- c(0.9, rep(0.1 / 4, 4))
   md <- jaba(code, data = list(y = rnorm(5), cp = 3), constants = list(N = 5, K = 5, pi = pi1),
     inits = list(m1 = 0, m2 = 0), fixed = c("m1", "m2"))
-  expect_equal(jaba:::gibbs_log_prior(md$nimble, "cp"), log(pi1[3]), tolerance = 1e-12)
+  expect_equal(jaba:::gibbs_log_prior(md$ir, "cp"), log(pi1[3]), tolerance = 1e-12)
 })
 
 test_that("marginalize sums only the missing classes and refuses a fully observed variable", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z[i] ~ dcat(p[1:2])
       y[i] ~ dnorm(m[z[i]], sd = 1)
@@ -51,7 +51,7 @@ test_that("marginalize sums only the missing classes and refuses a fully observe
 })
 
 test_that("a random effect reaching a marginalized block through a deterministic node is refused", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z[i] ~ dcat(p[1:2])
       u[i] ~ dnorm(0, sd = 1)
@@ -67,7 +67,7 @@ test_that("a random effect reaching a marginalized block through a deterministic
 })
 
 test_that("dunif data with an estimated bound is refused", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dunif(0, b)
     }
@@ -77,7 +77,7 @@ test_that("dunif data with an estimated bound is refused", {
 })
 
 test_that("map: labels name the free elements and bounds follow them", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(mu[g[i]], sd = s[g[i]])
     }
@@ -112,7 +112,7 @@ test_that("T() divides by F(U) - F(L), for data and for a half-t prior", {
 })
 
 test_that("missing data: scalar responses are skipped, other NA patterns stop with a message", {
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(b0 + b1 * x[i], sd = 1)
     }
@@ -124,7 +124,7 @@ test_that("missing data: scalar responses are skipped, other NA patterns stop wi
   expect_equal(-md$obj$fn(c(0.5, 0.8)), sum(dnorm(y, 0.5 + 0.8 * x, 1, log = TRUE), na.rm = TRUE), tolerance = 1e-10)
   expect_error(jaba(code, data = list(y = c(0.1, 0.5, 1.2, 2.3), x = c(-1, NA, 1, 2)), constants = list(N = 4),
     inits = list(b0 = 0, b1 = 0), fixed = c("b0", "b1")), "is not modeled")
-  code_mv <- nimbleCode({
+  code_mv <- quote({
     for (i in 1:N) {
       y[i, 1:2] ~ dmnorm(mu[1:2], cov = S[1:2, 1:2])
     }

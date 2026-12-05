@@ -9,7 +9,8 @@ jaba_draws(
   n = 4000,
   method = c("auto", "gaussian", "sir"),
   inflate = 1.5,
-  seed = 1
+  seed = 1,
+  cores = 1L
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ jaba_draws(
 \item{inflate}{Variance inflation of the importance proposal.}
 
 \item{seed}{Random seed; the global RNG state is restored on exit.}
+
+\item{cores}{Evaluate the SIR proposals on this many cores
+(\code{parallel::mclapply()}; not on Windows).}
 }
 \value{
 A matrix, one row per draw.
@@ -33,12 +37,14 @@ A matrix, one row per draw.
 approximation on the unconstrained scale, mapped back (this is what EB
 assumes).
 \item \code{method = "sir"} (default for \code{jaba_elgm()} with \code{k > 1}): sampling
-importance resampling. The
-proposal is the Gaussian at the mode with covariance inflated by
-\code{inflate}; the weights use the model's log posterior (inner layers already
-integrated). \code{5 * n} proposals are drawn and \code{n} resampled; attribute
-\code{ess} is the effective sample size of the \code{5 * n} weights, so it can
-exceed \code{n}.
+importance resampling. The proposal is centred at the mode with the
+inverse Hessian, inflated by \code{inflate}, as an equal mixture of a Gaussian
+and a t with 6 degrees of freedom, drawn in antithetic pairs (the same
+sampler as the check in \verb{$checks}). The weights use the model's log
+posterior (inner layers already integrated). \code{5 * n} proposals are drawn
+and \code{n} resampled; attribute \code{ess} is the effective sample size of the
+\code{5 * n} weights, so it can exceed \code{n}, and attribute \code{pareto_k} the
+Pareto k of the weights.
 }
 }
 \details{

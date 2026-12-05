@@ -22,7 +22,7 @@ dat <- list(x2 = df$x2[1:No], lao = log(1 + abs(a_o)), poso = as.numeric(a_o >= 
   d2f = ifelse(is.na(df$d2), 0, df$d2), od2 = as.numeric(!is.na(df$d2)), zero = rep(0, No),
   yo = df$y[iy], iy = iy, Ny = length(iy), No = No, N = N, cc = cc, eps = 1e-12, C = 20)
 
-code <- nimbleCode({
+code <- quote({
   # x2 觀察到：轉換後常態的密度 + Jacobian（zeros trick）
   for (i in 1:No) {
     tro[i] <- poso[i] * (exp(lam * lao[i]) - 1) / lam - (1 - poso[i]) * (exp((2 - lam) * lao[i]) - 1) / (2 - lam)

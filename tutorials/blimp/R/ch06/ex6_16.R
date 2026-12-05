@@ -10,7 +10,7 @@ J <- max(l2)
 K <- max(l3)
 dk <- as.numeric(cluster_value(d$d_k, l3) == max(d$d_k))
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (k in 1:K) {
     c0[k] ~ dnorm(0, sd = tau0_k)
     c1[k] ~ dnorm(r_k * c0[k], sd = tau1c_k)
@@ -26,7 +26,7 @@ code_a <- nimbleCode({
 })
 
 # 6.16b：第 3 層沒有隨機斜率
-code_b <- nimbleCode({
+code_b <- quote({
   for (k in 1:K) {
     c0[k] ~ dnorm(0, sd = tau0_k)
   }

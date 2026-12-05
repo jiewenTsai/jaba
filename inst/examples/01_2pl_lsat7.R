@@ -1,7 +1,7 @@
 # 2PL：θ 用 SR 格點積掉，題目參數 ML；對照 mirt
 library(jaba)
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     a[j] ~ dlnorm(0, sdlog = 1)
     b[j] ~ dnorm(0, sd = 2)

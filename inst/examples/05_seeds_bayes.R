@@ -1,7 +1,7 @@
 # Seeds（BUGS Vol. I）：logistic 隨機截距。外層 5 個參數（α0、α1、α2、α12、log τ）
 # 三種貝氏外層互相比較：EB（AGHQ k = 1）、AGHQ k = 3（ELGM）、tmbstan（NUTS，b 也抽樣，當作黃金標準）
 library(jaba)
-code <- nimbleCode({
+code <- quote({
   alpha0 ~ dnorm(0.0, 1.0E-6)
   alpha1 ~ dnorm(0.0, 1.0E-6)
   alpha2 ~ dnorm(0.0, 1.0E-6)

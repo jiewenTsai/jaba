@@ -1,6 +1,6 @@
 # 簡易介面的貝氏輸出：原尺度摘要、自動格點、多鏈 R-hat
 
-reg_code <- nimbleCode({
+reg_code <- quote({
   for (i in 1:N) {
     mpg[i] ~ dnorm(b0 + b1 * wt[i], sd = sigma)
   }
@@ -27,7 +27,7 @@ test_that("ELGM with many outer parameters switches to the sparse grid and fills
   set.seed(3)
   x <- matrix(rnorm(80 * 7), 80, 7)
   y <- as.vector(x %*% seq(0.1, 0.7, 0.1) + rnorm(80))
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       y[i] ~ dnorm(inprod(b[1:7], x[i, 1:7]), sd = 1)
     }
@@ -59,4 +59,17 @@ test_that("split R-hat is about 1 for one stationary series and large for shifte
   expect_lt(abs(split_rhat(x, chains) - 1), 0.01)
   x_shift <- x + rep(c(0, 0, 0, 3), each = 1000)
   expect_gt(split_rhat(x_shift, chains), 1.5)
+})
+
+test_that("ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations", {
+  skew <- jaba_elgm(reg_code, reg_data, k = 5)
+  marg <- jaba_elgm(reg_code, reg_data, k = 5, quantiles = "marginal")
+  expect_equal(skew$summary$mean, marg$summary$mean)
+  expect_equal(skew$summary$sd, marg$summary$sd)
+  q <- c("q025", "q500", "q975")
+  expect_equal(as.matrix(skew$summary[, q]), as.matrix(marg$summary[, q]), tolerance = 1e-2)
+  expect_s3_class(marg$quad, "aghq")
+  expect_false(inherits(skew$quad, "aghq"))
+  expect_output(print(skew), "Cornish-Fisher")
+  expect_error(jaba_elgm(reg_code, reg_data, grid = "sparse", quantiles = "marginal"), "product grid")
 })

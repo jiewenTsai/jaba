@@ -14,7 +14,7 @@ dk$lag_row <- ifelse(dk$time_i > 0, dk$row - 1, NA)
 stopifnot(all(dk$id[dk$lag_row[dk$time_i > 0]] == dk$id[dk$time_i > 0]))
 mrows <- which(dk$time_i > 0)
 
-code_dk <- nimbleCode({
+code_dk <- quote({
   for (j in 1:J) {
     z[j, 1] ~ dnorm(0, sd = 1)
     z[j, 2] ~ dnorm(0, sd = 1)

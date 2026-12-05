@@ -11,7 +11,7 @@ dk <- as.numeric(cluster_value(d$d_k, l3) == max(d$d_k))
 # 每個人屬於哪個第 3 層叢集
 k_of_j <- as.integer(tapply(l3, l2, \(v) v[1]))
 
-code <- nimbleCode({
+code <- quote({
   # 第 3 層：beta0_k ~ 1 d_k；beta1_k ~ 1 d_k；兩者相關
   for (k in 1:K) {
     beta0_k[k] ~ dnorm(g00 + g01 * dk[k], sd = tau0_k)

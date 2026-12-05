@@ -10,7 +10,7 @@ cl <- d[!duplicated(d$cl), ]
 cl <- cl[order(cl$cl), ]
 ymis <- as.integer(is.na(d$y_i))
 
-code_ml <- nimbleCode({
+code_ml <- quote({
   for (j in 1:J) {
     # 第二層：x3 的模型，x1、x2 的潛在群組平均（以 d 與 x3 預測；cm2 也以 cm1 預測）
     x3[j] ~ dnorm(mu3 + k_d * (dj[j] - md), sd = s3)

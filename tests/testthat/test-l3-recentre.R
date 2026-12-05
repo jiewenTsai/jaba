@@ -14,7 +14,7 @@ hpv_data <- function() {
   )
 }
 
-hpv_code <- nimble::nimbleCode({
+hpv_code <- quote({
   for (i in 1:n) {
     u[i] ~ dlogis(0, 1)
     phi[i] <- ilogit(u[i])
@@ -70,7 +70,7 @@ test_that("ELGM and MH on HPV match the brute-force posterior", {
 })
 
 test_that("Seeds: the re-centred objective equals integrate() over each plate", {
-  seeds_code <- nimble::nimbleCode({
+  seeds_code <- quote({
     alpha0 ~ dnorm(0, sd = 10)
     alpha1 ~ dnorm(0, sd = 10)
     alpha2 ~ dnorm(0, sd = 10)
@@ -101,4 +101,31 @@ test_that("Seeds: the re-centred objective equals integrate() over each plate", 
   }, numeric(1)))
   ref <- ll + sum(dnorm(x[1:4], 0, 10, log = TRUE)) + dunif(x[5], 0, 10, log = TRUE)
   expect_lt(abs(-fz$model$recentred$fn(x) - ref), 1e-4)
+})
+
+test_that("one Newton step from the extrapolated mode matches the exact inner solve; grid points in parallel", {
+  dat <- hpv_data()
+  mod <- jaba(hpv_code, dat, latent = list(quadrature = "u"), bayes = TRUE)
+  fz <- suppressMessages(jaba:::freeze_adaptive(mod))
+  expect_equal(fz$model$recentred$inner, "newton1")
+  q <- fz$model$sr_frozen
+  rc_exact <- jaba:::recentred_ff(mod, fz$start, q, inner = "exact")
+  pts <- rbind(c(-2.35, 24), c(-2.35, 30), c(-2.2, 18), c(-2.4, 34))
+  one <- apply(pts, 1, fz$model$recentred$fn)
+  exact <- apply(pts, 1, rc_exact$fn)
+  # 一步 Newton 的中心不是精確的條件眾數，但適應性求積對中心的小偏差不敏感：實測最多差 1.3e-4（th2 = 18），
+  # 比 Gauss–Hermite 本身對 integrate() 的誤差（0.006 到 0.008，見上一個測試）小得多
+  expect_lt(max(abs(one - exact)), 1e-3)
+  # 這一步真的有走：中心和外推的起點不同（之前 Matrix::solve() 用了 spHess() 帶的舊因式分解，步長約 1e-10）
+  e <- environment(fz$model$recentred$fn)
+  x <- c(-2.2, 18)
+  expect_gt(max(abs(e$newton_one(x)$centre - e$predict_u(x)[e$pos])), 1e-3)
+  # 自己的正規化（可平行）和 aghq::normalize_logpost() 相同
+  skip_on_os("windows")
+  fit1 <- suppressMessages(jaba_elgm(fz$model, start = fz$start, k = 5))
+  fit2 <- suppressMessages(jaba_elgm(fz$model, start = fz$start, k = 5, cores = 2))
+  expect_equal(fit2$log_ml, fit1$log_ml)
+  expect_equal(fit2$summary, fit1$summary)
+  ref <- aghq::normalize_logpost(fit1$optresults, k = 5)
+  expect_equal(fit1$log_ml, ref$lognormconst, tolerance = 1e-12)
 })

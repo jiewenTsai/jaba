@@ -7,7 +7,7 @@ d <- read_blimp("5.17")
 Y <- as.matrix(d[, c("y0", "y1", "y3", "y6")])
 dat <- list(Y = Y, d = d$d, time = c(0, 1, 3, 6), N = nrow(d), Tn = 4)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # 成長因素的殘差（截距與斜率）相關：以 Cholesky 寫成兩個獨立標準常態
     z1[i] ~ dnorm(0, sd = 1)

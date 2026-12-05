@@ -11,7 +11,7 @@ dat <- list(y = df$y, x = df$x, xbar = mean(df$x),
   nh = outer(ifelse(is.na(df$n), 1, df$n), 1:4, "==") * 1, on = as.numeric(!is.na(df$n)),
   one_d = rep(1, nrow(df)), one_n = rep(1, nrow(df)), eps = 1e-12, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   c0[1] <- 0
   c1[1] <- 0
   c2[1] <- 0

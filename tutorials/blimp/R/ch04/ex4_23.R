@@ -4,7 +4,7 @@ source("tutorials/blimp/R/ch04/ex4_common.R")
 df <- read_blimp("4.23")
 dat <- list(y = df$y, x1 = df$x1, x2 = df$x2, d = df$d, dbar = mean(df$d), N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dnorm(b0 + b1 * (x1[i] - mu1) + b2 * (x2[i] - mu2) + b3 * d[i], sd = s_y)
     x1[i] ~ dnorm(mu1 + g11 * (d[i] - dbar), sd = s_x1)

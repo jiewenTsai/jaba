@@ -1,3 +1,145 @@
+# jaba 0.6.0 (2026-12-05)
+
+## jaba's own IR
+
+- IR fields are `lhs`, `rhs` and `dist` (were nimble's `targetExpr`,
+  `valueExpr`, `distributionName`).
+- Multivariate distributions take the matrix itself:
+  - `dmnorm(mean, cov)`: `prec = Q` becomes `cov = inverse(Q)`, and
+    `cholesky = U, prec_param =` becomes `t(U) %*% U` (inverted for a
+    precision). The density is `RTMB::dmvnorm()`.
+  - `dwish(df, scale)` and `dinvwish(df, scale)`: the BUGS `R` form becomes
+    `scale = inverse(R)`.
+  - The `lifted_chol_*` declarations and their substitution in the generator
+    are gone. A matrix argument no longer has to be written with its ranges.
+  - New test: the three densities against their definitions.
+- The embedded syntax (`jaba_model()`) writes its statements in the IR's
+  standard form, with named standard parameters (`dnorm(mean =, sd =)`,
+  `dgamma(shape =, scale = 1 / beta)`, `dwish(df =, scale =)`). The BUGS
+  conventions (positional precision and rate, the `R =` and `S =` matrices)
+  are now read only from BUGS code. The internal translator
+  `dsl_to_bugs()` is renamed `dsl_translate()`.
+- Densities: `dlnorm` and `dshash` now call RTMB's `dlnorm()` and
+  `dSHASHo()`. Together with `dmvnorm()` (above), every density RTMB offers
+  is now RTMB's. `dpois` stays jaba's own, so that λ = 0 (a structural-zero
+  class) stays finite.
+- `simulate()` works for jaba fits. The generated objective marks the observed
+  variables with `RTMB::OBS()`, so RTMB's `obj$simulate()` draws new data at
+  the estimate, and the Laplace-integrated random effects are drawn again from
+  their priors (`random = TRUE` returns them too). `RTMB::checkConsistency()`
+  now also works on `fit$model$obj`. The objective is unchanged; all golden
+  values are the same.
+  - jaba's own densities draw too. Ordinal, partial-credit and category
+    densities draw by computing each category's probability with the density
+    itself. SHASH, asymmetric Laplace, inverse gamma, zero-inflated Poisson,
+    and the logit, probit and cloglog Bernoulli and binomial forms have their
+    own draws.
+  - Grid-integrated latent variables (`sr`, including adaptive quadrature)
+    are drawn from their prior, like the Laplace ones. For an adaptive fit,
+    `simulate()` uses the Laplace-taped objective (`$laplace_obj`).
+- `simulate(engine = )`: jaba's own forward sampling over the IR (`"ir"`)
+  next to RTMB's `obj$simulate()` (`"rtmb"`).
+  - The IR engine works through the declarations in computation order. It
+    draws observed variables (missing elements too) and latent variables
+    (Laplace, grid and summed-out discrete). Every other parameter stays at the
+    estimate, including the reparameterized ones such as the default ordinal
+    cut points. Rows of one declaration that do not depend on each other are
+    drawn in one vectorized call.
+  - It covers what RTMB cannot draw: latent classes and mixtures
+    (`marginalize`), `dcat` data, grouped multivariate normal rows, matrix
+    algebra in CFA models, Gibbs discrete parameters and truncation (`T()`,
+    `lower =`).
+  - `"auto"` (the default) uses RTMB and falls back to IR. It goes straight to
+    IR when RTMB would draw wrongly:
+    - Summed-out classes: the class densities overwrite each other's draw, so
+      only the last class is kept.
+    - Truncated variables: RTMB draws without the bounds.
+  - Fixed: the RTMB engine drew at `last.par.best`, the estimate of an earlier
+    fit of the same object, instead of the parameters asked for. It now uses
+    `last.par`.
+  - When RTMB does not draw an observed variable it leaves it out of its
+    result without an error (a registered density that only reads `x`). This
+    is now caught.
+  - Coverage (`bench/golden/simulate_coverage.R`): of 296 suite models, the
+    IR engine simulates 293 and RTMB 224. The 3 left are `loglik()`
+    outcomes. On the 224 that both simulate, the script compares the two
+    engines' draws: overall mean, SD and per-element means. Nothing is left
+    flagged once checked with 400 draws (heavy tails such as HPV make SDs
+    noisy, so they were checked by quantiles).
+- `bench/golden/golden.R` sets a fixed seed at the start of every test. Some
+  tests draw data without a seed, so a new test earlier in the suite changed
+  their data. Each step of the rewrite is checked against `golden.csv`: 282
+  models, 0 differ.
+
+# jaba 0.5.0 (2026-12-05)
+
+## ELGM
+
+- New `jaba_latent()`: posterior means, SDs and quantiles of the latent
+  variables, averaged over the outer posterior (a mixture over the ELGM nodes
+  or over MCMC draws; Stringer, Brown & Stafford, 2023). In eight schools the
+  means are within 0.02 of the closed form. The plug-in SDs at the mode are
+  4.4 to 4.9 against true 6.2 to 8.1.
+- `jaba_elgm()`, `jaba_mcmc("mh")` and `jaba_mcmc("stan")` now find the mode on
+  the unconstrained scale and move the inner quadrature there. In eight schools
+  τ's original-scale mode is 0. Before this change ELGM reported E[τ] = 7e-6
+  and MH had R-hat 14.
+- Fixed: the one-step Newton re-centring of 0.4.3 did not move. `Matrix::solve()`
+  reused a stale factorization cached on TMB's Hessian. Its accuracy claims
+  measured extrapolation only.
+- `$checks` (printed): the largest gradient at the mode, the condition number
+  of the scaled Hessian, non-finite grid points, and log p(y) by importance
+  sampling (`check_draws = 200`). The importance-sampling estimate uses an
+  equal Gaussian/t(6) mixture at the mode in antithetic pairs, and comes with
+  its SE and the Pareto k. It replaces a comparison with a coarser grid, which
+  shares most of the grid's error. For the 2PL with d = 16 that comparison
+  showed 0.0035 where the error is 0.06. The check costs about as much as 200
+  grid points; `check_draws = 0` skips it.
+- Faster adaptive quadrature. The rounds stop once the estimate stops moving
+  (a fixed-point iteration, Schilling & Bock, 2005). The unit structure is
+  computed once, and one-dimensional units skip the per-unit loop. The 2PL with
+  d = 16 and 3000 persons takes 8 s instead of 14.6 s, with log p(y) unchanged.
+- `jaba_elgm(quantiles = "sir")` now takes the means and SDs from importance
+  sampling too, not only the quantiles. It uses `sir_draws = 10000` draws,
+  evaluated on `cores`, with the sampler of `$checks`. With many outer
+  parameters the grid's SDs can be too small. For the 2PL with d = 16, sparse
+  levels 3 and 4 were up to 8% below importance sampling; with
+  `quantiles = "sir"` the error is 2.8%. `jaba_draws(method = "sir")` uses
+  the same sampler and gains `cores`. It returns the Pareto k as an
+  attribute, and it no longer evaluates its proposals one at a time.
+- `bench/elgm/` (not in the package): stage timing and grid accuracy against
+  brute force, a product grid and importance sampling. Run it before claiming
+  speed or accuracy. A central composite design (as in INLA) was tried there
+  and not adopted: on the 2PL its mean error was 0.12 SD against 0.017 for the
+  sparse grid.
+
+## Front end
+
+- nimble is no longer needed. jaba reads the BUGS code itself (`bugs_ir()`),
+  including `T()` truncation, `dinterval()` censoring and the multivariate
+  distributions (`dmnorm`, `dwish`, `dinvwish`), standardized as nimble does.
+  nimble is no longer in Depends or Suggests, so `library(jaba)` no longer
+  attaches it: write the code inside `quote({ ... })`.
+  `nimble::nimbleCode({ ... })` returns the same object and still works when
+  nimble is installed.
+- The tests no longer need nimble. Its results for the reference models
+  (nodes, graph, distributions, standardized parameters, and `calculate()` for
+  13 densities) are saved in `tests/testthat/testdata/nimble_reference.rds`.
+  `bench/golden/make_nimble_reference.R` regenerates them; it was made with
+  nimble 1.4.1.
+- `bench/golden/golden.R` records the objective value of every model the test
+  suite builds, at the start and at a moved point (`record`). After a change to
+  the front end, `check` lists the models that differ.
+- Checked before removing nimble: the full test suite was run with both
+  readers; all 213 models built by both start from the same objective value
+  and the same parameters. Parsing over the suite took 2.7 s instead of 181 s,
+  and the suite 148 s instead of 381 s.
+- `jaba_register()` no longer needs a nimble registration of the new name.
+- Parameters are listed in the order they are declared in the code (as in Stan
+  and PyMC); priors jaba adds come last.
+- Removed: the `nimble` element of model objects and the
+  `options(jaba.frontend =)` switch of the transition.
+
 # jaba 0.4.2 (2026-12-04)
 
 - Bayesian estimators with quadrature for the latent variables (the default for

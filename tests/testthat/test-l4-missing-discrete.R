@@ -21,7 +21,7 @@ test_that("a missing binary outcome with no dependents is skipped", {
   yb <- rbinom(dat$n, 1, plogis(0.3 + dat$x))
   yb_na <- yb
   yb_na[1:20] <- NA
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:n) {
       yb[i] ~ dbern(ilogit(b0 + b1 * x[i]))
     }
@@ -35,7 +35,7 @@ test_that("a missing binary outcome with no dependents is skipped", {
 
 test_that("a partly observed binary predictor is summed over its two values", {
   dat <- make_missing_data()
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:n) {
       d[i] ~ dbern(ilogit(a0 + a1 * x[i]))
       y[i] ~ dnorm(b0 + b1 * x[i] + b2 * d[i], sd = s)
@@ -62,7 +62,7 @@ test_that("a partly observed dcat predictor is summed over its classes", {
   g <- sample(1:3, dat$n, replace = TRUE, prob = c(0.5, 0.3, 0.2))
   y2 <- c(0, 1, -1)[g] + 0.5 * dat$x + rnorm(dat$n)
   g[sample(dat$n, 60)] <- NA
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:n) {
       g[i] ~ dcat(pg[1:3])
       y2[i] ~ dnorm(mu[g[i]] + b1 * x[i], sd = s)
@@ -87,7 +87,7 @@ test_that("a partly observed dcat predictor is summed over its classes", {
 
 test_that("a vector with priors on only some elements stops", {
   dat <- make_missing_data()
-  code <- nimble::nimbleCode({
+  code <- quote({
     b[1] ~ dnorm(0, sd = 10)
     for (i in 1:n) {
       y[i] ~ dnorm(b[1] + b[2] * x[i], sd = s)
@@ -107,7 +107,7 @@ test_that("latent variables of one cluster are not split between quadrature and 
   m <- rnorm(n)
   y <- a[cl] + bslope[cl] * m + rnorm(n)
   # 每群 3 個效果：u0、u1 進 y，w 只透過 u1 的先驗相連（Blimp 6.12 的結構）
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:J) {
       w[j] ~ dnorm(mu_w, sd = s_w)
       u0[j] ~ dnorm(mu0, sd = s0)
@@ -128,7 +128,7 @@ test_that("a fit with adaptive quadrature can be restarted from its estimate", {
   n <- 200
   b <- seq(-1, 1, length.out = 5)
   y <- matrix(rbinom(n * 5, 1, plogis(outer(rnorm(n), b, "-"))), n, 5)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       theta[i] ~ dnorm(0, sd = s)
       for (j in 1:J) {

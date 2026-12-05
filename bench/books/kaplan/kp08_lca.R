@@ -11,7 +11,7 @@ y <- as.matrix(raw[, item_names])
 dat <- list(y = y, N = nrow(y), J = ncol(y), K = 3, alpha_prior = rep(1, 3))
 
 # BUGS 模式：書的先驗 p ~ U(0, 1)、α ~ Dirichlet(1, 1, 1)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dcat(alpha[1:K])
     for (j in 1:J) {

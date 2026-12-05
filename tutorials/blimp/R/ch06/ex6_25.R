@@ -5,7 +5,7 @@ source("tutorials/blimp/R/ch06/ex6_common.R")
 
 d <- read_blimp6("6.25")
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     beta0[j] ~ dnorm(mu, sd = tau)
     es[j] ~ dnorm(beta0[j], sd = sqrt(v[j]))

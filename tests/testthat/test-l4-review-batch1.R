@@ -4,7 +4,7 @@ test_that("a truncated latent variable is not integrated outside its support", {
   set.seed(1)
   n <- 30
   y <- 1 + 0.8 * abs(rnorm(n)) + rnorm(n, 0, 0.3)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       u[i] ~ T(dnorm(0, 1), 0, )
       y[i] ~ dnorm(mu + s * u[i], sd = se)
@@ -32,14 +32,14 @@ test_that("a partly defined deterministic variable and an unindexed pi are handl
   set.seed(2)
   g <- rep(1:2, each = 20)
   y <- c(5, 9)[g] + rnorm(40)
-  code <- nimble::nimbleCode({
+  code <- quote({
     mu[1] <- a
     for (i in 1:N) y[i] ~ dnorm(mu[g[i]], sd = s)
   })
   expect_error(jaba_ml(code, list(y = y, g = g, N = 40)), "mu\\[2\\] is used in the model but never defined")
   tt <- 1:48
   y3 <- 2 + 1.5 * cos(2 * pi * tt / 12) + rnorm(48, 0, 0.5)
-  code_pi <- nimble::nimbleCode({
+  code_pi <- quote({
     for (i in 1:N) y[i] ~ dnorm(a + b * cos(2 * pi * t[i] / 12), sd = s)
   })
   fit <- jaba_ml(code_pi, list(y = y3, t = tt, N = 48))
@@ -52,7 +52,7 @@ test_that("named bounds apply to the named variable only, and prior bounds show 
   set.seed(4)
   x <- rnorm(100)
   y <- 1 + 0.6 * x + rnorm(100)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) y[i] ~ dnorm(b0 + b1 * x[i], sd = s)
   })
   dat <- list(y = y, x = x, N = 100)
@@ -60,7 +60,7 @@ test_that("named bounds apply to the named variable only, and prior bounds show 
   expect_equal(fit$model$lower, c(-Inf, 0, -Inf))
   expect_equal(unname(coef(fit)[1:2]), unname(coef(stats::lm(y ~ x))), tolerance = 1e-6)
   expect_error(jaba_ml(code, dat, lower = c(bb = 0)), "unknown: bb")
-  code_u <- nimble::nimbleCode({
+  code_u <- quote({
     for (i in 1:N) y[i] ~ dnorm(b0 + b1 * x[i], sd = s)
     b0 ~ dnorm(0, sd = 10)
     b1 ~ dunif(-1, 1)
@@ -68,7 +68,7 @@ test_that("named bounds apply to the named variable only, and prior bounds show 
   })
   y2 <- 1 + 2 * x + rnorm(100)
   fit_u <- jaba_ml(code_u, list(y = y2, x = x, N = 100))
-  expect_output(print(fit_u), "b1 = 1 is at its upper bound 1 \\(prior `b1 ~ dunif\\(min = -1, max = 1\\)`\\)")
+  expect_output(print(fit_u), "b1 = 1 is at its upper bound 1 \\(prior `b1 ~ dunif\\((min = )?-1, (max = )?1\\)`\\)")
 })
 
 test_that("a variance estimated at 0 on the log scale is reported, and collinear SEs are kept", {
@@ -76,7 +76,7 @@ test_that("a variance estimated at 0 on the log scale is reported, and collinear
   gg <- rep(1:30, each = 5)
   e <- rnorm(150)
   e <- e - ave(e, gg) + rnorm(150, 0, 0.001)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dnorm(b0 + u[g[i]], sd = s)
   })
@@ -87,7 +87,7 @@ test_that("a variance estimated at 0 on the log scale is reported, and collinear
   set.seed(7)
   t7 <- runif(400, 20, 30)
   y7 <- 3 + 0.1 * t7 - 0.005 * t7^2 + rnorm(400)
-  code_q <- nimble::nimbleCode({
+  code_q <- quote({
     for (i in 1:N) y[i] ~ dnorm(b0 + b1 * t[i] + b2 * t[i]^2, sd = s)
   })
   fit_q <- jaba_ml(code_q, list(y = y7, t = t7, N = 400))
@@ -101,7 +101,7 @@ test_that("a mixture stuck at the one-class saddle warns, and n_starts finds the
   n <- 500
   cls <- rbinom(n, 1, 0.4) + 1
   y <- matrix(rbinom(n * 6, 1, rbind(rep(0.2, 6), rep(0.8, 6))[cls, ]), n, 6)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z[i] ~ dcat(pr[1:2])
       for (j in 1:J) {
@@ -130,7 +130,7 @@ test_that("a posterior mode on a bound does not break jaba_elgm(), MH or jaba_ca
   gg <- rep(1:30, each = 5)
   e <- rnorm(150)
   e <- e - ave(e, gg)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dnorm(mu + u[g[i]], sd = s)
     mu ~ dnorm(0, sd = 10)
@@ -158,7 +158,7 @@ test_that("a Laplace SE survives data on a tiny scale, and one adaptive point me
   set.seed(10)
   g <- rep(1:40, each = 6)
   y <- 2 + rnorm(40, 0, 0.7)[g] + rnorm(240, 0, 0.47)
-  code <- nimble::nimbleCode({
+  code <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dnorm(mu + u[g[i]], sd = s)
     mu ~ dnorm(0, sd = 10)
@@ -174,7 +174,7 @@ test_that("a Laplace SE survives data on a tiny scale, and one adaptive point me
   g3 <- rep(1:150, each = 4)
   x <- rnorm(600)
   yb <- rbinom(600, 1, plogis(-0.5 + x + rnorm(150, 0, 2)[g3]))
-  code_b <- nimble::nimbleCode({
+  code_b <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + u[g[i]]))
   })

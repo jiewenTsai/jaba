@@ -12,7 +12,7 @@ C <- 50
 dat <- list(x1 = d$x1, x3 = d$x3, y2 = d$y2, y3 = d$y3, ax = px$a, posx = px$pos, sgx = px$sg,
   ay = py$a, posy = py$pos, sgy = py$sg, zx = rep(0, nrow(d)), zy = rep(0, nrow(d)), C = C, N = nrow(d))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

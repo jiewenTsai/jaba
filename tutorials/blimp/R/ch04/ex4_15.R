@@ -8,7 +8,7 @@ dat <- list(yo = df$y[id_y], id_y = id_y, Ny = length(id_y), x2 = df$x2, d1 = df
   x1c = df$x1 - mean(df$x1), d1bar = mean(df$d1),
   d2f = ifelse(is.na(df$d2), 0, df$d2), o2 = as.numeric(!is.na(df$d2)), eps = 1e-12, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # d2 | d1, x1（probit）；z = 1 是 d2 = 0，z = 2 是 d2 = 1
     p_d2[i] <- phi(c0 + c1 * (d1[i] - d1bar) + c2 * x1c[i])

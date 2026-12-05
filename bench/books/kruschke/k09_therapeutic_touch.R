@@ -15,7 +15,7 @@ dat <- list(y = per_subj$y, n = per_subj$n, S = nrow(per_subj))
 
 # BUGS 模式：非中心化，和 RTMB 版同一個參數化
 # 先驗照 RTMB 版的 ELGM（β0 平坦、σ ~ Gamma(1.64, 0.32)，書 §21.4）
-code <- nimbleCode({
+code <- quote({
   for (s in 1:S) {
     z[s] ~ dnorm(0, sd = 1)
     y[s] ~ dbin(ilogit(b0 + sigma * z[s]), n[s])

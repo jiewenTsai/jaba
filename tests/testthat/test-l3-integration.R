@@ -37,7 +37,7 @@ test_that("a mixture with an sr effect inside marginalize equals the analytic dm
   cls <- rbinom(n_sub, 1, 0.4) + 1
   y <- t(sapply(seq_len(n_sub), \(i) c(0, 2)[cls[i]] + rnorm(1, 0, 0.8) + c(0.2, -0.5)[cls[i]] * time +
     rnorm(n_time, 0, 0.5)))
-  code_sr <- nimbleCode({
+  code_sr <- quote({
     e[1] <- exp(0)
     e[2] <- exp(alpha)
     for (k in 1:2) {
@@ -51,7 +51,7 @@ test_that("a mixture with an sr effect inside marginalize equals the analytic dm
       }
     }
   })
-  code_mvn <- nimbleCode({
+  code_mvn <- quote({
     e[1] <- exp(0)
     e[2] <- exp(alpha)
     for (k in 1:2) {
@@ -89,7 +89,7 @@ test_that("joint marginalization of K dbern attributes equals the 2^K-profile dc
   att <- as.matrix(expand.grid(0:1, 0:1))
   dimnames(att) <- NULL
   y <- matrix(rbinom(n_obs * nrow(q_mat), 1, 0.6), n_obs)
-  code_attr <- nimbleCode({
+  code_attr <- quote({
     for (i in 1:N) {
       for (k in 1:K) {
         alpha[i, k] ~ dbern(ilogit(lpa[k]))
@@ -100,7 +100,7 @@ test_that("joint marginalization of K dbern attributes equals the 2^K-profile dc
       }
     }
   })
-  code_prof <- nimbleCode({
+  code_prof <- quote({
     for (l in 1:L) {
       pr[l] <- prod(pow(ilogit(lpa[1:K]), att[l, 1:K]) * pow(1 - ilogit(lpa[1:K]), 1 - att[l, 1:K]))
       for (j in 1:J) {

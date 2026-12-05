@@ -10,7 +10,7 @@ dat <- list(score = raw$Score, l_apd = raw$lAPD, donor = raw$donor, N = nrow(raw
 
 # 書的寫法（累積機率相減）。照 RTMB 版：c1 不受限（書的 c[1] <- dc[1] 讓 c1 > 0 只是寫法的副作用），
 # 其餘增量 dc ~ U(0, 20)。延伸：捐贈者隨機截距 u ~ N(0, sigma)，sigma ~ U(0, 10)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     score[i] ~ dcat(p[i, 1:6])
     p[i, 1] <- 1 - Q[i, 1]
@@ -67,7 +67,7 @@ res <- tibble(model = "donor random intercept", parameter = names(jaba_est), jab
   )
 
 # 書的原模式（沒有捐贈者效果）：u 拿掉
-code_single <- nimbleCode({
+code_single <- quote({
   for (i in 1:N) {
     score[i] ~ dcat(p[i, 1:6])
     p[i, 1] <- 1 - Q[i, 1]

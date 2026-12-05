@@ -7,7 +7,7 @@ id_y <- which(!is.na(df$y))
 dat <- list(yo = df$y[id_y], id_y = id_y, Ny = length(id_y), x1 = df$x1, x2 = df$x2, d = df$d,
   dbar = mean(df$d), N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     x1[i] ~ dnorm(mu1 + g11 * (d[i] - dbar), sd = s_x1)
     x2[i] ~ dnorm(mu2 + g21 * (x1[i] - mu1) + g22 * (d[i] - dbar), sd = s_x2)

@@ -17,7 +17,7 @@ make_dat <- function(set) {
 }
 
 # 書（10.7.1）：logit.theta ~ dnorm(mu, 精確度 1/omega^2)、omega ~ U(0, 10)、mu ~ U(-100, 100)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     r[i] ~ dbin(theta[i], n[i])
     logit(theta[i]) <- logit_theta[i]
@@ -28,7 +28,7 @@ code <- nimbleCode({
   mu ~ dunif(-100, 100)
 })
 
-code_nc <- nimbleCode({
+code_nc <- quote({
   for (i in 1:N) {
     r[i] ~ dbin(theta[i], n[i])
     logit(theta[i]) <- mu + omega * z[i]

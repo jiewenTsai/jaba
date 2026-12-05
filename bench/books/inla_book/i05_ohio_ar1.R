@@ -13,7 +13,7 @@ dat <- list(y = raw$resp, tt = raw$age + 3, smoke = raw$smoke, child = raw$id + 
 # 照 RTMB 版：sigma * v，v 是平穩、變異數 1 的 AR(1)。
 # 先驗：sigma 用 INLA 預設的精確度 Gamma(1, 5e-5)；rho 的 INLA 預設先驗（2 atanh(rho) 上常態）在 BUGS 寫不直接，
 # 這裡用 U(-1, 1)（ML 不用）
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- b0 + b_age[tt[i]] + b_smoke * smoke[i] + sigma * v[child[i], tt[i]]

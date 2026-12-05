@@ -13,7 +13,7 @@ w1 <- cluster_value(d$w1_j, cl)
 w2 <- cluster_value(d$w2_j, cl)
 keep <- !is.na(ylag)
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (j in 1:J) {
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)
     ymean[j] ~ dnorm(mu_y, sd = sd_ym)
@@ -30,7 +30,7 @@ code_a <- nimbleCode({
 })
 
 # 6.22b：每人的殘差變異數 var(y) = exp(logvar_j)
-code_b <- nimbleCode({
+code_b <- quote({
   for (j in 1:J) {
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)
     ymean[j] ~ dnorm(mu_y, sd = sd_ym)
@@ -48,7 +48,7 @@ code_b <- nimbleCode({
 })
 
 # 6.22c：人層的 w1、w2（與 xmean）預測各隨機效果
-code_c <- nimbleCode({
+code_c <- quote({
   for (j in 1:J) {
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)
     ymean[j] ~ dnorm(g_y0 + g_y1 * w1[j] + g_y2 * w2[j] + g_y3 * xmean[j], sd = sd_ym)

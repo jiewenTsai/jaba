@@ -3,7 +3,7 @@ test_that("Seeds: AGHQ and SIR agree with tmbstan", {
   skip_if(test_level() < 5)
   skip_if_not_installed("tmbstan")
   skip_on_cran()
-  code <- nimble::nimbleCode({
+  code <- quote({
     alpha0 ~ dnorm(0.0, 1.0E-6)
     alpha1 ~ dnorm(0.0, 1.0E-6)
     alpha2 ~ dnorm(0.0, 1.0E-6)

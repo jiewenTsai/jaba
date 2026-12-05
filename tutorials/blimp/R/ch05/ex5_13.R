@@ -10,7 +10,7 @@ dat <- list(x = d$x, d = d$d, N = nrow(d), J = 6,
   ry = Y[oy], py = oy[, 1], iy = oy[, 2], Ky = nrow(oy),
   rm = M[om], pm = om[, 1], im = om[, 2], Km = nrow(om))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # x 不完整：條件在完整的 d 上
     x[i] ~ dnorm(g0 + g_d * d[i], sd = s_x)

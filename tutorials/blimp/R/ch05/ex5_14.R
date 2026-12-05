@@ -6,7 +6,7 @@ d <- read_blimp("5.14")
 Y <- as.matrix(d[, paste0("y", 1:6)])
 dat <- list(Y = Y, g = d$g, N = nrow(d))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # 非中心化：eta = kappa * g + exp(omega * g / 2) * z；g = 0 時因素平均 0、變異 1
     z[i] ~ dnorm(0, sd = 1)

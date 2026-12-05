@@ -14,7 +14,7 @@ first <- as.numeric(is.na(lag1(d$y_i)))
 ylag <- ifelse(first == 1, 0, lag1(d$y_i))
 xlag <- ifelse(first == 1, 0, lag1(d$x_i))
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     ymean[j] ~ dnorm(mu_y, sd = sd_ym)
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)

@@ -3,7 +3,7 @@ suppressMessages(devtools::load_all("/home/jw/Documents/ClaudePlayUbuntu/lab2026
 raw <- faraway::ohio
 dat <- list(y = raw$resp, age = raw$age, smoke = raw$smoke, child = raw$id + 1, N = nrow(raw),
   C = length(unique(raw$id)))
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- b0 + b_age * age[i] + b_smoke * smoke[i] + u[child[i]]
@@ -16,7 +16,7 @@ code <- nimbleCode({
   b_smoke ~ dnorm(0, 0.001)
   tau ~ dgamma(1, 5e-5)
 })
-code_nc <- nimbleCode({
+code_nc <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- b0 + b_age * age[i] + b_smoke * smoke[i] + sigma * z[child[i]]

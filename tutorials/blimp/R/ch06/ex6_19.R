@@ -12,7 +12,7 @@ J <- max(cl)
 # 第 1 層權重縮放成各叢集權重和等於叢集人數
 w1 <- d$level1wgt / stats::ave(d$level1wgt, cl, FUN = mean)
 
-code_u <- nimbleCode({
+code_u <- quote({
   for (j in 1:J) {
     u[j] ~ dnorm(0, sd = tau)
   }
@@ -21,7 +21,7 @@ code_u <- nimbleCode({
   }
 })
 
-code_w <- nimbleCode({
+code_w <- quote({
   for (j in 1:J) {
     u[j] ~ dnorm(0, sd = tau)
   }

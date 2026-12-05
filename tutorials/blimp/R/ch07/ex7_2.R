@@ -8,7 +8,7 @@ ymis <- as.integer(is.na(d$y))
 code_7_2 <- function(slope_diff) {
   # 7.2b 多一項：d1 × ymis 的斜率差 = -d × s_y
   extra <- if (slope_diff) quote(-cohensd * s_y * d1[i] * ymis[i]) else 0
-  code <- substitute(nimbleCode({
+  code <- substitute(quote({
     for (i in 1:N) {
       # 缺失型態的模型：P(ymis = 1) = Φ(mu_m)
       ymis[i] ~ dbern(phi(mu_m))

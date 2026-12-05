@@ -10,7 +10,7 @@ cl_dat <- cl_dat[order(cl_dat$cl), ]
 # y 的 NA 沒有其他節點依賴它（型態混合模型裡缺失只透過 m_j 表達）：只放觀察到的列
 dy <- d[!is.na(d$y_i), ]
 
-code_hg <- nimbleCode({
+code_hg <- quote({
   for (j in 1:J) {
     # 群組層：dropout 型態與處理組（Blimp：m_j ~ 1；d_j ~ m_j，probit）
     m[j] ~ dbern(phi(mu_m))

@@ -11,7 +11,7 @@ d2 <- cluster_value(d$d2_j, cl)
 a <- which(!is.na(d$d1_i))
 b <- which(is.na(d$d1_i))
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     # 第 2 層的不完整預測變數 x3_j
     x3[j] ~ dnorm(mu_x3 + g31 * (d2[j] - d2_bar), sd = s_x3)

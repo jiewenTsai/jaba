@@ -8,7 +8,7 @@ id_y <- which(!is.na(df$y))
 dat <- list(yo = df$y[id_y], id_y = id_y, Ny = length(id_y), x1 = df$x1, x2 = df$x2, d = df$d,
   dbar = mean(df$d), N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   tau[1] <- 0
   for (k in 2:6) {
     tau[k] <- tau[k - 1] + exp(lg[k])

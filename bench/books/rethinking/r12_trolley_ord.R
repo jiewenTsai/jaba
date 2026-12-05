@@ -14,7 +14,7 @@ dat <- list(
   n_id = n_distinct(raw$id),
   n_story = n_distinct(raw$story)
 )
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     phi[i] <- bA * act[i] + bC * con[i] + (bI + bIA * act[i] + bIC * con[i]) * inten[i] +
       u[id[i]] + v[story[i]]

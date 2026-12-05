@@ -1,11 +1,11 @@
-# blavaan → BUGS：用 blavaan 的 JAGS 匯出（target = "jags"），程式碼本身不改，只做 nimble 需要的轉接
+# blavaan → BUGS：用 blavaan 的 JAGS 匯出（target = "jags"），程式碼本身不改，只做 jaba 剖析需要的轉接
 
 #' Translate a blavaan model into BUGS code for jaba
 #'
 #' Calls blavaan with `target = "jags", mcmcfile = TRUE, do.fit = FALSE`, reads
-#' the JAGS model and data blavaan writes, and adapts them for nimble's parser:
+#' the JAGS model and data blavaan writes, and adapts them for jaba's BUGS reader:
 #'
-#' 1. `model { ... }` becomes a `nimbleCode()` block;
+#' 1. `model { ... }` becomes a `{ ... }` expression;
 #' 2. data arrays that contain `NA` (JAGS "partially observed" arrays such as
 #'    `lambda`, `theta`, `psi`, `nu`, `alpha`) become deterministic assignments
 #'    of their non-`NA` entries;
@@ -40,7 +40,7 @@ blavaan2bugs <- function(model, data, fun = c("bsem", "bcfa", "bgrowth"), ...) {
   env <- new.env()
   load(file.path(out_dir, "lavExport", "semjags.rda"), envir = env)
   jt <- env$jagtrans
-  conv <- jags_to_nimble(jt$model, jt$data)
+  conv <- jags_to_bugs(jt$model, jt$data)
   inits <- jt$inits[[1]]
   n_lv <- latent_count(jt$model)
   random <- character()
@@ -66,8 +66,8 @@ print.jaba_bugs <- function(x, ...) {
   invisible(x)
 }
 
-# JAGS 文字與資料 → nimbleCode、data、constants
-jags_to_nimble <- function(model_txt, dat) {
+# JAGS 文字與資料 → { ... } 語法樹、data、constants
+jags_to_bugs <- function(model_txt, dat) {
   txt <- sub("^\\s*model\\s*\\{", "{", model_txt)
   partial <- names(dat)[vapply(dat, \(x) is.array(x) && anyNA(x), logical(1))]
   extra <- unlist(lapply(partial, \(nm) {
@@ -90,7 +90,7 @@ jags_to_nimble <- function(model_txt, dat) {
   close_at <- max(gregexpr("\\}", txt)[[1]])
   txt <- paste0(substr(txt, 1, close_at - 1), "  # fixed values (were NA-containing data arrays)\n",
     paste(extra, collapse = "\n"), "\n}\n")
-  code <- eval(call("nimbleCode", parse(text = txt)[[1]]), envir = asNamespace("nimble"))
+  code <- parse(text = txt)[[1]]
   lhs_pat <- "[A-Za-z_.][A-Za-z0-9_.]*(?=(\\[[^]]*\\])?\\s*~)"
   lhs_stoch <- unique(regmatches(txt, gregexpr(lhs_pat, txt, perl = TRUE))[[1]])
   keep <- setdiff(names(dat), partial)
@@ -136,26 +136,24 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   args1$map <- c(input$map[setdiff(names(input$map), "parvec")], list(parvec = factor(free_pos)))
   m1 <- do.call(jaba, args1, quote = TRUE)
   fit1 <- jaba_ml(m1, start = m1$obj$par, control = control)
-  nm <- m1$nimble
+  ir1 <- m1$ir
   vals <- jaba_values(fit1)
-  for (v in names(vals)) nm[[v]] <- vals[[v]]
+  values <- utils::modifyList(ir1$values, vals)
   if (length(lay$random) > 0) {
     rv <- lay$random[1]
-    re_val <- nm[[rv]]
-    re_val[m1$idx[[rv]]] <- m1$obj$env$parList(fit1$par, m1$obj$env$last.par.best)[[rv]]
-    nm[[rv]] <- re_val
+    values[[rv]][m1$idx[[rv]]] <- m1$obj$env$parList(fit1$par, m1$obj$env$last.par.best)[[rv]]
   }
-  invisible(nm$calculate(nm$getNodeNames(determOnly = TRUE)))
+  values <- ir_calculate(ir1, which(!ir1$row_stoch), values)
   obs <- names(data_all)
   y_mat <- sapply(obs, \(v) data_all[[v]])
-  resid <- y_mat - nm$mu[, seq_along(obs)]
+  resid <- y_mat - values$mu[, seq_along(obs)]
   rho0 <- apply(rho_tab, 1, \(rw) suppressWarnings(stats::cor(resid[, rw[["row"]]], resid[, rw[["col"]]],
     use = "pairwise.complete.obs")))
   rho0[is.na(rho0)] <- 0.05
   inits2 <- merged_input(input, "inits")
   for (v in names(vals)) inits2[[v]] <- vals[[v]]
   inits2$parvec[rho_tab[, "k"]] <- (shrink * rho0 + 1) / 2
-  if (length(lay$random) > 0) inits2[[lay$random[1]]] <- nm[[lay$random[1]]]
+  if (length(lay$random) > 0) inits2[[lay$random[1]]] <- values[[lay$random[1]]]
   m2 <- do.call(jaba, utils::modifyList(input, list(inits = inits2, bayes = isTRUE(model$bayes),
     lower = model$lower, upper = model$upper)), quote = TRUE)
   m2$source <- model$source
@@ -180,16 +178,14 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
 #' @export
 blavaan_estimates <- function(fit, par = NULL) {
   if (!is.null(par) || !inherits(fit, "jaba_fit")) {
-    if (is.null(par)) par <- fit$mode
+    if (is.null(par)) par <- fit[["mode"]]
     if (is.null(par)) stop("blavaan_estimates: give `par` (this result stores no mode)")
     par <- stats::setNames(as.numeric(par), names(fit$model$obj$par))
     fit <- structure(list(model = fit$model, par = par), class = "jaba_fit")
   }
   model <- fit$model
-  nm <- model$nimble
-  vals <- jaba_values(fit)
-  for (v in names(vals)) nm[[v]] <- vals[[v]]
-  invisible(nm$calculate(param_nodes(model)))
+  ir <- model$ir
+  values <- ir_calculate(ir, param_rows(model), utils::modifyList(ir$values, jaba_values(fit)))
   pt <- model$source$partable
   # 只留 lavaan 使用者層的列：去掉幻影變數與 *star 矩陣（殘差共變拆出幻影後剩下的部分），
   # 同一參數重複出現時保留 lavaan 的 theta/psi 那一列
@@ -197,8 +193,8 @@ blavaan_estimates <- function(fit, par = NULL) {
   pt <- pt[!grepl("star$", pt$mat) & !grepl("^\\.phant", pt$lhs) & !grepl("^\\.phant", pt$rhs), ]
   pt <- pt[!duplicated(pt[, c("lhs", "op", "rhs", "group")], fromLast = TRUE), ]
   node_val <- function(mat, r, cc, g) {
-    if (!mat %in% nm$getVarNames()) return(NA_real_)
-    a <- nm[[mat]]
+    if (!mat %in% names(ir$vars)) return(NA_real_)
+    a <- values[[mat]]
     if (length(dim(a)) == 3) return(a[r, cc, g])
     if (length(dim(a)) == 2) return(a[r, cc])
     a[r]
@@ -225,18 +221,18 @@ blavaan_estimates <- function(fit, par = NULL) {
   data.frame(lhs = pt$lhs, op = pt$op, rhs = pt$rhs, group = pt$group, free = pt$free, est = est)
 }
 
-# 只算 lavaan 參數矩陣（lambda、theta、psi、rho …）與它們上游的決定性節點；結果快取在模型環境
-param_nodes <- function(model) {
+# 只算 lavaan 參數矩陣（lambda、theta、psi、rho …）與它們上游的決定性列；結果快取在模型環境
+param_rows <- function(model) {
   env <- environment(model$f)
-  if (!is.null(env$.param_nodes)) return(env$.param_nodes)
-  nm <- model$nimble
+  if (!is.null(env$.param_rows)) return(env$.param_rows)
+  ir <- model$ir
   mats <- c("lambda", "theta", "psi", "rho", "lvrho", "nu", "alpha", "beta", "thetastar", "psistar", "lambdastar")
-  targets <- nm$expandNodeNames(intersect(mats, nm$getVarNames()))
-  targets <- targets[nm$isDeterm(targets)]
-  upstream <- nm$getParents(targets, determOnly = TRUE, upstream = TRUE)
-  nodes <- nm$topologicallySortNodes(unique(c(upstream, targets)))
-  assign(".param_nodes", nodes, envir = env)
-  nodes
+  targets <- ir_var_rows(ir, intersect(mats, names(ir$vars)))
+  targets <- targets[!ir$row_stoch[targets]]
+  upstream <- ir_ancestors(ir, targets)
+  rows <- unique(c(upstream[!ir$row_stoch[upstream]], targets))
+  assign(".param_rows", rows, envir = env)
+  rows
 }
 
 #' Posterior summaries of a blavaan-translated model in lavaan's names

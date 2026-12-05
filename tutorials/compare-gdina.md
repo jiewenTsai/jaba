@@ -49,7 +49,7 @@ parameters are on the logit scale.
 
 ``` r
 ideal <- 1 * ((att %*% t(q_mat)) == matrix(rowSums(q_mat), n_prof, nrow(q_mat), byrow = TRUE))
-code_dina <- nimbleCode({
+code_dina <- quote({
   e[1] <- exp(0)
   for (l in 2:L) {
     e[l] <- exp(alpha[l - 1])
@@ -116,7 +116,7 @@ by `marginalize`, and $\theta_i$ is in `sr`, summed over a grid.
 
 ``` r
 fit_ho_g <- timed(GDINA(dat, q_mat, model = "DINA", att.dist = "higher.order", verbose = 0))
-code_ho <- nimbleCode({
+code_ho <- quote({
   for (i in 1:N) {
     theta[i] ~ dnorm(0, sd = 1)
     for (k in 1:K) {
@@ -174,7 +174,7 @@ fit_lcdm_g <- timed(GDINA(dat, q_mat, model = "logitGDINA", verbose = 0))
 att_of <- apply(q_mat, 1, \(r) which(r == 1))
 it1 <- which(rowSums(q_mat) == 1)
 it2 <- which(rowSums(q_mat) == 2)
-code_lcdm <- nimbleCode({
+code_lcdm <- quote({
   e[1] <- exp(0)
   for (l in 2:L) {
     e[l] <- exp(alpha[l - 1])

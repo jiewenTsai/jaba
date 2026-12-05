@@ -17,7 +17,7 @@ dat <- list(y = unname(y_wide), escs = raw$ESCS - mean(raw$ESCS), school = schoo
 
 # θ_i = γ ESCS_i + u_g(i) + z_i，z ~ N(0, 1)（識別），u ~ N(0, σ_u²)
 # GRM：P(y ≥ k) = ilogit(a θ − b_k)，b_{k+1} = b_k + d_k
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z[i] ~ dnorm(0, sd = 1)
     theta[i] <- gamma_escs * escs[i] + u[school[i]] + z[i]

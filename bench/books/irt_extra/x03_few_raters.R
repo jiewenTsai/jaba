@@ -56,7 +56,7 @@ dat_sim <- build_dat(simulate_ratings(truth))
 
 # BUGS：累積 logit（clmm 的參數化），切點用第一個加正的增量
 # 註：T(..., 0, ) 的上界留空會讓 jaba 出錯（argument "a" is missing），所以寫 Inf
-code <- nimbleCode({
+code <- quote({
   for (n in 1:N) {
     eta[n] <- sigma_theta * z[person[n]] - beta[crit[n]] - rho[rater[n]]
     y[n] ~ dcat(pr[n, 1:4])

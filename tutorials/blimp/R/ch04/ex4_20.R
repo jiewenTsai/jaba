@@ -11,7 +11,7 @@ dat <- list(oy = as.numeric(!is.na(df$y)), la = log(1 + abs(a)), pos = as.numeri
   x1c = df$x1 - mean(df$x1), d_f = ifelse(is.na(df$d), 0, df$d), od = as.numeric(!is.na(df$d)),
   zero = rep(0, nrow(df)), eps = 1e-12, C = 20, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     # d | x1（probit），遺漏用潛在類別 z
     p_d[i] <- phi(c0 + c1 * x1c[i])

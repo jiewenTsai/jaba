@@ -17,7 +17,7 @@ dat <- list(
 )
 
 # 書上的 m13.4（中心化），先驗照抄
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     L[i] ~ dbern(ilogit(a[actor[i]] + g[block[i]] + b[treatment[i]]))
   }

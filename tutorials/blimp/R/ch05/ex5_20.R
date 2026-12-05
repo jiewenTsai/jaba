@@ -6,7 +6,7 @@ d <- read_blimp("5.20")
 dat <- list(x = d$x, y = d$y, z = d$z, N = nrow(d))
 
 # (a) 相關殘差：(u, v) 二元常態，cov(u, v) = psi。寫成 y | x：y 的條件平均加上 (psi / var_u) * u
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     xhat[i] <- x_icept + alpha * z[i]
     x[i] ~ dnorm(xhat[i], sd = s_u)
@@ -16,7 +16,7 @@ code_a <- nimbleCode({
   psi ~ dunif(-100, 100)
 })
 # (b) 控制函數：y 迴歸在 x 的預測值與殘差上
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     xhat[i] <- x_icept + alpha * z[i]
     x[i] ~ dnorm(xhat[i], sd = s_u)

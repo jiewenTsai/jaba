@@ -9,7 +9,7 @@ raw <- read.csv2(file.path(book_dir, "data", "rethinking_reedfrogs.csv"))
 dat <- list(S = raw$surv, N = raw$density, n_tank = nrow(raw))
 
 # 書上的模式（中心化）：a[j] 的分配含未知的 a_bar、sigma，jaba 會自動把 a 積分掉
-code <- nimbleCode({
+code <- quote({
   for (j in 1:n_tank) {
     S[j] ~ dbin(ilogit(a[j]), N[j])
     a[j] ~ dnorm(a_bar, sd = sigma)
@@ -26,7 +26,7 @@ sm <- summary(fit)
 print(sm)
 
 # 非中心化版本（RTMB 版的寫法），檢查兩種寫法一樣
-code_nc <- nimbleCode({
+code_nc <- quote({
   for (j in 1:n_tank) {
     S[j] ~ dbin(ilogit(a_bar + sigma * z[j]), N[j])
     z[j] ~ dnorm(0, sd = 1)

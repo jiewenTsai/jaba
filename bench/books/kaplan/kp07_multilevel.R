@@ -14,7 +14,7 @@ dat <- list(read = raw$PV1READ, escs = raw$ESCS, school = school, staff = staff,
 
 # BUGS 模式：先驗照書（γ00 ~ N(400, 100)、其他 γ ~ N(0, 2)、σ ~ 半 Cauchy(0, 1)）
 # 半 Cauchy 寫成 T(dt(0, 1, 1), 0, Inf)；nimble 標準寫法 T(dt(0, 1, 1), 0, ) 在 jaba 會出錯（argument "a" is missing）
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     read[i] ~ dnorm(b0[school[i]] + b1[school[i]] * escs[i], sd = sigma_read)
   }

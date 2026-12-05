@@ -21,7 +21,7 @@ dat <- list(
 
 # 切點：BUGS 沒有 Stan 的 ordered 型別，寫成 cut[1] 加上正的間距 dc（和 RTMB 版同一個參數化）。
 # 書上的先驗是 cut ~ N(0, 1.5)，寫在間距上做不到；ML 只用到範圍（dc > 0），所以間距用 dexp(1)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     phi[i] <- bA * act[i] + bC * con[i] + (bI + bIA * act[i] + bIC * con[i]) * inten[i] +
       u[id[i]] + v[story[i]]
@@ -111,7 +111,7 @@ res_full <- jaba_tab |>
 print(as.data.frame(res_full), digits = 6)
 
 # m12.5：書上有 precis 的版本（沒有變動截距），用來和書比
-code_125 <- nimbleCode({
+code_125 <- quote({
   for (i in 1:N) {
     phi[i] <- bA * act[i] + bC * con[i] + (bI + bIA * act[i] + bIC * con[i]) * inten[i]
     for (k in 1:6) {

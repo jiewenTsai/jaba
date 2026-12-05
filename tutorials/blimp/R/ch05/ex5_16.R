@@ -12,7 +12,7 @@ obs <- which(!is.na(R), arr.ind = TRUE)
 dat <- list(resp = R[obs], person = obs[, 1], item = obs[, 2], fac = rep(1:4, each = 10)[obs[, 2]],
   K = nrow(obs), N = nrow(d), J = 40)
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     u1[i] ~ dnorm(0, sd = 1)
     u2[i] ~ dnorm(0, sd = 1)

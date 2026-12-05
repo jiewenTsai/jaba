@@ -7,7 +7,7 @@ d <- read_blimp("7.6")
 mis_m <- as.integer(is.na(d$m))
 mis_y <- as.integer(is.na(d$y))
 
-code_med <- nimbleCode({
+code_med <- quote({
   for (i in 1:N) {
     # 不完整的預測變數 x 的模型（Blimp 自動加的 predictor model）
     x[i] ~ dnorm(mu_x, sd = s_x)
@@ -25,7 +25,7 @@ code_med <- nimbleCode({
 })
 
 # MAR 對照：拿掉兩個缺失指標模型
-code_mar <- nimbleCode({
+code_mar <- quote({
   for (i in 1:N) {
     x[i] ~ dnorm(mu_x, sd = s_x)
     m[i] ~ dnorm(i_m + alpha * x[i], sd = s_m)

@@ -48,7 +48,7 @@ jaba_rtmb <- function(f, parameters, random = character(), sr = character(), sr_
   sec_tape <- proc.time()[["elapsed"]] - t0
   n_par <- length(obj$par)
   outer <- unique(names(obj$par))
-  structure(list(obj = obj, nimble = NULL, f = f, make_unit_f = NULL, code = NULL, code_text = NULL,
+  structure(list(obj = obj, ir = NULL, f = f, make_unit_f = NULL, code = NULL, code_text = NULL,
     layers = list(fixed = outer, random = random, sr = sr, marginalize = character(), pd_par = character(),
       simplex_par = character(), log_par = intersect(log_par, outer)),
     bayes = bayes, input = NULL, sr_adaptive = NULL, auto = NULL,

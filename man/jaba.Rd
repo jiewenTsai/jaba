@@ -30,12 +30,14 @@ jaba(
 )
 }
 \arguments{
-\item{code}{A \code{nimbleCode()} object, the output of \code{blavaan2bugs()}, or BUGS/JAGS
+\item{code}{BUGS code as \code{quote({ ... })} (a \code{nimble::nimbleCode()} object is the
+same thing), the output of \code{blavaan2bugs()}, or BUGS/JAGS
 model text: a character string (or vector of lines) with \verb{model \{ ... \}}, or
 the path of a file holding it. In text, JAGS truncation \verb{x ~ dt(0, 1, 3) T(0, )}
-and WinBUGS \code{I(0, )} are rewritten to nimble's \code{T(dt(0, 1, 3), 0, )}.}
+and WinBUGS \code{I(0, )} are rewritten to \code{T(dt(0, 1, 3), 0, )}.}
 
-\item{data, constants, inits}{Lists as in \code{nimble::nimbleModel()}.}
+\item{data, constants, inits}{Named lists: observed values and constants
+(\code{data} may also be a data frame), further constants, and starting values.}
 
 \item{fixed, random, sr, marginalize, pd_par, log_par}{Variable names per layer.}
 
@@ -135,7 +137,7 @@ one of three estimators uses it: \code{jaba_ml()} (maximize the outer layer),
 (sample the outer layer).
 }
 \details{
-The BUGS code is parsed by nimble (no compilation). jaba reads nimble's
+The BUGS code is read into jaba's own description of the model. jaba reads the
 declarations, writes a vectorized RTMB objective, and tapes it with
 \code{RTMB::MakeADFun()}. Each unknown is placed in a layer:
 \itemize{

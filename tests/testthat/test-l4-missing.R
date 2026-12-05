@@ -6,7 +6,7 @@ test_that("a partly missing covariate in random or sr is integrated out (matches
   y <- 1 + 0.5 * x + rnorm(n)
   x[1:10] <- NA
   y[11:15] <- NA
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       x[i] ~ dnorm(mx, sd = sx)
       y[i] ~ dnorm(b0 + b1 * x[i], sd = s)
@@ -32,7 +32,7 @@ test_that("zero-inflated Poisson via marginalize on a single dbern node equals t
   x <- rnorm(n)
   zero <- rbinom(n, 1, plogis(-1 + 0.5 * x))
   y <- rpois(n, exp(0.5 + 0.3 * x)) * (1 - zero)
-  code <- nimbleCode({
+  code <- quote({
     for (i in 1:N) {
       z0[i] ~ dbern(ilogit(g[1] + g[2] * x[i]))
       y[i] ~ dpois(exp(b[1] + b[2] * x[i]) * (1 - z0[i]))
@@ -49,7 +49,7 @@ test_that("zero-inflated Poisson via marginalize on a single dbern node equals t
 })
 
 test_that("a vector with some elements fixed by a declaration and the rest estimated", {
-  code <- nimbleCode({
+  code <- quote({
     m[1] <- 0
     for (i in 1:N) {
       y[i] ~ dnorm(m[g[i]], sd = 1)

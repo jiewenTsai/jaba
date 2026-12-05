@@ -68,10 +68,31 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
   frozen$skip_grid_check <- TRUE
   if (!isTRUE(frozen$sr_laplace)) {
     lap_model <- model
+    lap_model$sr_units <- frozen$sr_units
     lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
     frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    frozen$quad_tape <- lap_model$quad_tape
   }
   list(model = frozen, start = fit$par)
+}
+
+# 把固定的格點（與 recentred 的外推起點）改放在外層值 par。jaba_elgm() 用：freeze_adaptive() 的格點在原尺度的
+# 後驗眾數，ELGM 要的是無界尺度（含轉換的 Jacobian）的眾數；兩者差很多時（例如變異數的眾數在邊界 0），
+# 固定在原尺度眾數的格點在 u 尺度的眾數附近已經不準。做不到時回傳 NULL
+refreeze_adaptive <- function(model, par) {
+  if (is.null(model$sr_frozen) || is.null(model$laplace_obj) || isTRUE(model$sr_laplace)) return(NULL)
+  lap_model <- model
+  lap_model$obj <- model$laplace_obj
+  q <- model$sr_frozen
+  new_obj <- tryCatch(adaptive_obj(lap_model, par, q), error = function(e) NULL)
+  if (is.null(new_obj) || !is.finite(as.numeric(new_obj$fn(par)))) return(NULL)
+  model$obj <- new_obj
+  if (!is.null(model$recentred)) {
+    rc <- tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    if (is.null(rc)) return(NULL)
+    model$recentred <- rc
+  }
+  model
 }
 
 #' Integrate the outer layer by quadrature (ELGM)
@@ -93,11 +114,24 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #'   not classical empirical Bayes, which treats the outer parameters as known
 #'   and gives them no posterior SD.
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
-#'   so it suits small `d`. Quantiles come from aghq's one-dimensional
-#'   marginals.
+#'   so it suits small `d`.
 #' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad
-#'   (for `d = 30`, level 3 has 1,891 points instead of `3^30`). It gives
-#'   moments only; for intervals use `jaba_draws()`.
+#'   (for `d = 30`, level 3 has 1,891 points instead of `3^30`).
+#'
+#' Means and SDs come from the grid nodes. Quantiles (`quantiles =`):
+#' `"skew"` (default) uses the grid's mean, SD and skewness of each parameter
+#' on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
+#' `"marginal"` uses aghq's one-dimensional marginals (product grid only,
+#' about `d + 1` times the cost of the grid); `"sir"` replaces the means, SDs
+#' and quantiles by importance sampling with `sir_draws` draws (one objective
+#' evaluation each; the sampler of `$checks`), and prints the effective sample
+#' size and the Pareto k.
+#'
+#' With many outer parameters the grid's SDs can be too small: for a 2PL with
+#' 16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8%
+#' below importance sampling (`bench/elgm` in the source). Means were within
+#' 0.03 SD. When intervals matter at large `d`, use `quantiles = "sir"`
+#' (with `cores`) or `jaba_mcmc()`.
 #'
 #' The summary is on the scale of `model$obj$par`: `log_par` variables appear
 #' as `log(v)`; `$summary_orig` (also printed) gives them on the original
@@ -111,20 +145,54 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #'   grid). Default 3.
 #' @param grid `"product"` or `"sparse"`. When neither `k` nor `grid` is
 #'   given, the product grid is used up to 6 outer parameters (729 points) and
-#'   the sparse grid beyond (with a message); the sparse grid gives means and
-#'   SDs, and the quantiles are then filled in from SIR draws.
+#'   the sparse grid beyond (with a message).
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
 #' @param control Extra `nlminb()` settings for finding the mode.
 #' @param max_points Refuse grids with more points than this.
+#' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
+#'   `"skew"`, `"marginal"` or `"sir"` (see Details).
+#' @param sir_draws Number of importance-sampling draws for
+#'   `quantiles = "sir"`.
+#' @param cores Evaluate the grid points on this many cores
+#'   (`parallel::mclapply()`; not on Windows). Worth it when one evaluation is
+#'   slow, for example a large `quadrature()` layer.
+#' @param check_draws Number of importance-sampling draws for the check of
+#'   log p(y) in `$checks` (each draw costs one evaluation, like a grid
+#'   point). 0 skips the check.
+#' The grid is centred at the posterior mode on the unconstrained scale (with
+#' the Jacobian of the transformation), which can be far from the mode on the
+#' original scale: for a variance whose original-scale mode is 0, the
+#' quadrature of the latent variables is re-placed at the unconstrained mode
+#' before the grid is built.
+#'
+#' `$checks` (also printed) holds the largest gradient at the mode, the
+#' condition number of the scaled Hessian (large values mean a nearly
+#' unidentified combination of parameters), the number of grid points with a
+#' non-finite log posterior, and a separate estimate of log p(y) by importance
+#' sampling: `check_draws` draws at the mode, scaled by the inverse Hessian,
+#' from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
+#' antithetic pairs. It reports the estimate, its SE, the
+#' difference from the grid (`$log_ml_change`) and the Pareto k of the weights
+#' (Vehtari et al., 2024). The estimate is reliable when k is below
+#' `min(1 - 1 / log10(check_draws), 0.7)`. When the grid differs from it by
+#' more than 0.1 (and 3 SE), use a larger `k` or check with `jaba_mcmc()`.
+#' With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
+#' catches differences of about 0.15 or more; smaller grid errors (0.06 for a
+#' 2PL with 16 outer parameters) need more draws.
+#' The draws use a fixed seed and leave the random-number state unchanged.
+#'
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
-#'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
-#'   and `jaba_moment()` on it.
+#'   aghq object (`$quad`), the log evidence (`$log_ml`) and the checks
+#'   (`$checks`). Use `jaba_draws()` and `jaba_moment()` on it, and
+#'   [jaba_latent()] for the posterior of the latent variables.
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
-                      control = list(), max_points = 1e5) {
+                      control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir"),
+                      cores = 1L, check_draws = 200, sir_draws = 10000) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
+  quantiles <- match.arg(quantiles)
   ff <- from_fit(model, start, "jaba_elgm")
   model <- model_or_build(ff$model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
@@ -138,25 +206,49 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
   if (auto_grid && k^d > 729) {
     grid <- "sparse"
     message(sprintf(paste0("jaba_elgm: %d parameters would need %s product-grid points; using a sparse grid ",
-      "(level %d) instead, with quantiles from SIR draws"), d, format(k^d, big.mark = ","), k))
+      "(level %d) instead"), d, format(k^d, big.mark = ","), k))
   }
   if (grid == "product" && k^d > 1e4 && k^d <= max_points) {
     message(sprintf("jaba_elgm: %s grid points; this can take long (grid = \"sparse\" is much cheaper)",
       format(k^d, big.mark = ",")))
   }
-  out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points)
+  if (quantiles == "marginal" && grid == "sparse") {
+    stop("jaba_elgm: quantiles = \"marginal\" needs the product grid; use \"skew\" or \"sir\"", call. = FALSE)
+  }
+  out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points,
+    quantiles = quantiles, cores = cores, check_draws = check_draws)
   out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
-  if (grid == "sparse" && k > 1) {
-    # 稀疏格點只給動差：分位數用 SIR 抽樣補上
+  if (quantiles == "sir" && k > 1) {
+    # 重要性抽樣（每個提案點都要算一次目標函數，比格點本身貴很多）：平均、SD 與分位數都用加權的抽樣，
+    # 摘要前後一致。d 大時格點的 SD 會偏小（2PL，d = 16，稀疏格點 level 3 與 4 都小 5 到 8%；bench/elgm），
+    # 重要性抽樣沒有這個偏誤
     t_sir <- proc.time()[["elapsed"]]
-    # SIR 的有效樣本數低時 jaba_draws() 會警告：分位數就不可靠，警告要讓使用者看到
-    dr <- jaba_draws(out, n = 2000, method = "sir")
+    is <- is_sample(out$optresults, sir_draws, cores = cores, seed = 1)
     out$sec <- out$sec + proc.time()[["elapsed"]] - t_sir
-    qs <- apply(dr, 2, stats::quantile, c(0.025, 0.5, 0.975))
-    out$summary$q025 <- qs[1, ]
-    out$summary$q500 <- qs[2, ]
-    out$summary$q975 <- qs[3, ]
-    out$quantile_source <- "SIR draws"
+    if (is.null(is)) {
+      warning("jaba_elgm: the importance weights are all zero or not finite; the summary uses the grid", call. = FALSE)
+    } else {
+      tr <- outer_transform(out$model$lower, out$model$upper)
+      x_is <- t(apply(is$u, 1, tr$to_x))
+      if (ncol(is$u) == 1) x_is <- matrix(x_is, ncol = 1)
+      w <- exp(is$lw - max(is$lw))
+      w <- w / sum(w)
+      m <- colSums(w * x_is)
+      out$summary$mean <- m
+      out$summary$sd <- sqrt(pmax(colSums(w * x_is^2) - m^2, 0))
+      qs <- apply(x_is, 2, weighted_quantile, w = w, probs = c(0.025, 0.5, 0.975))
+      out$summary$q025 <- qs[1, ]
+      out$summary$q500 <- qs[2, ]
+      out$summary$q975 <- qs[3, ]
+      out$is <- list(x = x_is, w = w, n_draw = is$n_draw, ess = is$ess, pareto_k = is$pareto_k, k_max = is$k_max)
+      out$quantile_source <- sprintf(paste0("means, SDs and quantiles by importance sampling (%d draws, ESS %.0f, ",
+        "Pareto k %.2f)"), is$n_draw, is$ess, is$pareto_k)
+      if (isTRUE(is$pareto_k > is$k_max)) {
+        warning(sprintf(paste0("jaba_elgm: the importance weights have Pareto k %.2f (above %.2f), so the ",
+          "importance-sampling summary is not reliable; check with jaba_mcmc()"), is$pareto_k, is$k_max),
+          call. = FALSE)
+      }
+    }
   }
   out$summary_orig <- orig_scale_summary(out)
   out
@@ -173,6 +265,10 @@ orig_scale_summary <- function(x) {
     dr <- exp(x$draws[, is_log, drop = FALSE])
     m1 <- colMeans(dr)
     sd1 <- apply(dr, 2, stats::sd)
+  } else if (!is.null(x$is)) {
+    ex <- exp(x$is$x[, is_log, drop = FALSE])
+    m1 <- colSums(x$is$w * ex)
+    sd1 <- sqrt(pmax(colSums(x$is$w * ex^2) - m1^2, 0))
   } else if (isTRUE(x$k == 1)) {
     mu <- sm$mean[is_log]
     s2 <- sm$sd[is_log]^2
@@ -266,7 +362,10 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
-    model <- freeze_adaptive(model, control = control)$model
+    fz <- freeze_adaptive(model, control = control)
+    model <- fz$model
+    # 格點固定在 u 尺度的眾數（tmbstan 在無界尺度上抽樣），不是原尺度的眾數
+    if (!is.null(model$recentred)) model <- outer_mode(model, fz$start, control, "jaba_mcmc")$model
     if (!is.null(model$sr_frozen)) {
       message("jaba_mcmc: with method = \"stan\" the quadrature of the latent variables stays centred at the ",
         "posterior mode (tmbstan needs one fixed tape); far from the mode it can be off. method = \"mh\" ",
@@ -284,7 +383,12 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     start <- check_outer_start(model, start, "jaba_mcmc")
     fz <- freeze_adaptive(model, start, control)
     model <- fz$model
-    st <- outer_start(model, fz$start, control)$par
+    # 起點與提議分布（眾數的 Hessian）用 u 尺度的眾數：原尺度的眾數可能在邊界（變異數 0），
+    # 那裡的 Hessian 給的步長太小，鏈走不動（eight schools 的 mu：R-hat 14）
+    mo <- outer_mode(model, outer_start(model, fz$start, control)$par, control, "jaba_mcmc")
+    model <- mo$model
+    st <- outer_transform(model$lower, model$upper)$to_x(mo$opt$par)
+    names(st) <- names(model$obj$par)
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
     if (chains == 1) {

@@ -18,7 +18,7 @@ dat <- list(
 )
 
 # 書的 t 版（JAGS 碼照抄，精準度改成 sd =）
-code_t <- nimbleCode({
+code_t <- quote({
   for (i in 1:N) {
     zy[i] ~ dt(b0[subj[i]] + b1[subj[i]] * zx[i], sigma = zsigma, df = nu)
   }
@@ -36,7 +36,7 @@ code_t <- nimbleCode({
 })
 
 # 常態對照版（RTMB 版用它對 lmer）
-code_n <- nimbleCode({
+code_n <- quote({
   for (i in 1:N) {
     zy[i] ~ dnorm(b0[subj[i]] + b1[subj[i]] * zx[i], sd = zsigma)
   }

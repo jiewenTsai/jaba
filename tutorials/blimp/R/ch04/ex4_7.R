@@ -7,7 +7,7 @@ source("tutorials/blimp/R/ch04/ex4_common.R")
 df <- read_blimp("4.7")
 dat <- list(y = df$y, x = df$x, a1 = df$a1, a2 = df$a2, a3 = df$a3, d = df$d, dbar = mean(df$d), N = nrow(df))
 
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     x[i] ~ dnorm(mu_x + gx * (d[i] - dbar), sd = s_x)
     y[i] ~ dnorm(b0 + b1 * (x[i] - mu_x) + b2 * d[i], sd = s_y)
@@ -17,7 +17,7 @@ code_b <- nimbleCode({
   }
 })
 # 4.7a：a3 的模式沒有 y（照 Blimp 實際估計的模式）
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     x[i] ~ dnorm(mu_x + gx * (d[i] - dbar), sd = s_x)
     y[i] ~ dnorm(b0 + b1 * (x[i] - mu_x) + b2 * d[i], sd = s_y)

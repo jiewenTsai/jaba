@@ -10,7 +10,7 @@ make_glmm <- function() {
   list(y = y, x = x, g = g, N = 320, G = n_group)
 }
 
-glmm_code <- nimble::nimbleCode({
+glmm_code <- quote({
   for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
   for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + u[g[i]]))
 })
@@ -26,7 +26,7 @@ test_that("nobs counts independent units and BIC uses it", {
 test_that("anova gives the likelihood-ratio test of nested fits", {
   dat <- make_glmm()
   fit1 <- jaba_ml(glmm_code, dat)
-  code0 <- nimble::nimbleCode({
+  code0 <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dbern(ilogit(b0 + u[g[i]]))
   })
@@ -76,7 +76,7 @@ test_that("functions for posterior results refuse a jaba_ml fit with a hint", {
 
 test_that("explicit layers take starting values from the priors and loop sizes from data", {
   dat <- make_glmm()
-  code_p <- nimble::nimbleCode({
+  code_p <- quote({
     for (j in 1:G) u[j] ~ dnorm(0, sd = tau)
     for (i in 1:N) y[i] ~ dbern(ilogit(b0 + b1 * x[i] + u[g[i]]))
     b0 ~ dnorm(0, sd = 10)
@@ -114,7 +114,7 @@ test_that("derived symmetric matrices list their lower triangle", {
   xx <- rnorm(500)
   uu <- MASS::mvrnorm(n_group, c(0, 0), matrix(c(0.64, 0.16, 0.16, 0.16), 2))
   yy <- 1 + uu[gg, 1] + (0.5 + uu[gg, 2]) * xx + rnorm(500, 0, 0.7)
-  code_w <- nimble::nimbleCode({
+  code_w <- quote({
     for (j in 1:J) b[j, 1:2] ~ dmnorm(mu[1:2], prec = Om[1:2, 1:2])
     for (i in 1:N) y[i] ~ dnorm(b[g[i], 1] + b[g[i], 2] * x[i], sd = s)
     Om[1:2, 1:2] ~ dwish(R[1:2, 1:2], 3)

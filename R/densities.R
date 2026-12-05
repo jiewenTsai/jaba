@@ -1,4 +1,6 @@
-# 對數密度與決定性函數：nimble 標準化後的名稱 → AD 可用的 R 函數（逐元素向量）
+# 對數密度與決定性函數：IR 的標準名稱 → AD 可用的 R 函數（逐元素向量）。
+# 密度盡量用 RTMB 的 d* 函數；RTMB 沒有的（dinvgamma、dzipois、Wishart、序位與部分給分等）才自己寫。
+# dpois 自己寫：lambda 可能剛好是 0（見下）
 
 # log|M|（對稱正定）：用 RTMB::dmvnorm 在 0 的值反推，行列式走 RTMB 的 atomic，不在帶子上逐元素做 Cholesky
 ad_logdet <- function(m_sym) {
@@ -7,16 +9,23 @@ ad_logdet <- function(m_sym) {
   -2 * RTMB::dmvnorm(zero, zero, m_sym, log = TRUE) - p * log(2 * pi)
 }
 
-# ---- 對數密度：參數名稱用 nimble 標準化後的名稱，回傳逐元素向量 ----
+# ---- 對數密度：參數名稱用 IR 的標準名稱，回傳逐元素向量 ----
 vec_dist <- list(
   dnorm = function(x, mean, sd) RTMB::dnorm(x, mean, sd, log = TRUE),
-  dlnorm = function(x, meanlog, sdlog) RTMB::dnorm(log(x), meanlog, sdlog, log = TRUE) - log(x),
+  dlnorm = function(x, meanlog, sdlog) RTMB::dlnorm(x, meanlog, sdlog, log = TRUE),
   dbern = function(x, size = 1, prob) RTMB::dbinom(x, 1, prob, log = TRUE),
   dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
   # dbern(ilogit(eta)) 與 dbin(ilogit(eta), n) 改寫成這兩個（見 build.R 的 stmt_row）：
   # 在 logit 尺度上算，eta > 37 時 ilogit 不會變成 1，log(1 - p) 不會是 -Inf
-  dbern_logit = function(x, size = 1, eta) RTMB::dbinom_robust(x, 1, eta, log = TRUE),
-  dbin_logit = function(x, size, eta) RTMB::dbinom_robust(x, size, eta, log = TRUE),
+  # obj$simulate()（x 是 simref）：RTMB 沒有 rbinom_robust，改用 dbinom(plogis(eta)) 抽
+  dbern_logit = function(x, size = 1, eta) {
+    if (inherits(x, "simref")) return(RTMB::dbinom(x, 1, RTMB::plogis(eta), log = TRUE))
+    RTMB::dbinom_robust(x, 1, eta, log = TRUE)
+  },
+  dbin_logit = function(x, size, eta) {
+    if (inherits(x, "simref")) return(RTMB::dbinom(x, size, RTMB::plogis(eta), log = TRUE))
+    RTMB::dbinom_robust(x, size, eta, log = TRUE)
+  },
   # probit：log Phi(eta) 與 log Phi(-eta) 用 RTMB 的 log.p（eta = -40 時仍準）
   dbern_probit = function(x, size = 1, eta) {
     x * RTMB::pnorm(eta, log.p = TRUE) + (1 - x) * RTMB::pnorm(-eta, log.p = TRUE)
@@ -33,13 +42,20 @@ vec_dist <- list(
   },
   # lambda 可能剛好是 0（零膨脹寫成 dpois(lambda * (1 - zero[i]))，邊際化時的結構零那一類）：
   # 加 1e-300 讓 log(0) 與導數都有限（y > 0 時 log p 約 -690 y，等於機率 0）
-  dpois = function(x, lambda) x * log(lambda + 1e-300) - lambda - lgamma(x + 1),
+  dpois = function(x, lambda) {
+    if (inherits(x, "simref")) return(RTMB::dpois(x, lambda, log = TRUE))
+    x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
+  },
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
-  dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
+  dpois_log = function(x, log_lambda) {
+    if (inherits(x, "simref")) return(RTMB::dpois(x, exp(log_lambda), log = TRUE))
+    x * log_lambda - exp(log_lambda) - lgamma(x + 1)
+  },
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
-  dexp_nimble = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
+  # 自訂對數概似：x 只是佔位，每列的對數密度直接給
+  dloglik = function(x, ll) ll + 0 * x,
   dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),
-  # nimble 把 dinvgamma 標準化成 (shape, rate)，scale = 1 / rate
+  # 逆 Gamma 的標準形式是 (shape, rate)，scale = 1 / rate
   dinvgamma = function(x, shape, rate) {
     scale <- 1 / rate
     shape * log(scale) - lgamma(shape) - (shape + 1) * log(x) - scale / x
@@ -48,16 +64,17 @@ vec_dist <- list(
   # 支撐由界限處理：外層參數的 lower／upper 取自 min、max（default_bounds），sr 格點必須落在支撐內
   dunif = function(x, min, max) 0 * x - log(max - min),
   dlogis = function(x, location, scale) RTMB::dlogis(x, location, scale, log = TRUE),
-  dt_nonstandard = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
   dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
-  # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo）：nu 偏態、tau 尾部（tau < 1 厚尾）
-  dshash = function(x, mu, sigma, nu, tau) {
-    z <- (x - mu) / sigma
-    s <- tau * asinh(z) - nu
-    log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
+  # 零膨脹 Poisson：機率 zi 是結構零。y = 0 時 log(zi + (1 - zi) e^-lambda)（logspace_add，lambda 大時不失準）
+  dzipois = function(x, lambda, zi) {
+    zero <- as.numeric(x == 0)
+    log_pois <- x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
+    zero * RTMB::logspace_add(log(zi), log(1 - zi) - lambda) + (1 - zero) * (log(1 - zi) + log_pois)
   },
+  # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo，RTMB 有同一個）：nu 偏態、tau 尾部（tau < 1 厚尾）
+  dshash = function(x, mu, sigma, nu, tau) RTMB::dSHASHo(x, mu, sigma, nu, tau, log = TRUE),
   # 非對稱 Laplace（Yu & Moyeed 2001）：mu 是 tau 分量，貝氏分量迴歸的概似。
   # 在 x = mu 不可微：ML 的梯度在那裡不連續（同 rq 的檢查函數），貝氏外層（MCMC）沒有這個問題
   dald = function(x, mu, sigma, tau) {
@@ -92,54 +109,48 @@ vec_dist <- list(
     do.call(ordprobit_cols, c(list(x, eta), lapply(seq_along(cut), \(k) cut[k])))
   },
   dordprobit_cols = function(x, eta, ...) ordprobit_cols(x, eta, ...),
+  dpcm = function(x, eta, cut, disc) {
+    do.call(pcm_cols, c(list(x, eta, disc), lapply(seq_along(cut), \(k) cut[k])))
+  },
+  dpcm_cols = function(x, eta, disc, ...) pcm_cols(x, eta, disc, ...),
+  # 兩參數部分給分（TPPCM；Yu 1991）：每個步驟自己的斜率，z_k = z_{k-1} + disc[k - 1] * (eta - cut[k - 1])
+  dtppcm = function(x, eta, cut, disc) {
+    do.call(tppcm_cols, c(list(x, eta), lapply(seq_along(cut), \(k) cut[k]), lapply(seq_along(disc), \(k) disc[k])))
+  },
+  # 向量化版：前一半是切點、後一半是斜率
+  dtppcm_cols = function(x, eta, ...) tppcm_cols(x, eta, ...),
+  # 類別 logit（nominal response model、多項 logit）：log P(x) = z[x] - log sum exp(z)，類別 1..K
+  dcatlogit = function(x, z) do.call(catlogit_cols, c(list(x), lapply(seq_along(z), \(k) z[k]))),
+  dcatlogit_cols = function(x, ...) catlogit_cols(x, ...),
   # jaba(dcat_sum_one = TRUE)：機率已加總為 1，不正規化
   dcat_sum_one = function(x, prob) {
     p <- prob[x]
     log(0.5 * (p + sqrt(p * p + 1e-30)))
   },
-  # nimble 的 dmnorm 標準化成 cholesky（上三角）＋ prec_param；
-  # mat：引擎把提升的 chol(X) 節點換回 X 時直接給矩陣（prec_param = 1 時是精確矩陣），不做 Cholesky
-  dmnorm_chol = function(x, mean, cholesky, prec_param, mat = NULL) {
-    m_full <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    sig <- if (prec_param == 1) solve(m_full) else m_full
-    RTMB::dmvnorm(x, mean, sig, log = TRUE)
-  },
+  # 多變量常態：IR 的標準形式是共變異數矩陣（見 ir_standardize_mv()）
+  dmnorm = function(x, mean, cov) RTMB::dmvnorm(x, mean, cov, log = TRUE),
   ddirch = function(x, alpha) lgamma(sum(alpha)) - sum(lgamma(alpha)) + sum((alpha - 1) * log(x)),
-  # nimble 把 dwish(R = , df) 標準化成 cholesky = chol(R)、scale_param = 0；dwish(S = , df) 則是 chol(S)、1
-  dwish = function(x, cholesky, df, scale_param, mat = NULL) {
+  # Wishart(df, scale)：E[x] = df * scale
+  dwish = function(x, df, scale) {
     p <- nrow(x)
     log_det_x <- ad_logdet(x)
-    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
-    if (scale_param == 1) {
-      log_det_scale <- log_det_chol
-      trace_term <- sum(diag(solve(chol_mat, x)))
-    } else {
-      log_det_scale <- -log_det_chol
-      trace_term <- sum(diag(chol_mat %*% x))
-    }
+    log_det_scale <- ad_logdet(scale)
+    trace_term <- sum(diag(solve(scale, x)))
     lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
     (df - p - 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - df / 2 * log_det_scale - lmgamma
   },
-  # 逆 Wishart：scale_param = 1 時 cholesky = chol(S)（S 是 Ψ），0 時是 chol(R)，R = S 的反矩陣
-  dinvwish = function(x, cholesky, df, scale_param, mat = NULL) {
+  # 逆 Wishart(df, scale)：scale 是 Ψ，E[x] = Ψ / (df - p - 1)
+  dinvwish = function(x, df, scale) {
     p <- nrow(x)
     log_det_x <- ad_logdet(x)
-    chol_mat <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-    log_det_chol <- if (is.null(mat)) 2 * sum(log(diag(cholesky))) else ad_logdet(mat)
-    if (scale_param == 1) {
-      log_det_psi <- log_det_chol
-      trace_term <- sum(diag(chol_mat %*% solve(x)))
-    } else {
-      log_det_psi <- -log_det_chol
-      trace_term <- sum(diag(solve(chol_mat, solve(x))))
-    }
+    log_det_psi <- ad_logdet(scale)
+    trace_term <- sum(diag(scale %*% solve(x)))
     lmgamma <- p * (p - 1) / 4 * log(pi) + sum(lgamma(df / 2 + (1 - seq_len(p)) / 2))
     df / 2 * log_det_psi - (df + p + 1) / 2 * log_det_x - trace_term / 2 - df * p / 2 * log(2) - lmgamma
   }
 )
 
-# ---- 決定性函數（nimble 的名稱 → AD 可用的 R 函數）----
+# ---- 決定性函數（BUGS 的名稱 → AD 可用的 R 函數）----
 vec_fun <- list(
   expit = function(x) 1 / (1 + exp(-x)),
   ilogit = function(x) 1 / (1 + exp(-x)),
@@ -177,159 +188,12 @@ elementwise_fns <- c("+", "-", "*", "/", "^", "(", "exp", "log", "sqrt", "expit"
 
 
 # 多列版：x 是 n × p 矩陣，回傳每列的對數密度
-vec_dist$dmnorm_rows <- function(x, mean, cholesky, prec_param, mat = NULL) {
-  chol_prod <- if (is.null(mat)) t(cholesky) %*% cholesky else mat
-  sig <- if (prec_param == 1) solve(chol_prod) else chol_prod
+vec_dist$dmnorm_rows <- function(x, mean, cov) {
   ones <- matrix(1, nrow(x), 1)
   xc <- x - ones %*% matrix(mean, 1)
-  RTMB::dmvnorm(xc, 0 * mean, sig, log = TRUE)
+  RTMB::dmvnorm(xc, 0 * mean, cov, log = TRUE)
 }
 
-
-# ---- nimble 不認得的 jaba 分配：剖析前登記給 nimble（只用來剖析，jaba 不執行也不編譯它們） ----
-jaba_only_dists <- list(
-  dordlogit = list(BUGSdist = "dordlogit(eta, cut)", discrete = TRUE, range = c(1, Inf),
-    types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
-  dordprobit = list(BUGSdist = "dordprobit(eta, cut)", discrete = TRUE, range = c(1, Inf),
-    types = c("value = double(0)", "eta = double(0)", "cut = double(1)")),
-  dshash = list(BUGSdist = "dshash(mu, sigma, nu, tau)",
-    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "nu = double(0)", "tau = double(0)")),
-  dald = list(BUGSdist = "dald(mu, sigma, tau)",
-    types = c("value = double(0)", "mu = double(0)", "sigma = double(0)", "tau = double(0)")),
-  dpc_sd = list(BUGSdist = "dpc_sd(u, alpha)", range = c(0, Inf),
-    types = c("value = double(0)", "u = double(0)", "alpha = double(0)")),
-  dpc_prec = list(BUGSdist = "dpc_prec(u, alpha)", range = c(0, Inf),
-    types = c("value = double(0)", "u = double(0)", "alpha = double(0)"))
-)
-
-# 程式碼用到 jaba 自己的分配時，在 globalenv 定義 nimbleFunction 並登記（每個名稱只做一次）
-ensure_jaba_dists <- function(code) {
-  used <- intersect(names(jaba_only_dists), all.names(code))
-  for (nm in used) {
-    known <- tryCatch({
-      nimble::getDistributionInfo(nm)
-      TRUE
-    }, error = function(e) FALSE)
-    if (known) next
-    fns <- jaba_nimble_fns[[nm]]()
-    assign(nm, fns$d, envir = globalenv())
-    assign(sub("^d", "r", nm), fns$r, envir = globalenv())
-    suppressMessages(nimble::registerDistributions(jaba_only_dists[nm], verbose = FALSE, userEnv = globalenv()))
-  }
-  invisible(used)
-}
-
-# nimbleFunction 版本（nimble 剖析與 simulate 用；jaba 的目標函數用上面的 vec_dist）
-jaba_nimble_fns <- list(
-  dordprobit = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      k_max <- length(cut) + 1
-      if (x < 1 | x > k_max) {
-        if (log) return(-Inf)
-        return(0)
-      }
-      p_up <- 1
-      if (x < k_max) p_up <- pnorm(cut[x] - eta, 0, 1)
-      p_lo <- 0
-      if (x > 1) p_lo <- pnorm(cut[x - 1] - eta, 0, 1)
-      if (log) return(log(p_up - p_lo))
-      return(p_up - p_lo)
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), eta = double(0), cut = double(1)) {
-      returnType(double(0))
-      u <- runif(1, 0, 1)
-      k <- 1
-      for (j in 1:length(cut)) {
-        if (u > pnorm(cut[j] - eta, 0, 1)) k <- j + 1
-      }
-      return(k)
-    })),
-  dordlogit = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), eta = double(0), cut = double(1),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      k_max <- length(cut) + 1
-      if (x < 1 | x > k_max) {
-        if (log) return(-Inf)
-        return(0)
-      }
-      p_up <- 1
-      if (x < k_max) p_up <- 1 / (1 + exp(-(cut[x] - eta)))
-      p_lo <- 0
-      if (x > 1) p_lo <- 1 / (1 + exp(-(cut[x - 1] - eta)))
-      if (log) return(log(p_up - p_lo))
-      return(p_up - p_lo)
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), eta = double(0), cut = double(1)) {
-      returnType(double(0))
-      u <- runif(1, 0, 1)
-      k <- 1
-      for (j in 1:length(cut)) {
-        if (u > 1 / (1 + exp(-(cut[j] - eta)))) k <- j + 1
-      }
-      return(k)
-    })),
-  dpc_sd = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      lambda <- -log(alpha) / u
-      lp <- log(lambda) - lambda * x
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
-      returnType(double(0))
-      return(rexp(1, -log(alpha) / u))
-    })),
-  dpc_prec = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), u = double(0), alpha = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      lambda <- -log(alpha) / u
-      lp <- log(lambda / 2) - 1.5 * log(x) - lambda / sqrt(x)
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), u = double(0), alpha = double(0)) {
-      returnType(double(0))
-      s <- rexp(1, -log(alpha) / u)
-      return(1 / (s * s))
-    })),
-  dshash = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), nu = double(0),
-                                             tau = double(0), log = integer(0, default = 0)) {
-      returnType(double(0))
-      z <- (x - mu) / sigma
-      s <- tau * asinh(z) - nu
-      lp <- log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), nu = double(0),
-                                             tau = double(0)) {
-      returnType(double(0))
-      r <- rnorm(1, 0, 1)
-      return(mu + sigma * sinh((asinh(r) + nu) / tau))
-    })),
-  dald = function() list(
-    d = nimble::nimbleFunction(run = function(x = double(0), mu = double(0), sigma = double(0), tau = double(0),
-                                             log = integer(0, default = 0)) {
-      returnType(double(0))
-      u <- (x - mu) / sigma
-      lp <- log(tau) + log(1 - tau) - log(sigma) - 0.5 * (abs(u) + (2 * tau - 1) * u)
-      if (log) return(lp)
-      return(exp(lp))
-    }),
-    r = nimble::nimbleFunction(run = function(n = integer(0), mu = double(0), sigma = double(0), tau = double(0)) {
-      returnType(double(0))
-      p <- runif(1, 0, 1)
-      if (p < tau) return(mu + sigma * log(p / tau) / (1 - tau))
-      return(mu - sigma * log((1 - p) / (1 - tau)) / tau)
-    }))
-)
 
 # 序位 logit 的對數機率，全程在 log 尺度（不會出現 F(a) - F(b) 相減的捨入誤差）：
 #   k = 1：log F(c1 - eta) = -log(1 + exp(-(c1 - eta)))
@@ -360,6 +224,50 @@ ord_links <- list(
   )
 )
 
+# 部分給分的對數機率：z_1 = 0、z_k = z_{k-1} + disc * (eta - cut[k - 1])，log P(x) = z_x - log sum exp(z)
+pcm_cols <- function(x, eta, disc, ...) {
+  cuts <- list(...)
+  pcm_core(x, eta, rep(list(disc), length(cuts)), cuts)
+}
+
+# TPPCM：... 是 K - 1 個切點接著 K - 1 個斜率
+tppcm_cols <- function(x, eta, ...) {
+  a <- list(...)
+  h <- length(a) / 2
+  pcm_core(x, eta, a[h + seq_len(h)], a[seq_len(h)])
+}
+
+pcm_core <- function(x, eta, discs, cuts) {
+  n <- max(length(x), length(eta), vapply(c(discs, cuts), length, integer(1)))
+  full <- function(v) if (length(v) == 1) v[rep(1, n)] else v
+  eta <- full(eta)
+  z <- list(0 * eta)
+  for (k in seq_along(cuts)) z[[k + 1]] <- z[[k]] + full(discs[[k]]) * (eta - full(cuts[[k]]))
+  logit_pick(x, z, n)
+}
+
+# 類別 logit：每個類別一個 logit（長度 1 或 n）
+catlogit_cols <- function(x, ...) {
+  z <- list(...)
+  n <- max(length(x), vapply(z, length, integer(1)))
+  full <- function(v) if (length(v) == 1) v[rep(1, n)] else v
+  logit_pick(x, lapply(z, full), n)
+}
+
+# log P(x) = z_x - log sum exp(z)；x 不是 1..K 的列給 -Inf
+logit_pick <- function(x, z, n) {
+  "[<-" <- RTMB::ADoverload("[<-")
+  x <- rep_len(as.numeric(x), n)
+  lse <- Reduce(RTMB::logspace_add, z)
+  out <- RTMB::AD(numeric(n))
+  for (k in seq_along(z)) {
+    sel <- which(x == k)
+    if (length(sel) > 0) out[sel] <- z[[k]][sel] - lse[sel]
+  }
+  if (any(!x %in% seq_along(z))) out[!x %in% seq_along(z)] <- -Inf
+  out
+}
+
 ord_cols <- function(x, eta, cuts, link) {
   "[<-" <- RTMB::ADoverload("[<-")
   k_max <- length(cuts) + 1
@@ -382,4 +290,86 @@ ord_cols <- function(x, eta, cuts, link) {
   }
   if (any(!x %in% seq_len(k_max))) out[!x %in% seq_len(k_max)] <- -Inf
   out
+}
+
+# ---- obj$simulate()：jaba 自己的密度怎麼抽 ----
+# RTMB 模擬時，標成 OBS() 的觀測值是 simref：密度寫入抽出的值（x[] <- 抽樣）並回傳 0（同 RTMB 的 dGenericSim）。
+# 參數這時是一般數值。抽樣用 R 的亂數（obj$simulate() 照 set.seed()）
+sim_fill <- function(x, draws) {
+  x[] <- draws
+  rep(0, length(x))
+}
+
+# 有限個類別 1..K：每個 k 用密度本身算 log P(x = k)，逐列抽一個類別（n 個）
+draw_discrete <- function(n, n_cat, logp) {
+  lp <- vapply(seq_len(n_cat), \(k) rep_len(as.numeric(logp(rep(k, n))), n), numeric(n))
+  lp <- matrix(lp, n, n_cat)
+  p <- exp(lp - apply(lp, 1, max))
+  p <- p / rowSums(p)
+  cum <- matrix(t(apply(p, 1, cumsum)), n, n_cat)
+  u <- stats::runif(n)
+  pmin(1 + rowSums(u > cum), n_cat)
+}
+
+sim_discrete <- function(x, n_cat, logp) sim_fill(x, draw_discrete(length(x), n_cat, logp))
+
+# 每個離散密度的類別數（由參數決定）
+sim_n_cat <- list(
+  dcat = \(prob) length(prob),
+  dcat_sum_one = \(prob) length(prob),
+  dordlogit = \(eta, cut) length(cut) + 1,
+  dordprobit = \(eta, cut) length(cut) + 1,
+  dordlogit_cols = \(eta, ...) ...length() + 1,
+  dordprobit_cols = \(eta, ...) ...length() + 1,
+  dpcm = \(eta, cut, disc) length(cut) + 1,
+  dpcm_cols = \(eta, disc, ...) ...length() + 1,
+  dtppcm = \(eta, cut, disc) length(cut) + 1,
+  dtppcm_cols = \(eta, ...) ...length() / 2 + 1,
+  dcatlogit = \(z) length(z),
+  dcatlogit_cols = \(...) ...length()
+)
+
+for (nm in names(sim_n_cat)) {
+  vec_dist[[nm]] <- local({
+    dens <- vec_dist[[nm]]
+    n_cat <- sim_n_cat[[nm]]
+    function(x, ...) {
+      if (inherits(x, "simref")) return(sim_discrete(x, n_cat(...), \(k) dens(k, ...)))
+      dens(x, ...)
+    }
+  })
+}
+
+# 連續（與計數）分配裡 RTMB 不會抽的
+sim_draw <- list(
+  # SHASHo：Z = sinh(tau * asinh((x - mu) / sigma) - nu) ~ N(0, 1)
+  dshash = \(n, mu, sigma, nu, tau) mu + sigma * sinh((asinh(stats::rnorm(n)) + nu) / tau),
+  # 非對稱 Laplace：u = (x - mu) / sigma 機率 1 - tau 為正（Exp(tau)），否則負（Exp(1 - tau)）
+  dald = \(n, mu, sigma, tau) {
+    pos <- stats::runif(n) > tau
+    u <- ifelse(pos, stats::rexp(n, tau), -stats::rexp(n, 1 - tau))
+    mu + sigma * u
+  },
+  # 逆 Gamma(shape, rate)：1 / x ~ Gamma(shape, rate = 1 / rate)（見 vec_dist$dinvgamma 的 scale）
+  dinvgamma = \(n, shape, rate) 1 / stats::rgamma(n, shape, rate = 1 / rate),
+  dzipois = \(n, lambda, zi) ifelse(stats::runif(n) < zi, 0, stats::rpois(n, lambda)),
+  # 連結尺度上算的 Bernoulli／二項（probit、cloglog）
+  dbern_probit = \(n, size = 1, eta) stats::rbinom(n, 1, stats::pnorm(eta)),
+  dbin_probit = \(n, size, eta) stats::rbinom(n, size, stats::pnorm(eta)),
+  dbern_cloglog = \(n, size = 1, eta) stats::rbinom(n, 1, 1 - exp(-exp(eta))),
+  dbin_cloglog = \(n, size, eta) stats::rbinom(n, size, 1 - exp(-exp(eta)))
+)
+
+for (nm in names(sim_draw)) {
+  vec_dist[[nm]] <- local({
+    dens <- vec_dist[[nm]]
+    draw <- sim_draw[[nm]]
+    function(x, ...) {
+      if (inherits(x, "simref")) {
+        args <- lapply(list(...), as.numeric)
+        return(sim_fill(x, do.call(draw, c(list(length(x)), args))))
+      }
+      dens(x, ...)
+    }
+  })
 }

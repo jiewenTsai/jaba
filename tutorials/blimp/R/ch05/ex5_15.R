@@ -12,7 +12,7 @@ Y <- as.matrix(d[, paste0("y", 1:3)])
 # I3：單位矩陣（當資料傳入；BUGS 的 equals() 在 RTMB 的 AD 型別上不能比較，見 notes）
 dat <- list(X = X, M = M, Y = Y, N = nrow(d), J = 3, I3 = diag(3))
 
-code_a <- nimbleCode({
+code_a <- quote({
   for (i in 1:N) {
     u1[i] ~ dnorm(0, sd = 1)
     u2[i] ~ dnorm(0, sd = 1)
@@ -39,7 +39,7 @@ code_a <- nimbleCode({
   rho ~ dunif(-1, 1)
 })
 
-code_b <- nimbleCode({
+code_b <- quote({
   for (i in 1:N) {
     u1[i] ~ dnorm(0, sd = 1)
     u2[i] ~ dnorm(0, sd = 1)

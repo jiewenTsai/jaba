@@ -16,7 +16,7 @@ lhs_names <- function(code) {
   unique(out)
 }
 
-# 一個 data（list 或 data.frame）拆成 nimble 的 data 與 constants：
+# 一個 data（list 或 data.frame）拆成 data 與 constants：
 # 出現在 `~` 左邊的是資料，其他（人數、題數、共變數、索引）是常數。因子轉成整數代碼
 split_inputs <- function(code, data, constants) {
   if (is.data.frame(data)) data <- as.list(data)
@@ -40,47 +40,50 @@ split_inputs <- function(code, data, constants) {
   list(data = data[setdiff(names(data), move)], constants = constants)
 }
 
-# 有先驗、影響資料、但不是（全部）觀測到的變數
-unknown_vars <- function(m, data_names) {
-  stoch_nodes <- m$getNodeNames(stochOnly = TRUE, includeData = FALSE)
-  vars <- unique(sub("\\[.*$", "", stoch_nodes))
-  vars <- vars[!startsWith(vars, "lifted_")]
+# 有先驗、影響資料、但不是（全部）觀測到的變數。順序照計算順序（拓撲順序）裡第一次出現
+unknown_vars <- function(ir, data_names) {
+  # 參數順序照宣告在程式裡的位置（同 Stan、PyMC）；jaba 補上的先驗接在程式最後，所以排在最後
+  rows <- which(ir$row_stoch & !ir$row_obs)
+  rows <- rows[order(ir$row_decl[rows], rows)]
+  target_of <- vapply(ir$decls, `[[`, character(1), "target")
+  vars <- unique(target_of[ir$row_decl[rows]])
   # downstream：經過其他未知量也算（例如 tau → u → y），超參數才不會漏掉
-  affects <- vapply(vars, \(v) length(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE)) > 0, logical(1))
+  affects <- vapply(vars, \(v) length(ir_data_dependents(ir, v)) > 0, logical(1))
   vars <- vars[affects]
   # 部分觀測的變數：只有缺失元素被其他資料依賴時（缺失的共變量、中介變項）才是潛在的。
   # 沒有下游的缺失結果（y[i] 是 NA，沒有別的節點用到它）直接略過，它的密度積分為 1
   partly <- intersect(vars, data_names)
   leaf_only <- vapply(partly, \(v) {
-    miss <- stoch_unobserved(m, v)
-    length(miss) > 0 &&
-      length(m$getDependencies(miss, self = FALSE, dataOnly = TRUE, downstream = TRUE)) == 0
+    miss <- ir_latent_rows(ir, v)
+    if (length(miss) == 0) return(FALSE)
+    below <- ir_dependents(ir, miss, through_stoch = TRUE, self = FALSE)
+    # 設限（dinterval）的節點不算：缺失值由 censor_lines() 換成區間機率
+    if (length(below) > 0) below <- below[!ir$row_stoch[below] | ir_row_dist(ir, below) != "dinterval"]
+    !any(ir$row_obs[below])
   }, logical(1))
   setdiff(vars, partly[leaf_only])
 }
 
-stoch_unobserved <- function(m, v) {
-  nd <- m$expandNodeNames(v)
-  nd[m$isStoch(nd) & !m$isData(nd)]
-}
+# 變數 v 沒有觀測的隨機列用到的分配
+latent_dists <- function(ir, v) unique(ir_row_dist(ir, ir_latent_rows(ir, v)))
 
 discrete_latent_dists <- c("dcat", "dbern")
 
 # 自動分層。回傳 fixed、random、sr、marginalize、log_par、pd_par、sr_adaptive 與說明用的 auto
-auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
-  unknown <- unknown_vars(m, data_names)
-  bad <- setdiff(latent, m$getVarNames(includeLogProb = FALSE))
+auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10) {
+  unknown <- unknown_vars(ir, data_names)
+  bad <- setdiff(latent, names(ir$vars))
   if (length(bad) > 0) {
     stop(sprintf("jaba: `latent` names %s, which is not a variable of the BUGS code", paste(bad, collapse = ", ")),
       call. = FALSE)
   }
   why <- setNames(rep("you named it in `latent`", length(latent)), latent)
   for (v in setdiff(unknown, latent)) {
-    nodes <- stoch_unobserved(m, v)
-    dists <- unique(vapply(nodes, m$getDistribution, character(1)))
-    par_nodes <- m$getParents(nodes, stochOnly = TRUE)
-    par_nodes <- par_nodes[!m$isData(par_nodes)]
-    par_vars <- unique(sub("\\[.*$", "", par_nodes))
+    rows <- ir_latent_rows(ir, v)
+    dists <- unique(ir_row_dist(ir, rows))
+    par_rows <- ir_stoch_parents(ir, rows)
+    par_rows <- par_rows[!ir$row_obs[par_rows]]
+    par_vars <- unique(vapply(ir$decls[ir$row_decl[par_rows]], `[[`, character(1), "target"))
     # 自己的其他元素（例如 AR(1) 的 v[t - 1]）另外說明
     other_vars <- setdiff(par_vars, v)
     if (v %in% data_names) {
@@ -95,19 +98,16 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
   }
   latent <- names(why)
   fixed <- setdiff(unknown, latent)
-  dist_of <- function(v) unique(vapply(stoch_unobserved(m, v), m$getDistribution, character(1)))
+  dist_of <- function(v) latent_dists(ir, v)
   marginalize <- latent[vapply(latent, \(v) all(dist_of(v) %in% discrete_latent_dists), logical(1))]
   cont <- setdiff(latent, marginalize)
   random <- character()
   sr <- character()
   sr_adaptive <- NULL
   if (length(cont) > 0) {
-    idx <- lapply(setNames(cont, cont), \(v) {
-      sc <- m$expandNodeNames(stoch_unobserved(m, v), returnScalarComponents = TRUE)
-      node_index(m, v, sc)
-    })
+    idx <- lapply(setNames(cont, cont), \(v) ir_est_elems(ir, v))
     unit_dim <- function(vars) {
-      ul <- unit_labels(m, vars, marginalize, idx[vars])
+      ul <- unit_labels(ir, vars, marginalize, idx[vars])
       max(tabulate(ul$elem_unit))
     }
     # 分層規則（RTMB 心計引擎的規則）：每單位資訊少的（每人的 theta）用求積，資訊多的（題目、學校、評分者）
@@ -115,7 +115,7 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     # 只要加入後獨立單位還是 1–2 維（逐單位求積可行）；其餘交給 Laplace
     info <- vapply(cont, \(v) {
       n_el <- length(idx[[v]])
-      n_dat <- length(m$getDependencies(v, dataOnly = TRUE, downstream = TRUE))
+      n_dat <- length(ir_data_dependents(ir, v))
       n_dat / max(n_el, 1)
     }, numeric(1))
     for (v in cont[order(info)]) {
@@ -126,10 +126,10 @@ auto_layers <- function(m, data_names, latent, bayes, sr_points = 10) {
     # 潛在變數，被拆成兩種方法，求積的重新置中會失敗（Blimp 6.12：梯度 1e11、-logLik 錯）。
     # 這時把 s 也交給 Laplace，重複到沒有變動
     per_unit <- function(vars, s) {
-      ul <- unit_labels(m, vars, marginalize, idx[vars])
+      ul <- unit_labels(ir, vars, marginalize, idx[vars])
       max(tabulate(ul$elem_unit[seq_along(idx[[s]])]))
     }
-    n_unit_of <- function(vars) unit_labels(m, vars, marginalize, idx[vars])$n_unit
+    n_unit_of <- function(vars) unit_labels(ir, vars, marginalize, idx[vars])$n_unit
     repeat {
       moved <- character()
       for (v in random) {
@@ -204,17 +204,20 @@ loop_index_names <- function(code) {
 # fixed 變數缺起始值的元素：依先驗挑一個在支撐內的值；乘積因子（mult）中心在 0 的改從 1 開始。
 # 標準差與精準度（roles，見 prior_roles()）從資料的尺度 U 開始（scale）：先驗的中點或 1 常離資料很遠
 # （dunif(0, 100) 的 50、資料 SD 是 100 時的 1），起點的目標函數就溢位或卡住
-fill_inits <- function(m, fixed, mult = character(), roles = character(), scale = list()) {
+# 回傳補好值的 IR（ir$values）
+fill_inits <- function(ir, fixed, mult = character(), roles = character(), scale = list()) {
   for (v in fixed) {
     role <- if (v %in% names(roles)) roles[[v]] else "coef"
     u <- if (is.null(scale[[v]])) 1 else scale[[v]]
-    nodes <- stoch_unobserved(m, v)
-    for (nd in nodes) {
-      cur <- m[[nd]]
+    was_na <- is.na(ir$values[[v]])
+    for (g in ir_latent_rows(ir, v)) {
+      el <- ir_row_elems(ir, g)
+      cur <- ir$values[[v]][el]
       if (!anyNA(cur)) next
-      dist <- m$getDistribution(nd)
+      dist <- ir_row_dist(ir, g)
       n <- length(cur)
-      param <- function(name) tryCatch(as.numeric(m$getParam(nd, name)), error = function(e) NA_real_)
+      if (dist %in% c("dwish", "dinvwish")) cur <- matrix(cur, round(sqrt(n)))
+      param <- function(name) ir_row_param(ir, g, name)
       lo <- param("min")
       hi <- param("max")
       val <- switch(dist,
@@ -250,17 +253,26 @@ fill_inits <- function(m, fixed, mult = character(), roles = character(), scale 
       if (is.matrix(cur) && !is.matrix(val)) val <- matrix(val, nrow(cur), ncol(cur))
       if (length(val) == 1 && n > 1 && !is.matrix(cur)) val <- rep(val, n)
       cur[is.na(cur)] <- if (is.matrix(val)) val[is.na(cur)] else rep_len(val, n)[is.na(cur)]
-      m[[nd]] <- cur
+      ir$values[[v]][el] <- as.vector(cur)
+    }
+    # 切點（序位、部分給分）：全部從 0 開始時相鄰類別的機率是 0，改成每列由小到大排開
+    if (role == "cut" && any(was_na)) {
+      vals <- ir$values[[v]]
+      k <- if (is.matrix(vals)) ncol(vals) else length(vals)
+      spread <- if (k == 1) 0 else seq(-1, 1, length.out = k)
+      start <- if (is.matrix(vals)) matrix(spread, nrow(vals), k, byrow = TRUE) else spread
+      vals[was_na] <- start[was_na]
+      ir$values[[v]] <- vals
     }
   }
-  invisible(m)
+  ir
 }
 
 # 估計了很多元素、看起來像每人一個的變數，卻沒有放進 latent：提醒（會變成逐人估計，有偏誤）
-warn_many_fixed <- function(m, fixed, data_names) {
-  n_data <- length(m$getNodeNames(dataOnly = TRUE, returnScalarComponents = TRUE))
+warn_many_fixed <- function(ir, fixed) {
+  n_data <- ir_n_data_elems(ir)
   for (v in fixed) {
-    n_el <- length(m$expandNodeNames(stoch_unobserved(m, v), returnScalarComponents = TRUE))
+    n_el <- length(unlist(lapply(ir_latent_rows(ir, v), \(g) ir_row_elems(ir, g))))
     if (n_el >= 50 && n_el >= 0.05 * n_data) {
       warning(sprintf(paste0("jaba: `%s` has %d elements and will be estimated one by one as parameters. ",
         "If it is one value per person or group (a latent variable), add latent = \"%s\""), v, n_el, v),

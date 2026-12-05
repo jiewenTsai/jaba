@@ -15,7 +15,7 @@ dat <- list(y = unname(sim$y_wide), school = sim$long$school[seq_len(n_stu)],
 
 # BUGS 模式：η = λW θ_f + λS s_school + λC c_country + rC[country, p]
 # P(y ≥ m + 1) = ilogit(η − τ_m)，τ 遞增（τ1 + 正的間距）；各層第一題（學生層 F2 是題 7）負荷固定 1
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

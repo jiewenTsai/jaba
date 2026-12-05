@@ -12,7 +12,7 @@ ylag <- lag1(d$y_i)
 xlag <- lag1(d$x_i)
 keep <- !is.na(ylag)
 
-code <- nimbleCode({
+code <- quote({
   for (j in 1:J) {
     # xmean 與 ymean 相關：ymean | xmean 的條件迴歸
     xmean[j] ~ dnorm(mu_x, sd = sd_xm)

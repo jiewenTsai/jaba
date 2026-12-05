@@ -17,7 +17,7 @@ attributes(y_std) <- list(dim = dim(y_wide))
 f_of_item <- c(1, 1, 1, 1, 2, 2, 2, 2)
 
 # ---- 2. GRM：P(y ≥ k) = ilogit(a θ − b_k)，門檻 b_{k+1} = b_k + d_k（d > 0） ----
-code_grm <- nimbleCode({
+code_grm <- quote({
   for (i in 1:N) {
     z1[i] ~ dnorm(0, sd = 1)
     z2[i] ~ dnorm(0, sd = 1)

@@ -148,7 +148,7 @@ build_scale_model <- function(df, chain, ncat, items, focal, focal_pars, y = "ys
     dat$yq <- df[[y]][q_o[, 1]]
     dat$uq <- match(q_m[, 1], pid_m)
   }
-  txt <- paste0("nimbleCode({\n", paste(lines, collapse = "\n"), "\n})")
+  txt <- paste0("quote({\n", paste(lines, collapse = "\n"), "\n})")
   list(code = eval(parse(text = txt)), text = txt, data = dat, n_rows = nrow(rows),
     const = C * (length(pid_o) + length(pid_m)))
 }

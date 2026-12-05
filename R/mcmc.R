@@ -185,7 +185,7 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
 #' affects independent groups of the data (a latent class per person), use
 #' `marginalize` instead: it sums exactly in one evaluation.
 #'
-#' @param code BUGS code (`nimbleCode()`).
+#' @param code BUGS code (`quote({ ... })`).
 #' @param gibbs Named list: for each discrete parameter, its possible values.
 #' @param data,constants,inits,... Passed to `jaba()` (with `bayes = TRUE`).
 #'   `inits` may hold starting values of the discrete parameters; otherwise the
@@ -222,7 +222,7 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   par_names <- names(models[[1]]$obj$par)
   same_par <- vapply(models, \(md) identical(names(md$obj$par), par_names), logical(1))
   if (!all(same_par)) stop("jaba_mcmc: the outer parameters differ between values of the discrete parameters")
-  lp_gibbs <- vapply(models, \(md) gibbs_log_prior(md$nimble, gvars), numeric(1))
+  lp_gibbs <- vapply(models, \(md) gibbs_log_prior(md$ir, gvars), numeric(1))
   posts <- lapply(seq_along(models), \(r) {
     outer <- outer_ff(models[[r]])
     lp_r <- lp_gibbs[r]
@@ -290,18 +290,19 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
     sec_build = sec_build, k = NA), class = "jaba_bayes")
 }
 
-# 離散參數當資料傳進每個模式，它的先驗節點沒有要估計的上游，不在目標函數裡：
-# 用 nimble 算 log p(離散值) 加回去（只在先驗的參數都是常數時成立）
-gibbs_log_prior <- function(m, gvars) {
-  nodes <- m$expandNodeNames(gvars)
-  up <- setdiff(m$getParents(nodes, stochOnly = TRUE), nodes)
-  up <- up[!m$isData(up)]
+# 離散參數當資料傳進每個模式，它的先驗列沒有要估計的上游，不在目標函數裡：
+# 在 IR 上算 log p(離散值) 加回去（只在先驗的參數都是常數時成立）
+gibbs_log_prior <- function(ir, gvars) {
+  rows <- ir_var_rows(ir, gvars)
+  rows <- rows[ir$row_stoch[rows]]
+  up <- setdiff(ir_stoch_parents(ir, rows), rows)
+  up <- up[!ir$row_obs[up]]
   if (length(up) > 0) {
     stop("jaba_mcmc: the prior of the `gibbs` variables depends on other unknowns (",
-      paste(utils::head(up, 3), collapse = ", "), "); only priors with constant parameters are supported",
-      call. = FALSE)
+      paste(utils::head(vapply(up, \(g) ir_row_name(ir, g), character(1)), 3), collapse = ", "),
+      "); only priors with constant parameters are supported", call. = FALSE)
   }
-  det_up <- m$getParents(nodes, determOnly = TRUE, upstream = TRUE)
-  if (length(det_up) > 0) m$calculate(m$topologicallySortNodes(det_up))
-  m$calculate(nodes)
+  det_up <- ir_ancestors(ir, rows)
+  values <- ir_calculate(ir, det_up[!ir$row_stoch[det_up]])
+  sum(vapply(rows, \(g) ir_row_logdens(ir, g, values), numeric(1)))
 }

@@ -12,7 +12,11 @@ jaba_elgm(
   grid = c("product", "sparse"),
   start = NULL,
   control = list(),
-  max_points = 1e+05
+  max_points = 1e+05,
+  quantiles = c("skew", "marginal", "sir"),
+  cores = 1L,
+  check_draws = 200,
+  sir_draws = 10000
 )
 }
 \arguments{
@@ -27,8 +31,7 @@ grid). Default 3.}
 
 \item{grid}{\code{"product"} or \code{"sparse"}. When neither \code{k} nor \code{grid} is
 given, the product grid is used up to 6 outer parameters (729 points) and
-the sparse grid beyond (with a message); the sparse grid gives means and
-SDs, and the quantiles are then filled in from SIR draws.}
+the sparse grid beyond (with a message).}
 
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
@@ -36,11 +39,47 @@ mode from \code{jaba_ml()}.}
 \item{control}{Extra \code{nlminb()} settings for finding the mode.}
 
 \item{max_points}{Refuse grids with more points than this.}
+
+\item{quantiles}{How the 2.5\%, 50\% and 97.5\% quantiles are found:
+\code{"skew"}, \code{"marginal"} or \code{"sir"} (see Details).}
+
+\item{cores}{Evaluate the grid points on this many cores
+(\code{parallel::mclapply()}; not on Windows). Worth it when one evaluation is
+slow, for example a large \code{quadrature()} layer.}
+
+\item{check_draws}{Number of importance-sampling draws for the check of
+log p(y) in \verb{$checks} (each draw costs one evaluation, like a grid
+point). 0 skips the check.
+The grid is centred at the posterior mode on the unconstrained scale (with
+the Jacobian of the transformation), which can be far from the mode on the
+original scale: for a variance whose original-scale mode is 0, the
+quadrature of the latent variables is re-placed at the unconstrained mode
+before the grid is built.
+
+\verb{$checks} (also printed) holds the largest gradient at the mode, the
+condition number of the scaled Hessian (large values mean a nearly
+unidentified combination of parameters), the number of grid points with a
+non-finite log posterior, and a separate estimate of log p(y) by importance
+sampling: \code{check_draws} draws at the mode, scaled by the inverse Hessian,
+from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
+antithetic pairs. It reports the estimate, its SE, the
+difference from the grid (\verb{$log_ml_change}) and the Pareto k of the weights
+(Vehtari et al., 2024). The estimate is reliable when k is below
+\code{min(1 - 1 / log10(check_draws), 0.7)}. When the grid differs from it by
+more than 0.1 (and 3 SE), use a larger \code{k} or check with \code{jaba_mcmc()}.
+With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
+catches differences of about 0.15 or more; smaller grid errors (0.06 for a
+2PL with 16 outer parameters) need more draws.
+The draws use a fixed seed and leave the random-number state unchanged.}
+
+\item{sir_draws}{Number of importance-sampling draws for
+\code{quantiles = "sir"}.}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the
-aghq object (\verb{$quad}) and the log evidence (\verb{$log_ml}). Use \code{jaba_draws()}
-and \code{jaba_moment()} on it.
+aghq object (\verb{$quad}), the log evidence (\verb{$log_ml}) and the checks
+(\verb{$checks}). Use \code{jaba_draws()} and \code{jaba_moment()} on it, and
+\code{\link[=jaba_latent]{jaba_latent()}} for the posterior of the latent variables.
 }
 \description{
 Following Stringer, Brown and Stafford (2023), the inner layers are
@@ -62,12 +101,25 @@ Hessian, while INLA computes its hyperparameter marginals separately. It is
 not classical empirical Bayes, which treats the outer parameters as known
 and gives them no posterior SD.
 \item \code{k > 1} with the product grid has \code{k^d} points for \code{d} outer parameters,
-so it suits small \code{d}. Quantiles come from aghq's one-dimensional
-marginals.
+so it suits small \code{d}.
 \item \code{grid = "sparse"} uses a Smolyak sparse grid of level \code{k} from mvQuad
-(for \code{d = 30}, level 3 has 1,891 points instead of \code{3^30}). It gives
-moments only; for intervals use \code{jaba_draws()}.
+(for \code{d = 30}, level 3 has 1,891 points instead of \code{3^30}).
 }
+
+Means and SDs come from the grid nodes. Quantiles (\verb{quantiles =}):
+\code{"skew"} (default) uses the grid's mean, SD and skewness of each parameter
+on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
+\code{"marginal"} uses aghq's one-dimensional marginals (product grid only,
+about \code{d + 1} times the cost of the grid); \code{"sir"} replaces the means, SDs
+and quantiles by importance sampling with \code{sir_draws} draws (one objective
+evaluation each; the sampler of \verb{$checks}), and prints the effective sample
+size and the Pareto k.
+
+With many outer parameters the grid's SDs can be too small: for a 2PL with
+16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8\%
+below importance sampling (\code{bench/elgm} in the source). Means were within
+0.03 SD. When intervals matter at large \code{d}, use \code{quantiles = "sir"}
+(with \code{cores}) or \code{jaba_mcmc()}.
 
 The summary is on the scale of \code{model$obj$par}: \code{log_par} variables appear
 as \code{log(v)}; \verb{$summary_orig} (also printed) gives them on the original

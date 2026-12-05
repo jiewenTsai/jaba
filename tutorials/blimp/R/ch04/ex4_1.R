@@ -5,7 +5,7 @@ source("tutorials/blimp/R/ch04/ex4_common.R")
 df <- read_blimp("4.1")
 dat <- list(x1 = df$x1, y1 = df$y1, y2 = df$y2, N = nrow(df))
 
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     x1[i] ~ dnorm(m1, sd = s1)
     y1[i] ~ dnorm(m2 + c21 * (x1[i] - m1), sd = s2)

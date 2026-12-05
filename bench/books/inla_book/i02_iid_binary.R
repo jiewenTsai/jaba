@@ -13,7 +13,7 @@ y <- rbinom(n, size = 1, prob = plogis(1 + u_true))
 dat <- list(y = y, N = n)
 
 # INLA 的預設：截距平坦、iid 的精確度 ~ log-Gamma(1, 5e-5)，即 tau ~ Gamma(1, rate = 5e-5)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- mu + u[i]

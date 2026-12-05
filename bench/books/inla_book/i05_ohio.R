@@ -10,7 +10,7 @@ dat <- list(y = raw$resp, age = raw$age, smoke = raw$smoke, child = raw$id + 1, 
   C = length(unique(raw$id)))
 
 # 書（INLA 預設）：截距平坦，斜率 N(0, 精確度 0.001)，iid 精確度 ~ Gamma(1, 5e-5)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- b0 + b_age * age[i] + b_smoke * smoke[i] + u[child[i]]
@@ -62,7 +62,7 @@ print(fit_b)
 describe_layers(fit_b$model)
 
 # (b) 非中心化 u = sigma * z，z ~ N(0, 1)：分配已知，要寫 latent = "z"；貝氏時 z 用固定格點 SR（和 RTMB 版一樣）
-code_nc <- nimbleCode({
+code_nc <- quote({
   for (i in 1:N) {
     y[i] ~ dbern(p[i])
     logit(p[i]) <- b0 + b_age * age[i] + b_smoke * smoke[i] + sigma * z[child[i]]

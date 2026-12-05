@@ -39,7 +39,7 @@ In jaba the class probabilities are a softmax and the indicators are
 software usually does.
 
 ``` r
-code_lpa <- nimbleCode({
+code_lpa <- quote({
   e[1] <- exp(0)
   for (k in 2:K) {
     e[k] <- exp(alpha[k - 1])
@@ -151,7 +151,7 @@ The BUGS code writes the implied covariance of the five measurements and
 uses `dmnorm`. Then only the class is left to sum out.
 
 ``` r
-code_gmm <- nimbleCode({
+code_gmm <- quote({
   e[1] <- exp(0)
   e[2] <- exp(alpha)
   for (k in 1:2) {
@@ -240,7 +240,7 @@ Laplace sees only one. In a test on these data, it gave a log-likelihood
 jaba therefore refuses this combination:
 
 ``` r
-code_re <- nimbleCode({
+code_re <- quote({
   e[1] <- exp(0)
   e[2] <- exp(alpha)
   for (k in 1:2) {

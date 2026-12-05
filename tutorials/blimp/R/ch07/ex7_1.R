@@ -7,7 +7,7 @@ m_y <- as.integer(is.na(d$y))
 
 code_7_1 <- function(diffuse) {
   sel <- if (diffuse) quote(a0 + a1 * y[i] + a2 * d1[i]) else quote(a0 + a1 * y[i])
-  code <- substitute(nimbleCode({
+  code <- substitute(quote({
     for (i in 1:N) {
       # 不完整預測變數 x1 的模型（Blimp 的 predictor model：x1 ~ d1 d2）；mx1 就是 x1 的總平均
       x1[i] ~ dnorm(mx1 + g1 * (d1[i] - md1) + g2 * (d2[i] - md2), sd = s_x1)

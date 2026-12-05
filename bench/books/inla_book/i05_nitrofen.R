@@ -19,7 +19,7 @@ dat <- list(
 
 # live ~ conc * brood + (1 | flea)：第一窩當基準（b_br[1] <- 0、b_cb[1] <- 0）
 # INLA 預設：固定效果近乎平坦（這裡寫 N(0, 精確度 0.001)），iid 精確度 ~ Gamma(1, 5e-5)
-code <- nimbleCode({
+code <- quote({
   for (i in 1:N) {
     live[i] ~ dpois(lambda[i])
     log(lambda[i]) <- b0 + b_conc * conc[i] + b_br[brood[i]] + b_cb[brood[i]] * conc[i] + u[flea[i]]
