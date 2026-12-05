@@ -1451,7 +1451,7 @@ bound_notes <- function(fit, at_b, edge) {
       rhs <- cd[[3]]
       # 標準化加上的內部引數（lower_、upper_）不顯示
       if (is.call(rhs) && !is.null(names(rhs))) {
-        keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs), "."))
+        keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs) %||% character(), "."))
         rhs <- rhs[keep]
       }
       cd[[3]] <- rhs

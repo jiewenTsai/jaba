@@ -46,7 +46,7 @@ ir_decl <- function(id, type, lhs, rhs, dist, truncated, code, grid, env, target
   # 參數式子：隨機宣告是分配的引數，決定性宣告是整個式子
   rhs_args <- if (type == "stoch") {
     a <- as.list(rhs)[-1]
-    a[!startsWith(names(a), ".")]
+    a[!startsWith(names(a) %||% character(), ".")]
   } else {
     list(value = rhs)
   }
@@ -404,7 +404,8 @@ ir_node_names <- function(decl) {
 # 隨機宣告標準化後的參數（分配的引數，不含 nimble 的 . 開頭副本與截斷界）
 ir_dist_args <- function(decl) {
   a <- as.list(decl$rhs)[-1]
-  a[!startsWith(names(a), ".") & !names(a) %in% c("lower_", "upper_")]
+  nm <- names(a) %||% character()
+  a[!startsWith(nm, ".") & !nm %in% c("lower_", "upper_")]
 }
 
 # ---- 值：資料、起始值，以及哪些元素觀測到 ----

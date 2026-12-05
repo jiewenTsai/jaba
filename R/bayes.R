@@ -222,11 +222,33 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   opt <- mo$opt
   prep_mode <- outer_ff(model, recentre = FALSE)
   prep <- outer_ff(model)
+  # 眾數的 Hessian 不正定時先分類（E32，見 converge.R 的 hess_classify()）：鞍點就沿負曲率走一步重找一次，
+  # 平坦就報錯並列出參數組合，數值雜訊就把那個特徵值換成量到的曲率
+  hc <- hess_classify(-prep$ff$he(opt$par), prep$ff$fn, opt$par, outer_labels(model))
+  if (hc$status == "saddle") {
+    message(sprintf(paste0("jaba_elgm: the point found is a saddle of the log posterior (it rises by %.2g one ",
+      "standard error away); searching again from there"), hc$rise))
+    mo <- outer_mode(model, tr$to_x(hc$escape), control)
+    model <- mo$model
+    opt <- mo$opt
+    prep_mode <- outer_ff(model, recentre = FALSE)
+    prep <- outer_ff(model)
+    hc <- hess_classify(-prep$ff$he(opt$par), prep$ff$fn, opt$par, outer_labels(model))
+    if (hc$status == "saddle") {
+      stop("jaba_elgm: the mode search ends at a saddle of the log posterior twice; give `start` or check the ",
+        "priors", call. = FALSE)
+    }
+  }
+  if (hc$status == "noise") {
+    warning(sprintf(paste0("jaba_elgm: the Hessian at the mode was not positive definite from numerical error ",
+      "(%d direction(s) replaced by the curvature measured one standard error either way); see $checks"),
+      hc$n_fixed), call. = FALSE)
+  }
+  hess <- -hc$h
   # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）：離眾數不到 1e-3 個聯合 SE
   # （Newton 減量，和參數尺度無關；以前用 max|gradient| < 1e-3）就不算失敗（E31）
   g_mode <- prep_mode$ff$gr(opt$par)
   grad_mode <- max(abs(g_mode))
-  hess <- prep$ff$he(opt$par)
   nu_mode <- newton_decrement(g_mode, -hess)
   if (opt$convergence != 0 && !(is.finite(nu_mode) && nu_mode < nu_tol)) {
     warning(sprintf(paste0("jaba_elgm: finding the posterior mode did not converge (%s; the estimate is %.2g joint ",
@@ -260,6 +282,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     log_ml <- quad$lognormconst
   }
   checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode)
+  checks$hess_fixed <- hc$n_fixed
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
@@ -312,8 +335,10 @@ is_sample <- function(optres, n_draw, cores = 1L, seed = NULL, df = 6, inflate =
   n_half <- ceiling(n_draw / 2)
   n_draw <- 2 * n_half
   d <- length(optres$mode)
-  l_mat <- tryCatch(t(chol(solve(optres$hessian))) * sqrt(inflate), error = function(e) NULL)
+  # 共變異的因子用 chol(H) 加 backsolve，不先求逆（E43）
+  l_mat <- cov_factor(optres$hessian)
   if (is.null(l_mat)) return(NULL)
+  l_mat <- l_mat * sqrt(inflate)
   local_seed(seed)
   z <- matrix(stats::rnorm(n_half * d), n_half)
   is_t <- seq_len(n_half) %% 2 == 0
@@ -501,7 +526,7 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   # 151 點中 40 點）。在標準化的格點上用容差合併、丟掉零權重，每個點只求值一次。仿射的 rescale 不改變分組
   base_nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
   base_w <- as.vector(mvQuad::getWeights(thegrid))
-  mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(solve(optres$hessian)), dec.type = 2)
+  mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(chol2inv(chol(optres$hessian))), dec.type = 2)
   nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
   weights <- as.vector(mvQuad::getWeights(thegrid))
   key <- apply(round(base_nodes, 10) + 0, 1, paste, collapse = ",")
@@ -589,7 +614,7 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
   d <- length(u_mode)
   probs <- c(0.025, 0.5, 0.975)
   if (k == 1) {
-    cov_u <- tryCatch(solve(optres$hessian), error = function(e) NULL)
+    cov_u <- tryCatch(chol2inv(chol(optres$hessian)), error = function(e) NULL)
     if (is.null(cov_u) || any(!is.finite(diag(cov_u))) || any(diag(cov_u) <= 0)) {
       stop(paste0("jaba_elgm: the Hessian of the log posterior at the mode is not positive definite, so the ",
         "Gaussian approximation (k = 1) has no covariance; check the model, or use jaba_mcmc()"), call. = FALSE)
@@ -776,7 +801,7 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
     u_prop <- is$u[pick, , drop = FALSE]
   } else {
     z <- matrix(stats::rnorm(n * d), n, d)
-    u_prop <- sweep(z %*% chol(solve(x$optresults$hessian)), 2, x$mode_u, "+")
+    u_prop <- sweep(z %*% t(cov_factor(x$optresults$hessian)), 2, x$mode_u, "+")
   }
   out <- t(apply(u_prop, 1, tr$to_x))
   if (d == 1) out <- matrix(out, ncol = 1)

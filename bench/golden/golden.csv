@@ -106,6 +106,7 @@
 "test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",1,1,57.76976745235,57.4316752456545
 "test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",2,1,60.9912910785487,60.6531993718532
 "test-l2-bayes.R","ELGM and MCMC rebuild a likelihood-only model with its priors",3,1,60.9912910785487,60.6531993718532
+"test-l2-converge.R","jaba_elgm() names the parameters of a flat direction (a distribution without arguments parses)",1,2,13.9475853320467,13.7927103320467
 "test-l2-converge.R","jaba_elgm() reports the distance to the mode in joint SEs",1,1,17.2575433987853,17.2845169670181
 "test-l2-densities.R","univariate densities match nimble's calculate()",1,1,17.9963086896282,18.1583540877149
 "test-l2-densities.R","univariate densities match nimble's calculate()",2,1,17.1878528515595,17.2768225383161

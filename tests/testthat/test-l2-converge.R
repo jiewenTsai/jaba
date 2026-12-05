@@ -48,6 +48,56 @@ test_that("newton_check() does not accept a saddle", {
   expect_true(is.na(sad$nu))
 })
 
+test_that("cov_factor() gives A with A A' = H^-1 without inverting H", {
+  h <- matrix(c(4, 1, 0.5, 1, 3, 0.2, 0.5, 0.2, 2), 3)
+  a <- cov_factor(h)
+  expect_equal(a %*% t(a), solve(h), tolerance = 1e-12)
+  expect_null(cov_factor(matrix(c(1, 2, 2, 1), 2)))
+})
+
+test_that("hess_classify() tells a saddle, a flat direction and numerical noise apart", {
+  # 正定：原樣
+  h_pd <- diag(c(2, 3))
+  expect_identical(hess_classify(h_pd, \(u) -sum(u^2), c(0, 0))$status, "pd")
+  # 鞍點：log 後驗沿第 2 軸上升
+  saddle_lp <- function(u) -(u[1]^2 - u[2]^2) / 2
+  sad <- hess_classify(diag(c(1, -1)), saddle_lp, c(0, 0))
+  expect_identical(sad$status, "saddle")
+  expect_gt(saddle_lp(sad$escape), saddle_lp(c(0, 0)))
+  # 平坦：只有 a − b 被決定，a + b 方向完全平；錯誤訊息點名 a 與 b，不點名 c
+  flat_lp <- function(u) -((u[1] - u[2])^2 + u[3]^2) / 2
+  h_flat <- matrix(c(1, -1, 0, -1, 1, 0, 0, 0, 1), 3)
+  expect_error(hess_classify(h_flat, flat_lp, c(0, 0, 0), labels = c("a", "b", "c")),
+    "flat at the mode along [+-]0.71 a [+-]0.71 b \\(")
+  # 雜訊：真正的曲率是 diag(1, 4)，算出來的 Hessian 第 2 個對角是 -1e-9。換成量到的曲率 4
+  noise_lp <- function(u) -(u[1]^2 + 4 * u[2]^2) / 2
+  nz <- hess_classify(diag(c(1, -1e-9)), noise_lp, c(0, 0))
+  expect_identical(nz$status, "noise")
+  expect_equal(nz$n_fixed, 1L)
+  expect_equal(nz$h, diag(c(1, 4)), tolerance = 1e-8)
+  # 一個縮放單位走出定義域時步長減半
+  bounded_lp <- function(u) if (abs(u[2]) > 1) NaN else -(u[1]^2 + 4 * u[2]^2) / 2
+  nz_b <- hess_classify(diag(c(1, -1e-9)), bounded_lp, c(0, 0))
+  expect_equal(nz_b$h, diag(c(1, 4)), tolerance = 1e-8)
+})
+
+test_that("jaba_elgm() names the parameters of a flat direction (a distribution without arguments parses)", {
+  skip_if_not_installed("aghq")
+  # 只有 a + b 被資料決定，先驗是 dflat()：以前在 mvQuad::rescale 停在 "no appropriate covariance matrix C"，
+  # 更早在 parse 時就因為 dflat() 沒有引數而失敗
+  code_flat <- quote({
+    a ~ dflat()
+    b ~ dflat()
+    for (i in 1:N) {
+      y[i] ~ dnorm(a + b, 1)
+    }
+  })
+  y_flat <- c(0.37, 1.18, 0.16, 2.6, 1.33, 0.18, 1.49, 1.74, 1.58, 0.69)
+  md <- jaba(code_flat, data = list(y = y_flat), constants = list(N = 10), inits = list(a = 0.3, b = 0.2),
+    fixed = c("a", "b"), bayes = TRUE)
+  expect_error(jaba_elgm(md, k = 3), "flat at the mode along [+-]0.71 a [+-]0.71 b \\(")
+})
+
 test_that("jaba_elgm() reports the distance to the mode in joint SEs", {
   skip_if_not_installed("aghq")
   code_pg <- quote({

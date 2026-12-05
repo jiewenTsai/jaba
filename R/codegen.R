@@ -239,7 +239,7 @@ mvn_group_plan <- function(d, value, rows, cenv) {
   x <- d$lhs
   if (!is.call(x) || !identical(x[[1]], as.name("["))) return(NULL)
   args <- as.list(value)[-1]
-  drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
+  drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args) %||% character(), ".")
   args <- args[!drop]
   idx_names <- decl_index_names(d)
   plan <- tryCatch({

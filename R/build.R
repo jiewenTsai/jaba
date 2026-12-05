@@ -77,7 +77,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     if (!dist %in% names(vec_dist)) stop("distribution not supported: ", dist, " (add it with jaba_register(dist = list(", dist, " = function(x, ...) ...)))")
     args <- as.list(value)[-1]
     trunc_term <- if (isTRUE(d$truncated)) trunc_log_mass(dist, args, d) else NULL
-    drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
+    drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args) %||% character(), ".")
     args <- args[!drop]
     # dunif 的密度是 -log(max - min)，不檢查 x 是否在範圍內（不可微）。資料的範圍含待估參數時
     # （y ~ dunif(0, b)），最大化會把範圍縮到 0：直接拒絕

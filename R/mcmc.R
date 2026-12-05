@@ -24,15 +24,26 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
   list(u = u, lp = lp, accept = FALSE)
 }
 
-# 提案的共變異：眾數處 Hessian 的反矩陣（u 尺度）
+# 提案的共變異：眾數處 Hessian 的反矩陣（u 尺度）。回傳右因子 R（z %*% R 的共變異是 H⁻¹），
+# 用 chol(H) 加 backsolve，不先求逆（E43）。H 不正定時：數值雜訊就把壞的特徵值換成量到的曲率
+# （hess_classify()）；鞍點或平坦方向時提案沒有好的尺度，才退回單位矩陣
 proposal_chol <- function(ff, u) {
   hess <- -ff$he(u)
-  cov_u <- tryCatch(solve(hess), error = function(e) NULL)
-  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(base::eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
-    warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
-    cov_u <- diag(length(u))
+  fac <- if (all(is.finite(hess))) cov_factor(hess) else NULL
+  if (is.null(fac) && all(is.finite(hess))) {
+    hc <- tryCatch(hess_classify(hess, ff$fn, u, caller = "jaba_mcmc"), error = function(e) NULL)
+    if (!is.null(hc) && hc$status == "noise") {
+      warning(sprintf(paste0("jaba_mcmc: the Hessian at the mode was not positive definite from numerical error; ",
+        "%d direction(s) of the proposal use the curvature measured one standard error either way"), hc$n_fixed),
+        call. = FALSE)
+      fac <- cov_factor(hc$h)
+    }
   }
-  chol(cov_u)
+  if (is.null(fac)) {
+    warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
+    return(diag(length(u)))
+  }
+  t(fac)
 }
 
 mcmc_summary <- function(draws, chain = NULL) {
