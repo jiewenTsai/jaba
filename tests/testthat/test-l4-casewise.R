@@ -163,6 +163,12 @@ test_that("sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid", {
   expect_equal(fit_agh$nll, fit_grid$nll, tolerance = 1e-6)
   expect_equal(fit_agh$par, fit_grid$par, tolerance = 1e-3)
   expect_equal(fit_agh$convergence, 0)
+  # 參數幾乎不動就停（par_tol）和等 log-lik 不再改變（par_tol = 0）的估計值相同
+  expect_true(fit_agh$rounds_settled)
+  fit_ll <- adaptive_ml(do.call(jaba, c(args, list(sr_adaptive = 10)), quote = TRUE), par_tol = 0)
+  expect_lte(length(fit_agh$adaptive_path), length(fit_ll$adaptive_path))
+  expect_equal(fit_agh$par, fit_ll$par, tolerance = 1e-5)
+  expect_equal(fit_agh$nll, fit_ll$nll, tolerance = 1e-8)
   cw <- jaba_casewise(fit_agh, q = 10)
   expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-6)
 })

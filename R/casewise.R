@@ -744,7 +744,8 @@ atomic_ok <- function(model) {
 }
 
 # jaba_ml() 的適應性版本：Laplace 起步，再逐輪更新中心
-adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6, check_q = TRUE) {
+adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, tol = 1e-6, check_q = TRUE,
+                        par_tol = 1e-4) {
   t0 <- proc.time()[["elapsed"]]
   # 從 adaptive 的配適結果重新開始（jaba_ml(fit$model, start = fit$par)）：fit$model$obj 是求積的目標函數，
   # 換回建模時的 Laplace 目標函數（每輪的中心要用它的眾數與曲率）
@@ -768,6 +769,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   }
   ll_path <- numeric()
   prev <- -Inf
+  prev_par <- NULL
   rounds_done <- FALSE
   choice <- quad_tape_choice(model, model$sr_adaptive)
   model$quad_tape <- choice$tape
@@ -810,7 +812,16 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       rounds_done <- TRUE
       break
     }
+    # 中心固定、逐輪更新是固定點迭代（Schilling & Bock, 2005）：下一輪的移動約是這一輪的 rho 倍，
+    # rho 是估計值對格點中心的敏感度（2PL 實測約 0.004）。所以第 2 輪起參數幾乎不動時，下一輪只會
+    # 再確認一次，省下一次重錄。log-lik 的改變也要小，避免 rho 接近 1 時（例如變異數往 0 漂）太早停
+    move <- if (is.null(prev_par)) Inf else max(abs(fit$par - prev_par) / pmax(1, abs(fit$par)))
+    if (r >= 2 && move < par_tol && abs(-fit$nll - prev) < 0.01) {
+      rounds_done <- TRUE
+      break
+    }
     prev <- -fit$nll
+    prev_par <- fit$par
   }
   warn_negative_nll(model, fit$nll)
   unsettled <- !rounds_done && length(ll_path) == max_rounds
