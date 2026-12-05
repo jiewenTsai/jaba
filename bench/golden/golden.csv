@@ -27,6 +27,7 @@
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",2,10,3174.30745187202,3178.47265503702
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",3,10,3174.30745187202,3178.47265503702
 "test-l1-frontend.R","jaba_ml(code, data, latent) is one step and matches mirt for the 2PL",1,10,3174.30745187202,3178.47265503702
+"test-l1-ir-layer.R","the rows of a marginalized variable get the role marginalize",1,14,75.9282170696246,75.9158689514854
 "test-l1-ir.R","generated quantities get role gen and stay out of the objective",1,2,4.42575413281869,4.43933679345374
 "test-l1-oracle.R","the oracle agrees with the generated objective (ML, Laplace layer)",1,3,56.6762893081979,56.5889869211217
 "test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",1,1,60.9912910785487,60.6531993718532

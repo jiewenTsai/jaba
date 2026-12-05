@@ -17,20 +17,11 @@ oracle_skip_reason <- function(model) {
   NULL
 }
 
-# 目標函數含的隨機列：觀測列與估計的元素所在的列，限於估計參數的下游；ML 時不含 fixed 的先驗
+# 目標函數含的隨機列（ir_layer() 決定的 row_in_obj）：觀測列與估計的元素所在的列，限於估計參數的下游；
+# ML 時不含 fixed 的先驗
 oracle_rows <- function(model) {
   ir <- model$ir
-  lay <- model$layers
-  vars_est <- c(lay$fixed, lay$random, lay$sr)
-  keep <- ir$row_obs
-  for (v in vars_est) {
-    r <- ir$def[[v]][model$idx[[v]]]
-    keep[r[!is.na(r)]] <- TRUE
-  }
-  calc <- logical(ir_n_rows(ir))
-  calc[ir_var_dependents(ir, vars_est)] <- TRUE
-  if (!isTRUE(model$bayes)) calc[ir_var_rows(ir, lay$fixed)] <- FALSE
-  which(keep & calc & ir$row_stoch)
+  which(ir$row_stoch & ir$layer$row_in_obj)
 }
 
 # 參數向量（所有參數，依 MakeADFun 的順序與名稱）→ IR 上的值，以及轉換的 log Jacobian

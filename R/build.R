@@ -12,22 +12,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   if (is.null(parsed)) parsed <- parse_model(code, constants, data, inits)
   ir <- parsed$ir
   sec_parse <- parsed$sec
-  check_layers(ir, data, fixed, random, sr, marginalize, log_par, pd_par)
-  check_missing(ir, data, c(fixed, random, sr, marginalize))
   t_gen <- proc.time()[["elapsed"]]
+  # 層次（哪些元素估計、哪些列進目標函數、邊際化區塊）由 ir_layer() 在 IR 上決定，這裡只讀 ir$layer
+  ir <- ir_layer(ir, data, fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par,
+    pd_par = pd_par, bayes = bayes)
+  lay <- ir$layer
   decls <- ir$decls
   n_decl <- length(decls)
   vars_est <- c(fixed, random, sr)
-  # 估計的元素（變數內行優先的位置）
-  idx <- lapply(setNames(vars_est, vars_est), \(v) ir_est_elems(ir, v))
-  # 估計的隨機元素所在的列
-  est_rows <- unlist(lapply(vars_est, \(v) {
-    r <- ir$def[[v]][idx[[v]]]
-    r[!is.na(r) & ir$row_stoch[r]]
-  }), use.names = FALSE)
-  calc <- logical(ir_n_rows(ir))
-  calc[ir_var_dependents(ir, vars_est)] <- TRUE
-  if (!bayes) calc[ir_var_rows(ir, fixed)] <- FALSE
+  idx <- lay$idx
+  calc <- lay$calc
 
   # 宣告之間的邊（列層級的邊對應到宣告；同一宣告內的邊是自我遞迴）
   e_from <- ir$row_decl[ir$edges$from]
@@ -52,42 +46,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   for (nm in names(constants)) assign(nm, constants[[nm]], envir = cenv)
   for (nm in names(data)) assign(nm, ir$values[[nm]] %||% data[[nm]], envir = cenv)
 
-  # 邊際化的離散索引節點
-  mz <- NULL
-  if (length(marginalize) > 1) stop("marginalize: one variable at a time for now")
-  if (length(marginalize) == 1) {
-    if (marginalize %in% vars_est) stop("marginalize: ", marginalize, " must not be in fixed/random/sr")
-    mz <- marg_setup(ir, marginalize)
-    # Laplace 變數碰到邊際化區塊時，被積函數是各類別的混合（多峰），Laplace 只抓一個峰。
-    # 實測（2 類 GMM，隨機截距與斜率放 random）：-logLik 多 170，參數也錯，而且沒有任何警告。
-    # sr 沒有這個問題（格點加總對混合一樣準），所以只擋 random
-    # 用圖的相依性判斷（經過中間的確定性節點也算；也包括影響 z 先驗的情形）
-    lap_in_block <- Filter(\(v) {
-      deps <- ir_var_dependents(ir, v, self = FALSE)
-      any(!is.na(mz$label[deps]))
-    }, random)
-    if (length(lap_in_block) > 0) {
-      stop("marginalize: ", paste(lap_in_block, collapse = ", "), " (in `random`) enter the declarations summed over ",
-        marginalize, ". Given the data, the integrand of a Laplace variable is then a mixture over the classes ",
-        "and can have several modes, so the Laplace approximation can be badly wrong. Put it in `sr` instead, ",
-        "or integrate it analytically (for Gaussian outcomes, a dmnorm with the implied covariance).", call. = FALSE)
-    }
-  }
+  # 邊際化的離散索引節點（設定與合法性檢查在 ir_layer()）
+  mz <- lay$mz
   in_block <- function(kk) !is.null(mz) && kk %in% mz$block_decl
-  # 一個宣告要用的節點：一般只取 calc_nodes 裡的；邊際化區塊內全取（給定 z 時它們不再是常數）
-  # 不是資料、也不估計的隨機節點（例如資料裡的 NA）積分為 1，不算
-  keep_row <- ir$row_obs
-  keep_row[est_rows] <- TRUE
-  # 決定性列只留往下（經過隨機列也算）碰得到保留列的。其餘是生成量（例如 y_rep 的平均、事後的差值），
-  # 每次評估都算是白工；要它們的值時由 jaba_values() 在 IR 上算
-  kept_rows <- which(keep_row)
-  need_det <- logical(ir_n_rows(ir))
-  need_det[c(kept_rows, ir_ancestors(ir, kept_rows))] <- TRUE
+  keep_row <- lay$keep_row
+  need_det <- lay$need_det
+  # 一個宣告要用的列（ir_layer() 的 row_in_obj）
   decl_gids <- function(kk) {
     g <- ir_decl_rows(ir, kk)
-    if (decls[[kk]]$type != "stoch") return(g[need_det[g]])
-    if (!in_block(kk)) g <- g[calc[g]]
-    g[keep_row[g]]
+    g[lay$row_in_obj[g]]
   }
 
   lv <- link_vars(decls, exclude = c(vars_est, names(data)))
