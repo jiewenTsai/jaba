@@ -77,3 +77,17 @@ For the 2PL, a second importance-sampling run (40,000 draws, ESS 23,000, another
    - The Gaussian-only proposal was rejected. On eight schools, log τ has an exponential tail towards τ → 0. The Gaussian estimate was 0.1 too low (5 SE), and its Pareto k of 0.47 did not flag this. With the mixture, the Pareto k is 0.74, above the threshold of 0.57 for 200 draws, so the check says it is unreliable there.
    - With 200 draws the check catches errors of about 0.15 or more. The 0.06 of the 2PL needs more draws (`check_draws`).
 4. **Importance sampling with a t proposal works well for the 2PL.** It has ESS 5,600 out of 10,000 draws, and it took 55 s against 4.2 s for sparse level 3.
+5. **The SD error at d = 16 belongs to the grid itself**, not to the scaling or the inner layer.
+   - A finite-difference Hessian of the re-centred log posterior agrees with the AD Hessian within 0.1% in the implied SDs.
+   - The one-step and full inner Newton solves agree to 4 decimals, even 8 SD from the mode.
+   - The posterior's SDs are slightly larger than the Gaussian's (b[3]: 0.1068 against 0.1049), but the sparse grid gives smaller ones (0.1026).
+   - Randomized quasi-Monte Carlo importance sampling (Halton with a random shift), at the sparse grid's budget, was not better overall. On the 2PL its log p(y) and SDs were better but its means worse; on the GLMM with 120 points it was worse on every measure. It was not adopted.
+   - Instead, `quantiles = "sir"` now takes the means, SDs and quantiles from the importance sampler of `$checks` (10,000 draws, on `cores`).
+
+     | Model | SD error | Mean error (SD) | Time |
+     |---|---|---|---|
+     | 2PL | 2.8% | 0.027 | 62 s on 6 cores (ESS 7,270) |
+     | GLMM | 2.5% | 0.008 | 1.9 s |
+
+     The sparse grid's SD errors are 7.6% (2PL) and 9.6% (GLMM).
+   - Before this change, `jaba_draws(method = "sir")` evaluated its proposals serially (about 45 minutes for the 2PL), and `quantiles = "sir"` changed only the quantiles.

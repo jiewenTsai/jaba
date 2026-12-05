@@ -89,6 +89,23 @@ test_that("ELGM checks: gradient, scaled Hessian condition, log p(y) by importan
   expect_null(fit0$checks$is_log_ml)
 })
 
+test_that("quantiles = \"sir\" takes means, SDs and quantiles from importance sampling", {
+  dat <- eight_schools()
+  ref <- eight_reference(dat)
+  fit <- suppressWarnings(suppressMessages(jaba_elgm(eight_code, dat, k = 3, quantiles = "sir", sir_draws = 4000)))
+  s <- fit$summary
+  # 參考：暴力積分 E[mu] = 7.449、E[tau] = 6.324。k = 3 的格點平均是 7.460、6.257
+  expect_lt(abs(s$mean[s$par == "mu"] - ref$mu), 0.15)
+  expect_lt(abs(s$mean[s$par == "tau"] - ref$tau), 0.25)
+  expect_true(all(s$q025 < s$q500 & s$q500 < s$q975))
+  expect_equal(nrow(fit$is$x), 4000)
+  expect_equal(sum(fit$is$w), 1)
+  expect_match(fit$quantile_source, "importance sampling")
+  dr <- jaba_draws(fit, n = 500)
+  expect_equal(dim(dr), c(500L, 2L))
+  expect_true(is.finite(attr(dr, "pareto_k")))
+})
+
 test_that("pareto_k() matches loo::psis()", {
   # 參考值由 loo 2.10.1 的 psis(lw, r_eff = 1)$diagnostics$pareto_k 算出
   set.seed(11)

@@ -15,7 +15,8 @@ jaba_elgm(
   max_points = 1e+05,
   quantiles = c("skew", "marginal", "sir"),
   cores = 1L,
-  check_draws = 200
+  check_draws = 200,
+  sir_draws = 10000
 )
 }
 \arguments{
@@ -70,6 +71,9 @@ With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
 catches differences of about 0.15 or more; smaller grid errors (0.06 for a
 2PL with 16 outer parameters) need more draws.
 The draws use a fixed seed and leave the random-number state unchanged.}
+
+\item{sir_draws}{Number of importance-sampling draws for
+\code{quantiles = "sir"}.}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the
@@ -106,8 +110,16 @@ Means and SDs come from the grid nodes. Quantiles (\verb{quantiles =}):
 \code{"skew"} (default) uses the grid's mean, SD and skewness of each parameter
 on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
 \code{"marginal"} uses aghq's one-dimensional marginals (product grid only,
-about \code{d + 1} times the cost of the grid); \code{"sir"} uses 2,000 SIR draws
-from \code{jaba_draws()} (10,000 more objective evaluations).
+about \code{d + 1} times the cost of the grid); \code{"sir"} replaces the means, SDs
+and quantiles by importance sampling with \code{sir_draws} draws (one objective
+evaluation each; the sampler of \verb{$checks}), and prints the effective sample
+size and the Pareto k.
+
+With many outer parameters the grid's SDs can be too small: for a 2PL with
+16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8\%
+below importance sampling (\code{bench/elgm} in the source). Means were within
+0.03 SD. When intervals matter at large \code{d}, use \code{quantiles = "sir"}
+(with \code{cores}) or \code{jaba_mcmc()}.
 
 The summary is on the scale of \code{model$obj$par}: \code{log_par} variables appear
 as \code{log(v)}; \verb{$summary_orig} (also printed) gives them on the original

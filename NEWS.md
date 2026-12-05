@@ -26,6 +26,14 @@
   (a fixed-point iteration, Schilling & Bock, 2005). The unit structure is
   computed once, and one-dimensional units skip the per-unit loop. The 2PL with
   d = 16 and 3000 persons takes 8 s instead of 14.6 s, with log p(y) unchanged.
+- `jaba_elgm(quantiles = "sir")` now takes the means and SDs from importance
+  sampling too, not only the quantiles. It uses `sir_draws = 10000` draws,
+  evaluated on `cores`, with the sampler of `$checks`. With many outer
+  parameters the grid's SDs can be too small. For the 2PL with d = 16, sparse
+  levels 3 and 4 were up to 8% below importance sampling; with
+  `quantiles = "sir"` the error is 2.8%. `jaba_draws(method = "sir")` uses
+  the same sampler and gains `cores`. It returns the Pareto k as an
+  attribute, and it no longer evaluates its proposals one at a time.
 - `bench/elgm/` (not in the package): stage timing and grid accuracy against
   brute force, a product grid and importance sampling. Run it before claiming
   speed or accuracy. A central composite design (as in INLA) was tried there

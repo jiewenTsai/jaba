@@ -276,23 +276,23 @@ elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
 # 200 次抽樣、5 個種子的 RMSE（bench/elgm 的參考值）：eight schools 0.045、GLMM 0.025、2PL 0.050
 # （純常態：0.073、0.020、0.020）。Pareto k（PSIS 的診斷，Vehtari et al., 2024）小於
 # min(1 − 1 / log10(S), 0.7) 時估計可靠。不動使用者的亂數狀態（固定種子抽完再還原）
-is_check <- function(optres, n_draw = 200, cores = 1L, seed = 1, df = 6) {
+is_check <- function(optres, n_draw = 200, cores = 1L) {
   if (is.null(n_draw) || n_draw < 10) return(NULL)
+  is <- is_sample(optres, n_draw, cores = cores, seed = 1)
+  if (is.null(is)) return(NULL)
+  is[c("n_draw", "log_ml", "se", "pareto_k", "k_max", "ess")]
+}
+
+# 共用的重要性抽樣（$checks、quantiles = "sir"、jaba_draws(method = "sir")）。提案見 is_check() 的說明；
+# inflate 放大提案的變異數。seed = NULL 時用目前的亂數狀態（呼叫者自己設種子）。
+# 回傳 u 尺度的抽樣、log 權重（支撐外或 NaN 是 -Inf）、log p(y) 與 SE、Pareto k 與門檻、ESS
+is_sample <- function(optres, n_draw, cores = 1L, seed = NULL, df = 6, inflate = 1) {
   n_half <- ceiling(n_draw / 2)
   n_draw <- 2 * n_half
   d <- length(optres$mode)
-  l_mat <- tryCatch(t(chol(solve(optres$hessian))), error = function(e) NULL)
+  l_mat <- tryCatch(t(chol(solve(optres$hessian))) * sqrt(inflate), error = function(e) NULL)
   if (is.null(l_mat)) return(NULL)
-  genv <- globalenv()
-  old_seed <- if (exists(".Random.seed", envir = genv, inherits = FALSE)) get(".Random.seed", envir = genv) else NULL
-  on.exit({
-    if (is.null(old_seed)) {
-      if (exists(".Random.seed", envir = genv, inherits = FALSE)) rm(".Random.seed", envir = genv)
-    } else {
-      assign(".Random.seed", old_seed, envir = genv)
-    }
-  })
-  set.seed(seed)
+  local_seed(seed)
   z <- matrix(stats::rnorm(n_half * d), n_half)
   is_t <- seq_len(n_half) %% 2 == 0
   z[is_t, ] <- z[is_t, ] / sqrt(stats::rchisq(sum(is_t), df) / df)
@@ -316,11 +316,17 @@ is_check <- function(optres, n_draw = 200, cores = 1L, seed = 1, df = 6) {
   top <- max(lw)
   if (!is.finite(top)) return(NULL)
   w <- exp(lw - top)
-  log_ml <- top + log(mean(w))
   w_pair <- (w[seq_len(n_half)] + w[n_half + seq_len(n_half)]) / 2
-  list(n_draw = n_draw, log_ml = log_ml, se = stats::sd(w_pair) / sqrt(n_half) / mean(w_pair),
-    pareto_k = pareto_k(lw[is.finite(lw)]), k_max = min(1 - 1 / log10(n_draw), 0.7),
-    ess = sum(w)^2 / sum(w^2))
+  list(u = u, lw = lw, n_draw = n_draw, log_ml = top + log(mean(w)),
+    se = stats::sd(w_pair) / sqrt(n_half) / mean(w_pair), pareto_k = pareto_k(lw[is.finite(lw)]),
+    k_max = min(1 - 1 / log10(n_draw), 0.7), ess = sum(w)^2 / sum(w^2))
+}
+
+# 加權分位數（權重已正規化）：累積權重第一次到達 p 的值
+weighted_quantile <- function(x, w, probs) {
+  o <- order(x)
+  cw <- cumsum(w[o])
+  vapply(probs, \(p) x[o][min(which(cw >= p * cw[length(cw)]))], numeric(1))
 }
 
 # PSIS 的 Pareto k：最大的 M = min(0.2 S, 3 sqrt(S)) 個權重，超過門檻的部分配廣義 Pareto 分配
@@ -505,7 +511,7 @@ quad_nodes <- function(quad, d) {
 quantile_label <- function(quantiles, k) {
   if (k == 1) return(NULL)
   switch(quantiles, skew = "u-scale moments with a skewness correction (Cornish-Fisher)",
-    marginal = "aghq one-dimensional marginals", sir = "SIR draws")
+    marginal = "aghq one-dimensional marginals", sir = "importance sampling")
 }
 
 # 後驗摘要（原尺度）
@@ -649,12 +655,14 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #'   approximation on the unconstrained scale, mapped back (this is what EB
 #'   assumes).
 #' * `method = "sir"` (default for `jaba_elgm()` with `k > 1`): sampling
-#'   importance resampling. The
-#'   proposal is the Gaussian at the mode with covariance inflated by
-#'   `inflate`; the weights use the model's log posterior (inner layers already
-#'   integrated). `5 * n` proposals are drawn and `n` resampled; attribute
-#'   `ess` is the effective sample size of the `5 * n` weights, so it can
-#'   exceed `n`.
+#'   importance resampling. The proposal is centred at the mode with the
+#'   inverse Hessian, inflated by `inflate`, as an equal mixture of a Gaussian
+#'   and a t with 6 degrees of freedom, drawn in antithetic pairs (the same
+#'   sampler as the check in `$checks`). The weights use the model's log
+#'   posterior (inner layers already integrated). `5 * n` proposals are drawn
+#'   and `n` resampled; attribute `ess` is the effective sample size of the
+#'   `5 * n` weights, so it can exceed `n`, and attribute `pareto_k` the
+#'   Pareto k of the weights.
 #'
 #' Variables in `log_par` stay on the log scale and `pd_par` on the
 #' log-Cholesky scale, as in `model$obj$par`.
@@ -664,9 +672,11 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
 #' @param method `"auto"`, `"gaussian"` or `"sir"` (`jaba_elgm()` results only).
 #' @param inflate Variance inflation of the importance proposal.
 #' @param seed Random seed; the global RNG state is restored on exit.
+#' @param cores Evaluate the SIR proposals on this many cores
+#'   (`parallel::mclapply()`; not on Windows).
 #' @return A matrix, one row per draw.
 #' @export
-jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1) {
+jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), inflate = 1.5, seed = 1, cores = 1L) {
   check_bayes_result(x, "jaba_draws")
   if (!is.null(x$draws)) {
     if (!missing(n) || !missing(method)) warning("jaba_draws: `n` and `method` are ignored for jaba_mcmc() results")
@@ -679,32 +689,28 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
 
   tr <- outer_transform(x$model$lower, x$model$upper)
   d <- length(x$mode_u)
-  cov_u <- solve(x$optresults$hessian)
-  scale <- if (use_sir) sqrt(inflate) else 1
-  chol_cov <- chol(cov_u) * scale
-  n_prop <- if (use_sir) 5 * n else n
-  z <- matrix(stats::rnorm(n_prop * d), n_prop, d)
-  u_prop <- sweep(z %*% chol_cov, 2, x$mode_u, "+")
   ess <- NA_real_
+  k_hat <- NA_real_
   if (use_sir) {
-    ff <- outer_ff(x$model)$ff
-    log_target <- apply(u_prop, 1, ff$fn)
-    log_prop <- -0.5 * rowSums(z^2)
-    log_w <- log_target - log_prop
-    w <- exp(log_w - max(log_w[is.finite(log_w)]))
-    w[!is.finite(w)] <- 0
-    ess <- sum(w)^2 / sum(w^2)
-    if (ess < n / 10) {
-      warning(sprintf("jaba_draws: SIR effective sample size %.0f of %d proposals is low; the draws may be poor (try a larger `inflate`)",
-        ess, n_prop), call. = FALSE)
+    is <- is_sample(x$optresults, 5 * n, cores = cores, inflate = inflate)
+    if (is.null(is)) stop("jaba_draws: the importance weights are all zero or not finite", call. = FALSE)
+    ess <- is$ess
+    k_hat <- is$pareto_k
+    if (ess < n / 10 || isTRUE(k_hat > is$k_max)) {
+      warning(sprintf(paste0("jaba_draws: SIR effective sample size %.0f of %d proposals, Pareto k %.2f; the draws ",
+        "may be poor (check with jaba_mcmc())"), ess, is$n_draw, k_hat), call. = FALSE)
     }
-    pick <- sample.int(n_prop, n, replace = TRUE, prob = w)
-    u_prop <- u_prop[pick, , drop = FALSE]
+    pick <- sample.int(is$n_draw, n, replace = TRUE, prob = exp(is$lw - max(is$lw)))
+    u_prop <- is$u[pick, , drop = FALSE]
+  } else {
+    z <- matrix(stats::rnorm(n * d), n, d)
+    u_prop <- sweep(z %*% chol(solve(x$optresults$hessian)), 2, x$mode_u, "+")
   }
   out <- t(apply(u_prop, 1, tr$to_x))
   if (d == 1) out <- matrix(out, ncol = 1)
   colnames(out) <- outer_labels(x$model)
   attr(out, "ess") <- ess
+  attr(out, "pareto_k") <- k_hat
   out
 }
 

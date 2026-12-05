@@ -122,8 +122,16 @@ refreeze_adaptive <- function(model, par) {
 #' `"skew"` (default) uses the grid's mean, SD and skewness of each parameter
 #' on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
 #' `"marginal"` uses aghq's one-dimensional marginals (product grid only,
-#' about `d + 1` times the cost of the grid); `"sir"` uses 2,000 SIR draws
-#' from `jaba_draws()` (10,000 more objective evaluations).
+#' about `d + 1` times the cost of the grid); `"sir"` replaces the means, SDs
+#' and quantiles by importance sampling with `sir_draws` draws (one objective
+#' evaluation each; the sampler of `$checks`), and prints the effective sample
+#' size and the Pareto k.
+#'
+#' With many outer parameters the grid's SDs can be too small: for a 2PL with
+#' 16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8%
+#' below importance sampling (`bench/elgm` in the source). Means were within
+#' 0.03 SD. When intervals matter at large `d`, use `quantiles = "sir"`
+#' (with `cores`) or `jaba_mcmc()`.
 #'
 #' The summary is on the scale of `model$obj$par`: `log_par` variables appear
 #' as `log(v)`; `$summary_orig` (also printed) gives them on the original
@@ -144,6 +152,8 @@ refreeze_adaptive <- function(model, par) {
 #' @param max_points Refuse grids with more points than this.
 #' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
 #'   `"skew"`, `"marginal"` or `"sir"` (see Details).
+#' @param sir_draws Number of importance-sampling draws for
+#'   `quantiles = "sir"`.
 #' @param cores Evaluate the grid points on this many cores
 #'   (`parallel::mclapply()`; not on Windows). Worth it when one evaluation is
 #'   slow, for example a large `quadrature()` layer.
@@ -179,7 +189,7 @@ refreeze_adaptive <- function(model, par) {
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
                       control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir"),
-                      cores = 1L, check_draws = 200) {
+                      cores = 1L, check_draws = 200, sir_draws = 10000) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
   quantiles <- match.arg(quantiles)
@@ -209,15 +219,36 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
     quantiles = quantiles, cores = cores, check_draws = check_draws)
   out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
   if (quantiles == "sir" && k > 1) {
-    # SIR：每個提議點都要算一次目標函數（含內層），比格點本身貴很多
+    # 重要性抽樣（每個提案點都要算一次目標函數，比格點本身貴很多）：平均、SD 與分位數都用加權的抽樣，
+    # 摘要前後一致。d 大時格點的 SD 會偏小（2PL，d = 16，稀疏格點 level 3 與 4 都小 5 到 8%；bench/elgm），
+    # 重要性抽樣沒有這個偏誤
     t_sir <- proc.time()[["elapsed"]]
-    # SIR 的有效樣本數低時 jaba_draws() 會警告：分位數就不可靠，警告要讓使用者看到
-    dr <- jaba_draws(out, n = 2000, method = "sir")
+    is <- is_sample(out$optresults, sir_draws, cores = cores, seed = 1)
     out$sec <- out$sec + proc.time()[["elapsed"]] - t_sir
-    qs <- apply(dr, 2, stats::quantile, c(0.025, 0.5, 0.975))
-    out$summary$q025 <- qs[1, ]
-    out$summary$q500 <- qs[2, ]
-    out$summary$q975 <- qs[3, ]
+    if (is.null(is)) {
+      warning("jaba_elgm: the importance weights are all zero or not finite; the summary uses the grid", call. = FALSE)
+    } else {
+      tr <- outer_transform(out$model$lower, out$model$upper)
+      x_is <- t(apply(is$u, 1, tr$to_x))
+      if (ncol(is$u) == 1) x_is <- matrix(x_is, ncol = 1)
+      w <- exp(is$lw - max(is$lw))
+      w <- w / sum(w)
+      m <- colSums(w * x_is)
+      out$summary$mean <- m
+      out$summary$sd <- sqrt(pmax(colSums(w * x_is^2) - m^2, 0))
+      qs <- apply(x_is, 2, weighted_quantile, w = w, probs = c(0.025, 0.5, 0.975))
+      out$summary$q025 <- qs[1, ]
+      out$summary$q500 <- qs[2, ]
+      out$summary$q975 <- qs[3, ]
+      out$is <- list(x = x_is, w = w, n_draw = is$n_draw, ess = is$ess, pareto_k = is$pareto_k, k_max = is$k_max)
+      out$quantile_source <- sprintf(paste0("means, SDs and quantiles by importance sampling (%d draws, ESS %.0f, ",
+        "Pareto k %.2f)"), is$n_draw, is$ess, is$pareto_k)
+      if (isTRUE(is$pareto_k > is$k_max)) {
+        warning(sprintf(paste0("jaba_elgm: the importance weights have Pareto k %.2f (above %.2f), so the ",
+          "importance-sampling summary is not reliable; check with jaba_mcmc()"), is$pareto_k, is$k_max),
+          call. = FALSE)
+      }
+    }
   }
   out$summary_orig <- orig_scale_summary(out)
   out
@@ -234,6 +265,10 @@ orig_scale_summary <- function(x) {
     dr <- exp(x$draws[, is_log, drop = FALSE])
     m1 <- colMeans(dr)
     sd1 <- apply(dr, 2, stats::sd)
+  } else if (!is.null(x$is)) {
+    ex <- exp(x$is$x[, is_log, drop = FALSE])
+    m1 <- colSums(x$is$w * ex)
+    sd1 <- sqrt(pmax(colSums(x$is$w * ex^2) - m1^2, 0))
   } else if (isTRUE(x$k == 1)) {
     mu <- sm$mean[is_log]
     s2 <- sm$sd[is_log]^2
