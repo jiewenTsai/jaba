@@ -1,4 +1,4 @@
-# jaba 0.6.0 (development, branch own-ir)
+# jaba 0.6.0 (2026-12-05)
 
 ## jaba's own IR
 
