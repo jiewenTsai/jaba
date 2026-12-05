@@ -166,8 +166,9 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   prep_mode <- outer_ff(model, recentre = FALSE)
   tr <- prep$transform
   u0 <- tr$to_u(st$par)
-  opt <- stats::nlminb(u0, \(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u),
-    control = utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-12), control))
+  # 同 jaba_ml 的 outer_nlminb（精修與尺度差很多時的重跑），只是在無界的 u 尺度上
+  opt <- outer_nlminb(u0, \(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u), rep(-Inf, length(u0)),
+    rep(Inf, length(u0)), utils::modifyList(list(rel.tol = 1e-12), control), caller = "jaba_elgm")
   # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
   grad_mode <- max(abs(prep_mode$ff$gr(opt$par)))
   if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {

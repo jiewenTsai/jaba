@@ -394,3 +394,57 @@ test_that("fix() gives clear errors", {
     y ~ normal(0, 1) |> fix(1)
   }), dat), "`y` is in `data`, so fix\\(\\) does not apply")
 })
+
+test_that("statement order, design matrices, unused data and badly scaled data (stress-test findings)", {
+  set.seed(1)
+  n <- 120
+  x <- rnorm(n)
+  y <- 1 + 0.5 * x + rnorm(n, 0, 0.5)
+  ref <- as.numeric(logLik(lm(y ~ x)))
+  # 敘述順序不影響意思（BUGS 是宣告式的）
+  rev_mod <- jaba_model({
+    y ~ normal(mu, s)
+    mu <- b0 + b1 * x
+    s ~ half_normal(5)
+    b1 ~ normal(0, 10)
+    b0 ~ normal(0, 10)
+  })
+  expect_equal(as.numeric(logLik(jaba(rev_mod, data = list(y = y, x = x), method = "ml"))), ref, tolerance = 1e-7)
+  expect_error(dsl_to_bugs(jaba_model({
+    a <- b + 1
+    b <- a * 2
+    y ~ normal(a, 1)
+  }), list(y = y)), "cycle")
+  # X %*% beta 與 inprod(X[rows, ], beta)：彙總函數裡的名稱是整個向量
+  X <- cbind(1, x, x^2)
+  ref_q <- as.numeric(logLik(lm(y ~ x + I(x^2))))
+  mm <- jaba_model({
+    beta ~ normal(0, 10, dim = 3)
+    s ~ half_normal(5)
+    y ~ normal(X %*% beta, s)
+  })
+  expect_match(vapply(as.list(dsl_to_bugs(mm, list(y = y, X = X))$code)[-1], deparse1, ""), all = FALSE,
+    "inprod(X[X_row[i], 1L:3L], beta[1L:3L])",
+    fixed = TRUE)
+  expect_equal(as.numeric(logLik(jaba(mm, data = list(y = y, X = X), method = "ml"))), ref_q, tolerance = 1e-7)
+  ip <- jaba_model({
+    beta ~ normal(0, 10, dim = 3)
+    s ~ half_normal(5)
+    y ~ normal(inprod(X[obs, ], beta), s)
+  })
+  expect_equal(as.numeric(logLik(jaba(ip, data = list(y = y, X = X, obs = seq_len(n)), method = "ml"))), ref_q,
+    tolerance = 1e-7)
+  # 用不到的資料（含文字欄）不往下傳；空的模式給清楚的錯誤
+  lm_mod <- jaba_model({
+    b0 ~ normal(0, 10)
+    b1 ~ normal(0, 10)
+    s ~ half_normal(5)
+    y ~ normal(b0 + b1 * x, s)
+  })
+  expect_equal(as.numeric(logLik(jaba(lm_mod, data = list(y = y, x = x, note = letters), method = "ml"))), ref,
+    tolerance = 1e-7)
+  expect_error(dsl_to_bugs(jaba_model({}), list(y = y)), "no statements")
+  # 尺度差很多（y 以萬為單位）：nlminb 停在 singular convergence 時用 Hessian 對角線給 scale 重跑
+  big <- jaba(lm_mod, data = list(y = y * 1e4, x = x), method = "ml")
+  expect_equal(as.numeric(logLik(big)), as.numeric(logLik(lm(I(y * 1e4) ~ x))), tolerance = 1e-9)
+})

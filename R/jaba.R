@@ -168,6 +168,10 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
     source_info <- list(type = "dsl", bugs = tr$code)
     code <- tr$code
+    # 翻好的碼用不到的資料（長度只用在 dim = 的數、資料框裡多的欄）不往下傳
+    used <- all.names(code)
+    data <- data[names(data) %in% used]
+    constants <- constants[names(constants) %in% used]
     # fix()：固定的元素用 inits 給值，map 讓它們不估計；其餘元素照常（沒給 inits 時從先驗取起始值）
     for (v in names(tr$fix)) {
       fv <- tr$fix[[v]]
@@ -575,6 +579,28 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
       # 第一輪沒收斂（例如到 iter.max）而第二輪收斂時報 0，否則照第一輪
       opt2$convergence <- if (opt$convergence != 0 && refine_code == 0) 0L else opt$convergence
       opt <- opt2
+    }
+  }
+  # 參數的尺度差很多時（例如 y 以萬為單位，sigma 約 1e4），nlminb 常停在 singular / false convergence，
+  # 梯度的絕對值又小到看起來像收斂。用 Hessian 對角線（梯度的差分）給 nlminb 的 scale，從停下的地方再跑一次
+  if (grepl("singular|false", opt$message %||% "") && length(par) <= 200) {
+    hd <- vapply(seq_along(opt$par), \(j) {
+      h <- 1e-5 * max(1, abs(opt$par[j]))
+      xp <- opt$par
+      xm <- opt$par
+      xp[j] <- xp[j] + h
+      xm[j] <- xm[j] - h
+      (gr(xp)[j] - gr(xm)[j]) / (2 * h)
+    }, numeric(1))
+    sc <- sqrt(abs(hd))
+    if (all(is.finite(sc)) && all(sc > 0)) {
+      ctrl$rel.tol <- 1e-12
+      opt3 <- tryCatch(quiet_nan(stats::nlminb(opt$par, fn, gr, scale = sc, lower = lower, upper = upper,
+        control = ctrl)), error = function(e) list(objective = NA_real_))
+      if (is.finite(opt3$objective) && opt3$objective <= opt$objective) {
+        opt3$convergence <- if (grepl("singular|false", opt3$message %||% "")) opt$convergence else 0L
+        opt <- opt3
+      }
     }
   }
   opt$n_nan_eval <- n_nan_eval

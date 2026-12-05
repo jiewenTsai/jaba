@@ -321,6 +321,8 @@ dsl_rows <- function(e, dims, in_red = FALSE) {
     v <- as.character(e)
     d <- dsl_dims_of(v, dims)
     if (length(d) > 1) stop(sprintf("jaba_model: `%s` is a matrix; index it, as in %s[rows, 1]", v, v), call. = FALSE)
+    # 彙總函數裡的名稱是整個向量（sum(w)、inprod(X[rows, ], beta)），不隨列變
+    if (in_red) return(1L)
     return(as.integer(d))
   }
   if (!is.call(e)) return(1L)
@@ -346,16 +348,24 @@ dsl_rows <- function(e, dims, in_red = FALSE) {
   dsl_common(vapply(as.list(e)[-1], dsl_rows, integer(1), dims = dims, in_red = red), e)
 }
 
-# n 列的敘述：長度 n 的名稱加上 [i]，索引式裡也一樣（a[item] → a[item[i]]）
-dsl_index <- function(e, dims, n, i) {
-  if (is.call(e) && identical(e[[1]], as.name("[")) && is.name(e[[2]])) {
+# n 列的敘述：長度 n 的名稱加上 [i]，索引式裡也一樣（a[item] → a[item[i]]）。
+# 彙總函數裡（in_red）的名稱是整個向量：w → w[1:K]
+dsl_index <- function(e, dims, n, i, in_red = FALSE) {
+  if (in_red && is.name(e)) {
+    k <- dims[[as.character(e)]]
+    if (length(k) == 1 && k > 1L) return(call("[", e, call(":", 1L, as.integer(k))))
+  }
+  is_br <- is.call(e) && identical(e[[1]], as.name("["))
+  if (is_br && is.name(e[[2]])) {
     d <- dims[[as.character(e[[2]])]]
     for (k in seq_along(e)[-(1:2)]) {
       if (dsl_is_empty(e[[k]]) && length(d) == length(e) - 2) e[[k]] <- call(":", 1L, as.integer(d[k - 2]))
     }
   }
+  # 索引式本身不在彙總裡（X[X_row, ] 的 X_row 照列加 [i]）
+  red <- !is_br && (in_red || (is.call(e) && is.name(e[[1]]) && as.character(e[[1]]) %in% dsl_reducers))
   if (n == 1L) {
-    if (is.call(e)) for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i)
+    if (is.call(e)) for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i, red)
     return(e)
   }
   if (is.name(e)) {
@@ -367,14 +377,53 @@ dsl_index <- function(e, dims, n, i) {
       paste(k, collapse = " x "), n, v), call. = FALSE)
   }
   if (!is.call(e)) return(e)
-  if (identical(e[[1]], as.name("["))) {
+  if (is_br) {
     for (k in seq_along(e)[-(1:2)]) {
       if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i)
     }
     return(e)
   }
-  for (k in seq_along(e)[-1]) e[[k]] <- dsl_index(e[[k]], dims, n, i)
+  for (k in seq_along(e)[-1]) e[[k]] <- dsl_index(e[[k]], dims, n, i, red)
   e
+}
+
+# X %*% beta（X 是 n × p 的矩陣名稱、beta 是長度 p 的向量）→ 每列 inprod(X[X_row, ], beta)，
+# X_row = 1:n 是加進常數的列編號
+dsl_matmul <- function(e, ctx) {
+  if (!is.call(e)) return(e)
+  for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_matmul(e[[k]], ctx)
+  if (!identical(e[[1]], as.name("%*%"))) return(e)
+  a <- e[[2]]
+  d <- if (is.name(a)) ctx$dims[[as.character(a)]]
+  if (length(d) != 2) {
+    stop("jaba_model: write a matrix product as X %*% beta with a matrix name X: ", deparse1(e), call. = FALSE)
+  }
+  rn <- dsl_new_name(ctx, paste0(as.character(a), "_row"))
+  ctx$constants[[rn]] <- seq_len(d[1])
+  ctx$dims[[rn]] <- as.integer(d[1])
+  call("inprod", as.call(list(as.name("["), a, as.name(rn), quote(expr = ))), e[[3]])
+}
+
+# 敘述依相依關係排序（BUGS 是宣告式的，順序不影響意思）：原本順序可行就不動；有循環就報錯
+dsl_order <- function(stmts) {
+  nms <- vapply(stmts, `[[`, character(1), "name")
+  deps <- lapply(stmts, \(s) {
+    parts <- c(list(s$value, s$dim, s$fix), s$args, s$censor, s$method$args)
+    v <- unique(unlist(lapply(parts, \(p) if (is.null(p)) character(0) else all.vars(p))))
+    setdiff(intersect(v, nms), s$name)
+  })
+  placed <- logical(length(stmts))
+  ord <- integer(0)
+  while (length(ord) < length(stmts)) {
+    ready <- which(!placed & vapply(deps, \(d) all(d %in% nms[placed]), logical(1)))
+    if (length(ready) == 0) {
+      stop("jaba_model: these statements depend on each other in a cycle: ", paste(nms[!placed], collapse = ", "),
+        call. = FALSE)
+    }
+    placed[ready[1]] <- TRUE
+    ord <- c(ord, ready[1])
+  }
+  stmts[ord]
 }
 
 # 只用到資料的式子（rep(1, K)、diag(2)）：先算出來，存成常數 <敘述名稱>_<引數名稱>
@@ -684,10 +733,13 @@ dsl_censor <- function(s, ctx, iv, y) {
 dsl_to_bugs <- function(model, data) {
   body <- model$expr
   if (!is.call(body) || !identical(body[[1]], as.name("{"))) stop("jaba_model: write the model as a { ... } block", call. = FALSE)
+  if (length(body) < 2) stop("jaba_model: the model has no statements", call. = FALSE)
   stmts <- lapply(as.list(body)[-1], dsl_statement)
   defined <- vapply(stmts, `[[`, character(1), "name")
   dup <- unique(defined[duplicated(defined)])
   if (length(dup) > 0) stop("jaba_model: defined more than once: ", paste(dup, collapse = ", "), call. = FALSE)
+  stmts <- dsl_order(stmts)
+  defined <- vapply(stmts, `[[`, character(1), "name")
   # 迴圈變數：不和任何名稱重複
   taken <- c(all.names(body), names(data))
   free <- Filter(\(v) !v %in% taken, c("i", "j", "t", "k", "l", paste0("i", 1:100)))
@@ -706,6 +758,8 @@ dsl_to_bugs <- function(model, data) {
   overrides <- list()
   for (s in stmts) {
     if (s$kind == "stoch") s$kind <- if (is.null(data[[s$name]])) "unknown" else "obs"
+    if (!is.null(s$value)) s$value <- dsl_matmul(s$value, ctx)
+    if (!is.null(s$args)) s$args <- lapply(s$args, dsl_matmul, ctx = ctx)
     if (identical(s$dist, "loglik")) {
       if (s$kind != "obs") stop(sprintf("jaba_model: loglik() is for observed data; give `%s` in `data`", s$name), call. = FALSE)
       # 式子裡的 y 指資料本身：換成一份常數，避免宣告引用自己
