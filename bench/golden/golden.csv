@@ -143,6 +143,7 @@
 "test-l3-bayes.R","sparse grid size bounds mvQuad's count and large product grids are refused",1,1,60.9912910785487,60.6531993718532
 "test-l3-bayes.R","AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-uniform: logit)",1,1,18.3561556874534,18.3850250187029
 "test-l3-bayes.R","AGHQ is accurate on transformed scales (Poisson-gamma: log; binomial-uniform: logit)",2,1,1.42836536207404,1.46981759981168
+"test-l3-elgm-checks.R","eight schools: the tail probe flags log(tau) and not mu",1,2,39.3481933216941,39.3621540497674
 "test-l3-extensions.R","jaba_register adds a deterministic function and a density",1,1,4.42575413281869,4.38861845281869
 "test-l3-extensions.R","jaba_register adds a deterministic function and a density",2,1,9.57953882816228,9.56950614594632
 "test-l3-extensions.R","SIR draws from jaba_elgm reproduce a skewed conjugate posterior",1,1,6.69314718055995,6.69344818306496

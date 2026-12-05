@@ -284,8 +284,12 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
-  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode)
+  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode, outer_labels(model))
   checks$hess_fixed <- hc$n_fixed
+  # 順序敏感度（E47，見 elgm_checks.R）：格點不大時反轉參數順序再算一次 log p(y)
+  if (d >= 2 && k > 1 && checks$n_nodes <= 500) {
+    checks$order_change <- order_check(optres, k, basegrid, cores) - log_ml
+  }
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
@@ -293,14 +297,14 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
     optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
     convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid, quantiles),
-    quantile_source = quantile_label(quantiles, k), checks = checks, sec = sec),
+    quantile_source = quantile_label(quantiles, k), quantiles = quantiles, checks = checks, sec = sec),
     class = "jaba_bayes")
 }
 
 # ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用重要性抽樣另外估一次 log p(y)。
 # 以前用較粗的格點比較（k − 2 或 level − 1），但兩個格點的誤差大部分相同，d 大時會低估：
 # 2PL（d = 16）level 3 對 level 2 差 0.0035，實際誤差 0.06（bench/elgm）。重要性抽樣的誤差和格點無關
-elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200, nu_mode = NA_real_) {
+elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200, nu_mode = NA_real_, labels = NULL) {
   # 尺度化（對角變 1）後的條件數：和參數的單位無關，大代表某些參數的組合幾乎沒有資訊（接近不可辨識）
   h <- optres$hessian
   dh <- sqrt(abs(diag(h)))
@@ -312,6 +316,9 @@ elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200, nu_mo
   # weight_cancel：稀疏格點的相消比 Σ|w p| / Σ w p（乘積格點是 1），見 grid_normalize()
   out <- list(max_grad = grad_mode, newton_decrement = nu_mode, hess_cond = cond,
     n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw), weight_cancel = quad$cancel %||% 1)
+  # 尾巴探測（E45，見 elgm_checks.R）：4d 次求值
+  tp <- tryCatch(tail_probe(optres, labels), error = function(e) NULL)
+  if (!is.null(tp)) out <- c(out, list(tail_ratio = tp$ratio, tail_flagged = tp$flagged))
   if (is.null(is)) return(out)
   c(out, list(is_draws = is$n_draw, is_log_ml = is$log_ml, is_se = is$se, pareto_k = is$pareto_k,
     pareto_k_max = is$k_max, is_ess = is$ess, log_ml_change = log_ml - is$log_ml))
@@ -866,11 +873,15 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   ck <- x$checks
   if (!is.null(ck)) {
+    # E6：hess_cond 是縮放後 Hessian 的特徵值「比」；Skrondal (§5.2.5) 的條件數是比的平方根，兩個都印
     cat(sprintf(paste0("  checks: distance to the mode %.2g joint SEs (Newton decrement; max |gradient| %.2g); ",
-      "scaled Hessian condition number %.3g\n"), ck$newton_decrement %||% NA_real_, ck$max_grad, ck$hess_cond))
+      "scaled Hessian eigenvalue ratio %.3g (square root %.3g)\n"), ck$newton_decrement %||% NA_real_, ck$max_grad,
+      ck$hess_cond, sqrt(ck$hess_cond)))
     if (!is.null(ck$pareto_k)) {
+      # E46：格點與 IS 的差以 IS 的 SE 為單位（z 分數）。SE 只在 Pareto k 低於門檻時可信
       cat(sprintf(paste0("  importance sampling (%d draws at the mode): log p(y) %.4f (SE %.2g), the grid ",
-        "differs by %.3g; Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change, ck$pareto_k))
+        "differs by %.3g (%.1f SE); Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change,
+        ck$log_ml_change / ck$is_se, ck$pareto_k))
       if (isTRUE(ck$pareto_k > ck$pareto_k_max)) {
         cat(sprintf(paste0("  note: Pareto k is above %.2f, so the importance-sampling check is not reliable: the ",
           "posterior is far from Gaussian (check with jaba_mcmc())\n"), ck$pareto_k_max))
@@ -889,6 +900,17 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
         "and quantiles from the nodes may be off. Use quantiles = \"sir\" or jaba_draws(method = \"sir\")\n"),
         ck$weight_cancel))
     }
+  }
+  # E45：尾巴探測標出的參數。k 小時 GH 只對「高斯乘低次多項式」精確，分位數在這些軸上最不準
+  if (length(ck$tail_flagged) > 0) {
+    cat(sprintf(paste0("  note: the log posterior is not Gaussian 2-3 SDs from the mode along %s (see ",
+      "$checks$tail_ratio)%s\n"), paste(ck$tail_flagged, collapse = ", "),
+      if (isTRUE(x$k <= 5) && !isTRUE(x$quantiles == "sir")) "; consider quantiles = \"sir\"" else ""))
+  }
+  # E47：反轉參數順序後 log p(y) 變得比 IS 的 SE 還多
+  if (is.numeric(ck$order_change) && isTRUE(abs(ck$order_change) > (ck$is_se %||% 0.01))) {
+    cat(sprintf(paste0("  note: reversing the order of the parameters changes log p(y) by %.3g (the grid is placed ",
+      "by a Cholesky factor, so it depends on the order); use a larger k\n"), ck$order_change))
   }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {

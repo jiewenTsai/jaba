@@ -166,15 +166,25 @@ refreeze_adaptive <- function(model, par) {
 #' quadrature of the latent variables is re-placed at the unconstrained mode
 #' before the grid is built.
 #'
-#' `$checks` (also printed) holds the largest gradient at the mode, the
-#' condition number of the scaled Hessian (large values mean a nearly
-#' unidentified combination of parameters), the number of grid points with a
-#' non-finite log posterior, and a separate estimate of log p(y) by importance
+#' `$checks` (also printed) holds the distance to the mode in joint standard
+#' errors (`newton_decrement`) and the largest gradient there; `hess_cond`,
+#' the ratio of the largest to the smallest eigenvalue of the Hessian scaled
+#' to unit diagonal (large values mean a nearly unidentified combination of
+#' parameters; the condition number in Skrondal and Rabe-Hesketh's sense is
+#' its square root, also printed); the number of grid points with a
+#' non-finite log posterior; `tail_ratio`, the drop of the log posterior 2 and
+#' 3 SDs either side of the mode along each parameter (the others at their
+#' conditional modes), divided by the Gaussian drop z^2 / 2, with the
+#' parameters outside 0.7 to 1.4 in `tail_flagged`; for grids of up to 500
+#' points with d >= 2, `order_change`, the change in log p(y) when the
+#' parameters are taken in reverse order (the grid is placed by a Cholesky
+#' factor, so it depends on the order; 0 for a Gaussian posterior); and a
+#' separate estimate of log p(y) by importance
 #' sampling: `check_draws` draws at the mode, scaled by the inverse Hessian,
 #' from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
 #' antithetic pairs. It reports the estimate, its SE, the
-#' difference from the grid (`$log_ml_change`) and the Pareto k of the weights
-#' (Vehtari et al., 2024). The estimate is reliable when k is below
+#' difference from the grid (`$log_ml_change`, printed also in SEs) and the
+#' Pareto k of the weights (Vehtari et al., 2024). The estimate is reliable when k is below
 #' `min(1 - 1 / log10(check_draws), 0.7)`. When the grid differs from it by
 #' more than 0.1 (and 3 SE), use a larger `k` or check with `jaba_mcmc()`.
 #' With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
