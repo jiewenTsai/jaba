@@ -52,6 +52,9 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   # adaptive 的配適：格點用建模時的 Laplace 目標函數（atomic 版的目標函數裡沒有 sr 參數）
   model_lap <- model
   if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
+  # 學生巢套在學校、學校的乘積格點太大時：巢狀求積（nested.R，doc2 E63）
+  ns <- use_nested(model_lap, q, max_points)
+  if (!is.null(ns)) return(nested_casewise(fit, model_lap, q, ns, max_points))
   g <- unit_grid(model_lap, fit$par, q, max_points, "jaba_casewise")
   n_unit <- g$n_unit
   note_fallback(g$n_fallback, "jaba_casewise")
@@ -61,8 +64,24 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
 
-  # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
-  # 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
+  ipc <- ipc_of(fit, scores, labels)
+
+  post <- pt$post
+  u_mat <- g$u_mat
+  elem_unit <- g$ul$elem_unit
+  eap <- rowSums(post[elem_unit, , drop = FALSE] * u_mat)
+  post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
+  names(eap) <- names(post_sd) <- g$ul$elem_name
+  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
+  list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
+    loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
+    post_sd = post_sd, latent_moments = lm, units = unit_table(g$ul), q = q)
+}
+
+# IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
+# 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
+ipc_of <- function(fit, scores, labels) {
+  n_unit <- nrow(scores)
   cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
   cov <- unname(cov)
   ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
@@ -76,17 +95,26 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
       if (length(fit$par) - length(ok) == 1) "its" else "their"), call. = FALSE)
   }
   colnames(ipc) <- labels
+  ipc
+}
 
-  post <- pt$post
-  u_mat <- g$u_mat
-  elem_unit <- g$ul$elem_unit
-  eap <- rowSums(post[elem_unit, , drop = FALSE] * u_mat)
-  post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
-  names(eap) <- names(post_sd) <- g$ul$elem_name
-  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
-  list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
-    loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
-    post_sd = post_sd, latent_moments = lm, units = unit_table(g$ul), q = q)
+# jaba_casewise() 的巢狀版：單位是學校，對數概似與 score 來自巢狀求積（nested.R）。
+# EAP 與潛在動差不在這裡算（eap、post_sd、latent_moments 是 NULL）
+nested_casewise <- function(fit, model, q, ns, max_points) {
+  g <- nested_grid(model, fit$par, q, ns, max_points)
+  note_fallback(g$n_fallback, "jaba_casewise")
+  nt <- nested_tape(g, fit$par)
+  n_unit <- g$n_top
+  sc <- nt$tape$jacobian(fit$par)
+  labels <- outer_labels(fit$model)
+  scores <- sc[seq_len(n_unit), , drop = FALSE]
+  colnames(scores) <- labels
+  ll <- nt$ll
+  list(loglik = ll[seq_len(n_unit)], loglik_other = ll[n_unit + 1], loglik_total = sum(ll), loglik_fit = -fit$nll,
+    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels), eap = NULL, post_sd = NULL,
+    latent_moments = NULL, units = unit_table(ns$ul_top), q = q, nested = TRUE,
+    sub_units = data.frame(node = ns$ul_sub$elem_name, sub_unit = ns$ul_sub$elem_unit,
+      unit = ns$sub_top[ns$ul_sub$elem_unit]))
 }
 
 # PX 型的潛在動差診斷（doc2 E56；Schilling & Bock, 2005, 式 20–21）。
@@ -327,12 +355,22 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   }
   par <- if (is.null(start)) model$obj$par else start
   names(par) <- names(model$obj$par)
+  # 學生巢套在學校、學校的乘積格點太大時：巢狀求積（nested.R，doc2 E63）。單位是學校
+  ns <- use_nested(model, q, 2000)
+  make_grid <- function(par) {
+    if (is.null(ns)) return(unit_grid(model, par, q, 2000, "jaba_ml"))
+    g <- nested_grid(model, par, q, ns)
+    g$n_unit <- g$n_top
+    g$ul <- ns$ul_top
+    g
+  }
+  make_tape <- function(g, par, w) if (is.null(ns)) weighted_tape(g, par, w) else nested_weighted_tape(g, par, w)
   prev <- Inf
   path <- numeric()
   for (r in seq_len(max_rounds)) {
-    g <- unit_grid(model, par, q, 2000, "jaba_ml")
+    g <- make_grid(par)
     if (r == 1) weights <- check_unit_weights(weights, g)
-    tp <- weighted_tape(g, par, weights)
+    tp <- make_tape(g, par, weights)
     fn <- function(x) as.numeric(tp(x))
     gr <- function(x) as.numeric(tp$jacobian(x))
     opt <- outer_nlminb(par, fn, gr, model$lower, model$upper, control, refine = FALSE)
@@ -352,8 +390,8 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   }
   # 最後一輪：中心放在估計值，在這組格點上再最佳化一次，擬概似、梯度、Hessian 與 score 都用同一組格點
   # （換了格點而不重新最佳化，梯度就不是 0）
-  g <- unit_grid(model, par, q, 2000, "jaba_ml")
-  tp <- weighted_tape(g, par, weights)
+  g <- make_grid(par)
+  tp <- make_tape(g, par, weights)
   fn <- function(x) as.numeric(tp(x))
   gr <- function(x) as.numeric(tp$jacobian(x))
   opt_f <- tryCatch(outer_nlminb(par, fn, gr, model$lower, model$upper, control), error = function(e) NULL)
@@ -366,10 +404,16 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   nll <- as.numeric(tp(par))
   h <- tp$jacfun()$jacobian(par)
   h <- (h + t(h)) / 2
-  pt <- unit_post(g, par)
-  sc <- unit_scores(g, par, pt$post)[seq_len(g$n_unit), , drop = FALSE]
-  # 不屬於任何單位的資料（權重 1）：沒有逐單位的 score，用它自己的資訊矩陣（模式正確時 = score 的外積）
-  other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
+  if (is.null(ns)) {
+    pt <- unit_post(g, par)
+    sc <- unit_scores(g, par, pt$post)[seq_len(g$n_unit), , drop = FALSE]
+    # 不屬於任何單位的資料（權重 1）：沒有逐單位的 score，用它自己的資訊矩陣（模式正確時 = score 的外積）
+    other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
+  } else {
+    nt <- nested_tape(g, par)
+    sc <- nt$tape$jacobian(par)[seq_len(g$n_unit), , drop = FALSE]
+    other_tape <- nested_weighted_tape(g, par, numeric(g$n_unit))
+  }
   h_other <- other_tape$jacfun()$jacobian(par)
   meat <- crossprod(sc * weights) + (h_other + t(h_other)) / 2
   # 停在界限上的參數：當成固定在估計值，其餘參數照常算（和未加權的 summary() 相同）

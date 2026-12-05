@@ -201,6 +201,13 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
   }
   if (is.character(code)) code <- bugs_text_to_code(code)
+  # BUGS 碼裡的 cut(x)（WinBUGS／OpenBUGS）：x 的每一處使用都包了 cut() 時，同內嵌語法的 |> cut()（doc3 §4.5）
+  if (is.call(code) && bugs_has_cut(code)) {
+    if (length(c(fixed, random, sr, marginalize)) > 0) {
+      stop("jaba: with cut() in BUGS code, choose the integration with `latent =`", call. = FALSE)
+    }
+    return(jaba_cut(code, data, constants, inits, method, est_args, silent, build = list(latent = latent)))
+  }
   if (inherits(code, "jaba_bugs")) {
     spec <- code
     source_info <- spec$source

@@ -130,7 +130,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
   # 程式行。unit_gid（每個圖節點所屬的單位，NA 是不屬於任何單位）給了時是逐單位模式：
   # 密度加進長度 n_unit + 1 的 .llu（最後一格放不屬於任何單位的項），給 jaba_casewise() 用
-  gen_lines <- function(unit_gid = NULL, n_unit = 0) {
+  gen_lines <- function(unit_gid = NULL, n_unit = 0, target = cenv) {
     unit_mode <- !is.null(unit_gid)
     if (unit_mode) unit_gid[is.na(unit_gid)] <- n_unit + 1
     unit_matrix <- function(g) Matrix::sparseMatrix(i = unit_gid[g], j = seq_along(g), x = 1,
@@ -160,15 +160,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       if (blk) value <- subst_marg(value, mz)
       is_dcat <- identical(d$dist, "dcat")
       dcat_dens <- NULL
-      if (single && is_dcat && all(ir$row_obs[gids])) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
+      if (single && is_dcat && all(ir$row_obs[gids])) dcat_dens <- dcat_vec_dens(d, value, target, dcat_sum_one)
       # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
       is_ord <- d$dist %in% names(vec_cols_args)
-      if (single && is_ord && all(ir$row_obs[gids])) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
-      st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
+      if (single && is_ord && all(ir$row_obs[gids])) dcat_dens <- ordlogit_vec_dens(d, value, target)
+      st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), target)
       value_parts <- if (!is.null(dcat_dens)) {
         if (is_ord) as.list(dcat_dens)[-1] else list(dcat_dens)
       } else if (d$type == "stoch") as.list(value)[-1] else list(value)
-      value_parts <- lapply(value_parts, expand_ranges, env = cenv)
+      value_parts <- lapply(value_parts, expand_ranges, env = target)
       parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
         expr_vectorizable(d$lhs)
       vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
@@ -189,7 +189,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           um <- d$grid[rows_all[lev_plan == lev], , drop = FALSE]
           for (ix in idx_names) {
             cname <- sprintf(".i%d_%s_L%d", k, ix, lev)
-            assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+            assign(cname, as.integer(um[, index_col(d, ix)]), envir = target)
             sub[[ix]] <- as.name(cname)
           }
           line <- c(line, paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " "))
@@ -202,7 +202,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           um <- d$grid[rows, , drop = FALSE]
           for (ix in idx_names) {
             cname <- sprintf(".i%d_%s", k, ix)
-            assign(cname, as.integer(um[, index_col(d, ix)]), envir = cenv)
+            assign(cname, as.integer(um[, index_col(d, ix)]), envir = target)
             sub[[ix]] <- as.name(cname)
           }
         }
@@ -210,11 +210,11 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           # 第 r 個節點屬於第 label 組：n_grp × n_rows 的 0/1 稀疏矩陣
           grp_mat <- Matrix::sparseMatrix(i = mz$label[gids], j = seq_along(gids), x = 1,
             dims = c(mz$n_grp, length(gids)))
-          assign(g_name, grp_mat, envir = cenv)
+          assign(g_name, grp_mat, envir = target)
         }
-        if (!blk && unit_mode && d$type == "stoch") assign(g_name, unit_matrix(gids), envir = cenv)
+        if (!blk && unit_mode && d$type == "stoch") assign(g_name, unit_matrix(gids), envir = target)
         line <- paste(deparse(vectorize_expr(st, sub), width.cutoff = 500), collapse = " ")
-      } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids - ir$gid0[k], cenv))) {
+      } else if (!is.null(mvn <- if (single && d$type == "stoch") mvn_group_plan(d, value, gids - ir$gid0[k], target))) {
         # 多變量常態分組：參數式子相同的列一次算
         n_vec <- n_vec + 1
         ukeys <- unique(mvn$keys)
@@ -224,7 +224,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           pl <- mvn$plan[members]
           xi <- do.call(rbind, lapply(pl, \(pp) as.matrix(expand.grid(pp$x_idx))))
           xi_name <- sprintf(".xi%d_%d", k, gi)
-          assign(xi_name, if (ncol(xi) == 1) xi[, 1] else xi, envir = cenv)
+          assign(xi_name, if (ncol(xi) == 1) xi[, 1] else xi, envir = target)
           x_mat <- sprintf("matrix(%s[%s], ncol = %dL, byrow = TRUE)", deparse(mvn$var), xi_name, mvn$dim_x)
           arg_txt <- vapply(pl[[1]]$args, \(a) paste(deparse(a, width.cutoff = 500), collapse = " "), character(1))
           dens <- sprintf(".d_dmnorm_rows(x = %s, %s)", x_mat,
@@ -232,11 +232,11 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           if (blk) {
             gname_g <- sprintf(".G%d_%d", k, gi)
             assign(gname_g, Matrix::sparseMatrix(i = mz$label[gids[members]], j = seq_along(members), x = 1,
-              dims = c(mz$n_grp, length(members))), envir = cenv)
+              dims = c(mz$n_grp, length(members))), envir = target)
             line <- c(line, sprintf(".lzk <- .lzk + as.vector(%s %%*%% %s)", gname_g, dens))
           } else if (unit_mode) {
             uname_g <- sprintf(".U%d_%d", k, gi)
-            assign(uname_g, unit_matrix(gids[members]), envir = cenv)
+            assign(uname_g, unit_matrix(gids[members]), envir = target)
             line <- c(line, sprintf(".llu <- .llu + as.vector(%s %%*%% %s)", uname_g, dens))
           } else {
             line <- c(line, sprintf(".ll <- .ll + sum(%s)", dens))
@@ -255,12 +255,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         if (blk) tab$grp <- mz$label[tab$gid]
         if (unit_mode) tab$unit <- unit_gid[tab$gid]
         tname <- sprintf(".rows%d", ci)
-        assign(tname, tab, envir = cenv)
+        assign(tname, tab, envir = target)
         branch <- vapply(comp, \(kk) {
           dd <- decls[[kk]]
           inames <- decl_index_names(dd)
           set_idx <- vapply(inames, \(ix) sprintf("%s <- .um%d[.r, %dL]", ix, kk, index_col(dd, ix)), character(1))
-          if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$grid, envir = cenv)
+          if (length(inames) > 0) assign(sprintf(".um%d", kk), dd$grid, envir = target)
           body <- paste(c(set_idx, paste(deparse(stmt_row(dd, if (blk) "grp_row" else if (unit_mode) "unit_row" else "ll"), width.cutoff = 500),
             collapse = " ")), collapse = "; ")
           sprintf("if (.k == %dL) { %s }", kk, body)
@@ -273,14 +273,14 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
 
     # 邊際化：z 的先驗 log p(z_i = k) 當每類的起點，跑區塊，再對 k 做 log-sum-exp
-    lines <- c(lines, censor_lines(ir, lv, cenv, mz, vars_est, unit_gid, n_unit + 1))
+    lines <- c(lines, censor_lines(ir, lv, target, mz, vars_est, unit_gid, n_unit + 1))
     if (!is.null(mz)) {
       dz <- decls[[mz$z_decl]]
       sub <- list()
       z_rows <- mz$z_gid - ir$gid0[mz$z_decl]
       for (ix in decl_index_names(dz)) {
         cname <- sprintf(".iz_%s", ix)
-        assign(cname, as.integer(dz$grid[z_rows, index_col(dz, ix)]), envir = cenv)
+        assign(cname, as.integer(dz$grid[z_rows, index_col(dz, ix)]), envir = target)
         sub[[ix]] <- as.name(cname)
       }
       if (isTRUE(mz$multi)) {
@@ -290,12 +290,12 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         kind <- prob_link_kind(prob_z)
         dist_z <- if (is.na(kind)) ".d_dbern" else paste0(".d_dbern_", kind)
         arg_z <- if (is.na(kind)) prob_z else prob_z[[2]]
-        arg_line <- paste(deparse(vectorize_expr(expand_ranges(arg_z, cenv), sub), width.cutoff = 500), collapse = " ")
+        arg_line <- paste(deparse(vectorize_expr(expand_ranges(arg_z, target), sub), width.cutoff = 500), collapse = " ")
         arg_name <- if (is.na(kind)) "prob" else "eta"
-        assign(".zA", mz$state_tab, envir = cenv)
-        assign(".zAn", mz$state_tab[, mz$attr_of, drop = FALSE], envir = cenv)
+        assign(".zA", mz$state_tab, envir = target)
+        assign(".zAn", mz$state_tab[, mz$attr_of, drop = FALSE], envir = target)
         assign(".Gz", Matrix::sparseMatrix(i = mz$label[mz$z_gid], j = seq_along(mz$z_gid), x = 1,
-          dims = c(mz$n_grp, length(mz$z_gid))), envir = cenv)
+          dims = c(mz$n_grp, length(mz$z_gid))), envir = target)
         prior_lines <- c(
           sprintf(".zarg <- %s + numeric(%dL)", arg_line, length(mz$z_gid)),
           sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
@@ -319,7 +319,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       }
       mask <- marg_mask(ir, mz, data)
       if (!is.null(mask)) {
-        assign(".zmask", mask, envir = cenv)
+        assign(".zmask", mask, envir = target)
         start_line <- c(start_line, "  .lzk <- .lzk + .zmask[, .kz]")
       }
       marg_lines <- c(
@@ -337,7 +337,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         "RTMB::REPORT(post_class)")
       if (unit_mode) {
         z_first <- mz$z_gid[match(seq_len(mz$n_grp), mz$label[mz$z_gid])]
-        assign(".Uz", unit_matrix(z_first), envir = cenv)
+        assign(".Uz", unit_matrix(z_first), envir = target)
       }
       lines <- c(lines, marg_lines)
     }
@@ -443,12 +443,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
         "or the rows with missing values removed.", call. = FALSE)
     }
   }
-  # 逐單位的對數概似函數（正號，長度 n_unit + 1），由 jaba_casewise() 依單位標記產生
+  # 逐單位的對數概似函數（正號，長度 n_unit + 1），由 jaba_casewise() 依單位標記產生。
+  # 分組矩陣（.U<k> 等）放在這次呼叫自己的環境（父環境是 cenv）：以前寫進共用的 cenv，
+  # 第二次呼叫會蓋掉第一次的矩陣，兩個逐單位函數不能同時用（巢狀求積同時要學校與學生兩種分組）
   make_unit_f <- function(unit_gid, n_unit) {
-    gu <- gen_lines(unit_gid, n_unit)
+    uenv <- new.env(parent = cenv)
+    gu <- gen_lines(unit_gid, n_unit, target = uenv)
     txt <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", sprintf("  .llu <- numeric(%dL)", n_unit + 1),
       paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines), "  .llu", "}")
-    eval(parse(text = txt), envir = cenv)
+    eval(parse(text = txt), envir = uenv)
   }
   list(obj = obj, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = sum(calc), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)

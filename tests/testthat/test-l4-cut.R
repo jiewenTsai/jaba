@@ -109,7 +109,7 @@ test_that("cut() errors where the module cannot be cut", {
     y ~ bernoulli(logit = theta[person] - b[item])
   })
   expect_error(jaba(m_ok, data = dat), "method = \"ml\"")
-  expect_error(jaba(m_ok, data = dat, method = "bayes"), "method = \"ml\"")
+  expect_error(jaba(m_ok, data = dat, method = "stan"), "method = \"ml\"")
   m_prior <- jaba_model({
     mb ~ normal(0, 5) |> cut()
     b ~ normal(mb, 1, dim = n_item)
@@ -118,7 +118,7 @@ test_that("cut() errors where the module cannot be cut", {
   })
   expect_error(jaba(m_prior, data = dat, method = "ml"), "used in the distribution of `b`")
   m_se <- jaba_model({
-    b ~ normal(0, 5, dim = n_item) |> cut(se = "sandwich")
+    b ~ normal(0, 5, dim = n_item) |> cut(se = "robust")
     theta ~ normal(0, 1, dim = n_person) |> quadrature()
     y ~ bernoulli(logit = theta[person] - b[item])
   })
@@ -129,4 +129,164 @@ test_that("cut() errors where the module cannot be cut", {
     y ~ bernoulli(logit = theta[person] - b[item])
   })
   expect_error(jaba(m_order, data = dat, method = "ml"), "cut\\(\\) last")
+})
+
+# ---- 第二期：cut 後驗（method = "bayes"）、回饋權重、BUGS 的 cut()（doc3 §3.3、§4.5、V4–V5）----
+
+cut_normal_toy <- function() {
+  set.seed(11)
+  n <- 50
+  n_item <- 4
+  x <- as.vector(scale(stats::rnorm(n)))
+  th <- 0.6 * x + stats::rnorm(n)
+  b0 <- c(-1, 0, 0.5, 1)
+  person <- rep(seq_len(n), times = n_item)
+  item <- rep(seq_len(n_item), each = n)
+  list(y = th[person] + b0[item] + stats::rnorm(n * n_item), person = person, item = item, x = x, n = n, J = n_item)
+}
+
+test_that("cut() with method = \"bayes\" gives the exact cut posterior of a normal model", {
+  dat <- cut_normal_toy()
+  m <- jaba_model({
+    b ~ normal(0, 10, dim = J) |> cut(draws = 40, feedback = TRUE)
+    beta ~ normal(0, 10)
+    theta ~ normal(beta * x, 1, dim = n) |> laplace()
+    y ~ normal(theta[person] + b[item], 1)
+  })
+  fit <- jaba(m, data = dat, method = "bayes")
+  s <- stats::setNames(fit$summary$mean, fit$summary$par)
+  sd <- stats::setNames(fit$summary$sd, fit$summary$par)
+  # 精確的 cut 後驗（2026-12-06，tmp/q4/v4_cut_bayes.R）：給定變異數時兩步都是線性高斯，
+  # 模組 1 的 SD 用一維格點積掉。beta 0.52171（SD 0.15970），cut_loc_theta 0.00022（SD 0.23205）。
+  # 400 個第一步抽樣時 jaba 給 0.52193（0.1597）與 0.00090（0.2322）；這裡 40 個抽樣，位置參數的 SD 受
+  # 抽樣誤差影響大，只檢查 beta
+  expect_equal(s[["beta"]], 0.52171, tolerance = 0.005)
+  expect_equal(sd[["beta"]], 0.15970, tolerance = 0.03)
+  # feedback = TRUE：完整模式（不加 cut）的 ELGM。這個模式的完整後驗 beta 也是 0.52171（SD 0.15970）：
+  # x 已中心化，b 的不確定性不傳到 beta
+  tab <- fit$modular$feedback$table
+  expect_lt(abs(tab$shift[tab$par == "beta"]), 0.05)
+  expect_equal(tab$sd_ratio[tab$par == "beta"], 1, tolerance = 0.03)
+  expect_s3_class(fit, "jaba_cut_bayes")
+  expect_equal(dim(jaba_draws(fit)), c(40 * 100, 2))
+})
+
+test_that("cut() in BUGS code gives the same fit as the embedded syntax", {
+  dat <- cut_rasch_data()
+  dat$n_obs <- length(dat$y)
+  code <- quote({
+    for (j in 1:n_item) {
+      b[j] ~ dnorm(0, sd = 5)
+    }
+    gamma ~ dnorm(0, sd = 5)
+    tau ~ T(dnorm(0, sd = 2), 0, Inf)
+    sw ~ T(dnorm(0, sd = 2), 0, Inf)
+    for (s in 1:n_school) {
+      u[s] ~ dnorm(gamma * z[s], sd = tau)
+    }
+    for (i in 1:n_person) {
+      theta[i] ~ dnorm(u[school[i]], sd = sw)
+    }
+    for (k in 1:n_obs) {
+      logit(p[k]) <- theta[person[k]] - cut(b[item[k]])
+      y[k] ~ dbern(p[k])
+    }
+  })
+  fit <- jaba(code, data = dat, latent = list(quadrature = "theta", laplace = "u"), method = "ml")
+  est <- stats::setNames(summary(fit)$est, summary(fit)$par)
+  # 同內嵌語法的 cut()（上面的多層 Rasch）：第二步 -logLik 2086.8103
+  expect_equal(fit$nll, 2086.8103, tolerance = 1e-6)
+  expect_equal(unname(est[c("gamma", "tau", "sw")]), c(0.3614, 0.4020, 0.9735), tolerance = 1e-3)
+  code_part <- quote({
+    for (j in 1:n_item) {
+      b[j] ~ dnorm(0, sd = 5)
+    }
+    for (i in 1:n_person) {
+      theta[i] ~ dnorm(0, 1)
+    }
+    for (k in 1:n_obs) {
+      logit(p[k]) <- theta[person[k]] - cut(b[item[k]]) + 0 * b[1]
+      y[k] ~ dbern(p[k])
+    }
+  })
+  expect_error(jaba(code_part, data = dat, method = "ml"), "wrapped in cut\\(\\) at some uses")
+})
+
+# ---- 第三期：巢狀求積的逐學校對數概似（doc2 E63）、堆疊三明治 SE（C）、PBMI（G）----
+
+test_that("nested quadrature gives the per-school log-likelihoods of a three-layer model", {
+  dat <- cut_rasch_data()
+  m <- jaba_model({
+    b ~ normal(0, 5, dim = n_item)
+    gamma ~ normal(0, 5)
+    tau ~ half_normal(2)
+    sw ~ half_normal(2)
+    u ~ normal(gamma * z, tau, dim = n_school) |> laplace()
+    theta ~ normal(u[school], sw, dim = n_person) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  fit <- jaba(m, data = dat, method = "ml")
+  cw <- jaba_casewise(fit)
+  expect_true(isTRUE(cw$nested))
+  expect_equal(dim(cw$scores), c(dat$n_school, length(fit$par)))
+  # 細格點的直接積分（u 701 點 × θ 801 點，基本 R）：每校差 2e-5 以內（2026-12-06）
+  v <- jaba_values(fit)
+  ug <- seq(-7, 7, length.out = 701)
+  tg <- seq(-10, 10, length.out = 801)
+  yw <- matrix(dat$y, dat$n_person)
+  eta <- outer(tg, v$b, "-")
+  lp1 <- stats::plogis(eta, log.p = TRUE)
+  lp0 <- stats::plogis(-eta, log.p = TRUE)
+  brute <- vapply(1:3, \(s) {
+    ps <- which(dat$school == s)
+    lik_p <- exp(sapply(ps, \(i) as.vector(lp1 %*% yw[i, ] + lp0 %*% (1 - yw[i, ]))))
+    inner <- vapply(v$gamma * dat$z[s] + ug * v$tau, \(u) {
+      sum(log(colSums(lik_p * stats::dnorm(tg, u, v$sw) * diff(tg)[1])))
+    }, numeric(1))
+    max(inner) + log(sum(exp(inner - max(inner)) * stats::dnorm(ug) * diff(ug)[1]))
+  }, numeric(1))
+  expect_equal(cw$loglik[1:3], brute, tolerance = 1e-6)
+  expect_equal(cw$loglik_total, -fit$nll, tolerance = 1e-5)
+  # 加權估計（巢狀求積，單位是學校）：權重全為 1 時接近未加權的 MLE
+  fw <- jaba_ml(fit$model, weights = rep(1, dat$n_school))
+  expect_equal(unname(fw$par), unname(fit$par), tolerance = 1e-3)
+})
+
+test_that("the stacked sandwich reduces to the corrected SE under the information equality", {
+  set.seed(3)
+  a11 <- crossprod(matrix(stats::rnorm(16), 4))
+  a22 <- crossprod(matrix(stats::rnorm(9), 3))
+  a21 <- matrix(stats::rnorm(12), 3)
+  b <- as.matrix(Matrix::bdiag(a11, a22))
+  v2 <- solve(a22)
+  expect_equal(stacked_sandwich(a11, a21, a22, b), v2 + v2 %*% a21 %*% solve(a11) %*% t(a21) %*% v2)
+})
+
+test_that("cut(se = \"sandwich\") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)", {
+  skip_if_not_installed("lavaan")
+  hs <- lavaan::HolzingerSwineford1939
+  y_wide <- as.matrix(hs[, paste0("x", 1:6)])
+  nh <- nrow(y_wide)
+  dat <- list(y = as.vector(y_wide), person = rep(seq_len(nh), 6), ind = rep(1:6, each = nh),
+    f1 = c(1, 1, 1, 0, 0, 0), f2 = c(0, 0, 0, 1, 1, 1), n = nh, n_ind = 6)
+  m <- jaba_model({
+    nu ~ normal(0, 10, dim = n_ind) |> cut(se = "sandwich")
+    lambda ~ normal(0, 10, dim = n_ind) |> cut()
+    sigma ~ half_normal(10, dim = n_ind) |> cut()
+    beta ~ normal(0, 10)
+    eta1 ~ normal(0, 1, dim = n) |> laplace()
+    eta2 ~ normal(beta * eta1, 1, dim = n) |> laplace()
+    y ~ normal(nu[ind] + lambda[ind] * (f1[ind] * eta1[person] + f2[ind] * eta2[person]), sigma[ind])
+  })
+  fit <- jaba(m, data = dat, method = "ml")
+  se <- sqrt(diag(vcov(fit)))
+  # 對人重抽 2000 次、用 lavaan::sam(sam.method = "global") 重算 beta：SD 0.0848（MC 誤差 0.0013；
+  # tmp/q4/c_boot_lavaan.R，2026-12-06）。jaba 的三明治 0.0863；修正 SE 0.0875；不修正 0.0720
+  expect_equal(se[["beta"]], 0.0848, tolerance = 0.04)
+  # 模組 1 的截距是樣本平均數，第二步的位置參數對任何資料都是 0：抽樣變異是 0。
+  # 三明治有交叉項 R_I，所以給 0；修正 SE（忽略 R_I）給 0.087
+  expect_lt(se[["cut_loc_eta2"]], 1e-4)
+  pb <- jaba_pbmi(fit, n_boot = 3)
+  expect_equal(pb$n_failed, 0)
+  expect_equal(nrow(pb$draws), 3)
 })
