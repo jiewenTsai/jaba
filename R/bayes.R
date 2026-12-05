@@ -110,7 +110,8 @@ outer_start <- function(model, start, control) {
   list(par = fit$par, fit = fit)
 }
 
-# 中央差分的梯度（步長隨 |u| 放大）
+# 中央差分的梯度（步長隨 |u| 放大）。分母用實際走的距離 up[j] - um[j]，不用 2h：u + h 在浮點數上
+# 不一定剛好多 h（Press et al., Numerical Recipes 第 5.7 節；E44）
 central_grad <- function(f, u, h = 1e-5) {
   vapply(seq_along(u), \(j) {
     hj <- h * max(1, abs(u[j]))
@@ -118,7 +119,7 @@ central_grad <- function(f, u, h = 1e-5) {
     um <- u
     up[j] <- up[j] + hj
     um[j] <- um[j] - hj
-    (f(up) - f(um)) / (2 * hj)
+    (f(up) - f(um)) / (up[j] - um[j])
   }, numeric(1))
 }
 
@@ -128,9 +129,9 @@ outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
   tr <- outer_transform(model$lower, model$upper)
   u0 <- tr$to_u(x_start)
   # 同 jaba_ml 的 outer_nlminb（精修與尺度差很多時的重跑），只是在無界的 u 尺度上
-  find_mode <- function(prep, u_start) {
+  find_mode <- function(prep, u_start, rel_tol = 1e-12) {
     outer_nlminb(u_start, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u), rep(-Inf, length(u_start)),
-      rep(Inf, length(u_start)), utils::modifyList(list(rel.tol = 1e-12), control), caller = caller)
+      rep(Inf, length(u_start)), utils::modifyList(list(rel.tol = rel_tol), control), caller = caller)
   }
   opt <- find_mode(outer_ff(model, recentre = FALSE), u0)
   if (!is.null(model$recentred) && all(is.finite(opt$par))) {
@@ -145,7 +146,9 @@ outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
       # 重新放點的目標函數沒有梯度（見 outer_ff()）：用中央差分。只有固定格點不準時才走這裡
       prep_rc <- outer_ff(model)
       prep_rc$ff$gr <- function(u) central_grad(prep_rc$ff$fn, u)
-      opt_rc <- find_mode(prep_rc, opt$par)
+      # 差分梯度的雜訊約 1e-10（doc1 §9），rel.tol 1e-12 只會讓 nlminb 在雜訊裡打轉：放寬到 1e-8（E44）。
+      # 之後在新眾數放固定格點、用 AD 梯度以 1e-12 精修
+      opt_rc <- find_mode(prep_rc, opt$par, rel_tol = 1e-8)
       # 格點放到新的眾數，用固定格點精修；精修後眾數又移動時（重新放點的目標函數在舊格點的位置算出來的眾數
       # 不一定準），格點再跟過去，使最後的格點中心就是眾數（眾數的 AD Hessian 才準）
       u_fz <- opt_rc$par

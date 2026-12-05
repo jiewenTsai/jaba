@@ -48,6 +48,26 @@ test_that("newton_check() does not accept a saddle", {
   expect_true(is.na(sad$nu))
 })
 
+test_that("outer_nlminb() retries a NaN gradient by treating it as a NaN objective", {
+  # 目標函數處處有限，梯度在 |x| > 4 是 NaN（像內層求解失敗）：nlminb 直接報 "NA/NaN gradient evaluation"
+  fn <- function(x) sum(log(cosh(x - 3)))
+  gr <- function(x) if (any(abs(x) > 4)) rep(NaN, length(x)) else tanh(x - 3)
+  expect_error(suppressWarnings(stats::nlminb(0, fn, gr)), "NaN gradient")
+  opt <- outer_nlminb(c(-3, 1), fn, gr, -Inf, Inf)
+  expect_true(opt$nan_guard)
+  expect_equal(opt$convergence, 0L)
+  expect_equal(opt$par, c(3, 3), tolerance = 1e-6)
+  # 正常收斂的不走重跑
+  expect_false(outer_nlminb(c(0, 0), fn, gr, -Inf, Inf)$nan_guard)
+})
+
+test_that("central_grad() matches the exact gradient of a cubic at small and large |u|", {
+  # 中央差分對三次式的誤差是 h²（步長隨 |u| 放大），相對誤差約 1e-10
+  f <- function(u) sum(u^3)
+  u <- c(0.3, 1e8 + 0.1, -2)
+  expect_equal(central_grad(f, u), 3 * u^2, tolerance = 1e-8)
+})
+
 test_that("cov_factor() gives A with A A' = H^-1 without inverting H", {
   h <- matrix(c(4, 1, 0.5, 1, 3, 0.2, 0.5, 0.2, 2), 3)
   a <- cov_factor(h)

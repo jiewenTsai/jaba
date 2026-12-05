@@ -573,7 +573,32 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
     })
   }
   opt <- tryCatch(quiet_nan(stats::nlminb(par, fn, gr, lower = lower, upper = upper, control = ctrl)),
-    error = function(e) stop(nan_message(caller, e), call. = FALSE))
+    error = function(e) e)
+  # 回退順序（E34）：第一輪出錯，或沒收斂而且一路踩到很多 NaN 時，從起點重跑一次，再談下面的尺度化重跑。
+  # nlminb 遇到目標函數 NaN 會自己退回、縮小步長，但梯度 NaN（目標函數有限，例如內層求解失敗）時直接報錯。
+  # 重跑時把梯度不是有限值的點當成目標函數 NaN，nlminb 就會退回。梯度存起來，同一點不再算一次。
+  # （doc2 原本建議 step.max = 0.1；實測它只限制第一步的信賴半徑，之後半徑又放大，照樣報錯）
+  first_bad <- inherits(opt, "error") || (opt$convergence != 0 && n_nan_eval >= 5)
+  if (first_bad) {
+    last_x <- NULL
+    last_g <- NULL
+    fn_guard <- function(x) {
+      g <- tryCatch(as.numeric(gr(x)), error = function(e) NaN)
+      last_x <<- x
+      last_g <<- g
+      if (!all(is.finite(g))) return(NaN)
+      fn(x)
+    }
+    gr_guard <- function(x) if (identical(x, last_x)) last_g else gr(x)
+    opt_s <- tryCatch(quiet_nan(stats::nlminb(par, fn_guard, gr_guard, lower = lower, upper = upper,
+      control = ctrl)), error = function(e) e)
+    if (inherits(opt, "error")) {
+      if (inherits(opt_s, "error")) stop(nan_message(caller, opt), call. = FALSE)
+      opt <- opt_s
+    } else if (!inherits(opt_s, "error") && is.finite(opt_s$objective) && opt_s$objective <= opt$objective) {
+      opt <- opt_s
+    }
+  }
   # 第一輪的訊息：精修（rel.tol 1e-14）停在 false convergence 是常態（已到數值極限），不能拿來判斷尺度問題
   msg_first <- opt$message %||% ""
   refine_code <- NA_integer_
@@ -600,7 +625,7 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
       xm <- opt$par
       xp[j] <- xp[j] + h
       xm[j] <- xm[j] - h
-      (gr(xp)[j] - gr(xm)[j]) / (2 * h)
+      (gr(xp)[j] - gr(xm)[j]) / (xp[j] - xm[j])
     }, numeric(1))
     sc <- sqrt(abs(hd))
     if (all(is.finite(sc)) && all(sc > 0)) {
@@ -616,6 +641,7 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
     }
   }
   opt$n_nan_eval <- n_nan_eval
+  opt$nan_guard <- first_bad
   opt$refine_convergence <- refine_code
   opt
 }
@@ -1183,7 +1209,10 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
   # 選定步長後直接用存下的那一欄，不再多算兩次梯度（有 Laplace 時每次梯度都是一次內層最佳化）
   diff_col <- function(k, step_k) {
     e <- replace(numeric(n), k, step_k)
-    col <- (as.numeric(gr(x + e)) - as.numeric(gr(x - e))) / (2 * step_k)
+    xp <- x + e
+    xm <- x - e
+    # 分母用實際走的距離（E44）
+    col <- (as.numeric(gr(xp)) - as.numeric(gr(xm))) / (xp[k] - xm[k])
     list(col = col, curv = abs(col[k]))
   }
   h <- matrix(0, n, n)
