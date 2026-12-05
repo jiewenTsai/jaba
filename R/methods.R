@@ -1,4 +1,4 @@
-# 標準的 S3 方法：nobs、anova、貝氏結果的 summary 與 vcov，以及還沒有實作的 fitted、residuals、simulate
+# 標準的 S3 方法：nobs、anova、貝氏結果的 summary 與 vcov、simulate，以及還沒有實作的 fitted、residuals
 
 #' Number of independent units
 #'
@@ -151,5 +151,63 @@ fitted.jaba_fit <- function(object, ...) not_implemented("fitted()")
 #' @export
 residuals.jaba_fit <- function(object, ...) not_implemented("residuals()")
 
+#' Simulate data from a fitted model
+#'
+#' Draws new data sets from the model at the estimate. Random effects
+#' (Laplace-integrated latent variables) are drawn again from their
+#' distribution for every data set; outer parameters stay at the estimate
+#' (the posterior mode for Bayesian fits). This uses RTMB's simulation
+#' (`obj$simulate()`): the observed variables are marked with `RTMB::OBS()`
+#' in the generated objective, so `RTMB::checkConsistency(fit$model$obj)`
+#' also works, a check of the Laplace approximation.
+#'
+#' Not every model can be simulated: the outcome's density must be one RTMB
+#' can draw from (`dnorm`, `dbern`, `dbin`, `dpois`, `dgamma`, `dbeta`,
+#' `dmnorm` and the other RTMB densities). Densities that are jaba's own
+#' (ordinal, partial credit, zero-inflated, Wishart, ...), latent variables
+#' integrated on a grid (`sr`) and discrete latent variables that are summed
+#' out are not simulated. These give an error.
+#'
+#' @param object A `jaba_fit`.
+#' @param nsim Number of data sets.
+#' @param seed Optional seed; the random number state is restored afterwards.
+#' @param random Also return the drawn random effects.
+#' @param ... Unused.
+#' @return A list of `nsim` data sets. Each is a named list of the observed
+#'   variables in the shape of the data (and of the random effects with
+#'   `random = TRUE`).
 #' @export
-simulate.jaba_fit <- function(object, nsim = 1, seed = NULL, ...) not_implemented("simulate()")
+simulate.jaba_fit <- function(object, nsim = 1, seed = NULL, random = FALSE, ...) {
+  model <- object$model
+  obj <- model$obj
+  if (length(model$layers$sr) > 0 || !is.null(model$sr_adaptive)) {
+    stop("simulate(): latent variables integrated on a grid (sr) cannot be simulated yet; integrate them by Laplace",
+      call. = FALSE)
+  }
+  local_seed(seed)
+  # 外層參數放在估計值；obj$fn() 也把隨機效果放在眾數，simulate() 再從先驗重抽
+  obj$fn(object$par)
+  full <- obj$env$last.par.best
+  dims <- lapply(model$ir$vars, \(v) v$dims)
+  re_names <- unique(names(obj$env$par)[obj$env$random])
+  shape <- function(sim) {
+    keep <- names(sim)
+    if (!random) keep <- setdiff(keep, re_names)
+    out <- lapply(stats::setNames(keep, keep), \(v) {
+      x <- sim[[v]]
+      d <- dims[[v]]
+      if (!is.null(d) && length(d) > 1 && prod(d) == length(x)) dim(x) <- d
+      x
+    })
+    out
+  }
+  sims <- lapply(seq_len(nsim), \(r) {
+    s <- tryCatch(obj$simulate(full), error = \(e) {
+      stop("simulate(): this model cannot be simulated (", conditionMessage(e), "). ",
+        "The outcome needs a density RTMB can draw from; see ?simulate.jaba_fit", call. = FALSE)
+    })
+    shape(s)
+  })
+  obj$fn(object$par)
+  sims
+}

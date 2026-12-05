@@ -23,6 +23,23 @@
   `dSHASHo()`. Together with `dmvnorm()` (above), every density RTMB offers
   is now RTMB's. `dpois` stays jaba's own, so that λ = 0 (a structural-zero
   class) stays finite.
+- `simulate()` works for jaba fits. The generated objective marks the observed
+  variables with `RTMB::OBS()`, so RTMB's `obj$simulate()` draws new data at
+  the estimate, and the Laplace-integrated random effects are drawn again from
+  their priors (`random = TRUE` returns them too). `RTMB::checkConsistency()`
+  now also works on `fit$model$obj`. The objective is unchanged; all golden
+  values are the same.
+  - jaba's own densities draw too. Ordinal, partial-credit and category
+    densities draw by computing each category's probability with the density
+    itself. SHASH, asymmetric Laplace, inverse gamma, zero-inflated Poisson,
+    and the logit, probit and cloglog Bernoulli and binomial forms have their
+    own draws.
+  - Coverage: of the 287 models the test suite builds, 127 simulate.
+    - 111 integrate on a grid (`sr`) and 21 sum out a discrete latent
+      variable; these give an error for now.
+    - The rest: `dcat` data, grouped multivariate normal rows, a CFA with the
+      data inside matrix algebra, discrete parameters (Gibbs) and `dloglik`.
+    - `bench/golden/simulate_coverage.R` lists them.
 - `bench/golden/golden.R` sets a fixed seed at the start of every test. Some
   tests draw data without a seed, so a new test earlier in the suite changed
   their data. Each step of the rewrite is checked against `golden.csv`: 282

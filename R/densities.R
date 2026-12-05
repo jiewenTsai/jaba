@@ -17,8 +17,15 @@ vec_dist <- list(
   dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
   # dbern(ilogit(eta)) 與 dbin(ilogit(eta), n) 改寫成這兩個（見 build.R 的 stmt_row）：
   # 在 logit 尺度上算，eta > 37 時 ilogit 不會變成 1，log(1 - p) 不會是 -Inf
-  dbern_logit = function(x, size = 1, eta) RTMB::dbinom_robust(x, 1, eta, log = TRUE),
-  dbin_logit = function(x, size, eta) RTMB::dbinom_robust(x, size, eta, log = TRUE),
+  # obj$simulate()（x 是 simref）：RTMB 沒有 rbinom_robust，改用 dbinom(plogis(eta)) 抽
+  dbern_logit = function(x, size = 1, eta) {
+    if (inherits(x, "simref")) return(RTMB::dbinom(x, 1, RTMB::plogis(eta), log = TRUE))
+    RTMB::dbinom_robust(x, 1, eta, log = TRUE)
+  },
+  dbin_logit = function(x, size, eta) {
+    if (inherits(x, "simref")) return(RTMB::dbinom(x, size, RTMB::plogis(eta), log = TRUE))
+    RTMB::dbinom_robust(x, size, eta, log = TRUE)
+  },
   # probit：log Phi(eta) 與 log Phi(-eta) 用 RTMB 的 log.p（eta = -40 時仍準）
   dbern_probit = function(x, size = 1, eta) {
     x * RTMB::pnorm(eta, log.p = TRUE) + (1 - x) * RTMB::pnorm(-eta, log.p = TRUE)
@@ -35,9 +42,15 @@ vec_dist <- list(
   },
   # lambda 可能剛好是 0（零膨脹寫成 dpois(lambda * (1 - zero[i]))，邊際化時的結構零那一類）：
   # 加 1e-300 讓 log(0) 與導數都有限（y > 0 時 log p 約 -690 y，等於機率 0）
-  dpois = function(x, lambda) x * log(lambda + 1e-300) - lambda - lgamma(x + 1),
+  dpois = function(x, lambda) {
+    if (inherits(x, "simref")) return(RTMB::dpois(x, lambda, log = TRUE))
+    x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
+  },
   # dpois(exp(eta)) 改寫成這個（見 build.R 的 stmt_row）：log(lambda) 直接用 eta，eta < -745 時不會是 log(0)
-  dpois_log = function(x, log_lambda) x * log_lambda - exp(log_lambda) - lgamma(x + 1),
+  dpois_log = function(x, log_lambda) {
+    if (inherits(x, "simref")) return(RTMB::dpois(x, exp(log_lambda), log = TRUE))
+    x * log_lambda - exp(log_lambda) - lgamma(x + 1)
+  },
   dexp = function(x, rate) RTMB::dexp(x, rate, log = TRUE),
   # 自訂對數概似：x 只是佔位，每列的對數密度直接給
   dloglik = function(x, ll) ll + 0 * x,
@@ -277,4 +290,85 @@ ord_cols <- function(x, eta, cuts, link) {
   }
   if (any(!x %in% seq_len(k_max))) out[!x %in% seq_len(k_max)] <- -Inf
   out
+}
+
+# ---- obj$simulate()：jaba 自己的密度怎麼抽 ----
+# RTMB 模擬時，標成 OBS() 的觀測值是 simref：密度寫入抽出的值（x[] <- 抽樣）並回傳 0（同 RTMB 的 dGenericSim）。
+# 參數這時是一般數值。抽樣用 R 的亂數（obj$simulate() 照 set.seed()）
+sim_fill <- function(x, draws) {
+  x[] <- draws
+  rep(0, length(x))
+}
+
+# 有限個類別 1..K：每個 k 用密度本身算 log P(x = k)，逐列抽一個類別
+sim_discrete <- function(x, n_cat, logp) {
+  n <- length(x)
+  lp <- vapply(seq_len(n_cat), \(k) rep_len(as.numeric(logp(rep(k, n))), n), numeric(n))
+  lp <- matrix(lp, n, n_cat)
+  p <- exp(lp - apply(lp, 1, max))
+  p <- p / rowSums(p)
+  cum <- matrix(t(apply(p, 1, cumsum)), n, n_cat)
+  u <- stats::runif(n)
+  sim_fill(x, pmin(1 + rowSums(u > cum), n_cat))
+}
+
+# 每個離散密度的類別數（由參數決定）
+sim_n_cat <- list(
+  dcat = \(prob) length(prob),
+  dcat_sum_one = \(prob) length(prob),
+  dordlogit = \(eta, cut) length(cut) + 1,
+  dordprobit = \(eta, cut) length(cut) + 1,
+  dordlogit_cols = \(eta, ...) ...length() + 1,
+  dordprobit_cols = \(eta, ...) ...length() + 1,
+  dpcm = \(eta, cut, disc) length(cut) + 1,
+  dpcm_cols = \(eta, disc, ...) ...length() + 1,
+  dtppcm = \(eta, cut, disc) length(cut) + 1,
+  dtppcm_cols = \(eta, ...) ...length() / 2 + 1,
+  dcatlogit = \(z) length(z),
+  dcatlogit_cols = \(...) ...length()
+)
+
+for (nm in names(sim_n_cat)) {
+  vec_dist[[nm]] <- local({
+    dens <- vec_dist[[nm]]
+    n_cat <- sim_n_cat[[nm]]
+    function(x, ...) {
+      if (inherits(x, "simref")) return(sim_discrete(x, n_cat(...), \(k) dens(k, ...)))
+      dens(x, ...)
+    }
+  })
+}
+
+# 連續（與計數）分配裡 RTMB 不會抽的
+sim_draw <- list(
+  # SHASHo：Z = sinh(tau * asinh((x - mu) / sigma) - nu) ~ N(0, 1)
+  dshash = \(n, mu, sigma, nu, tau) mu + sigma * sinh((asinh(stats::rnorm(n)) + nu) / tau),
+  # 非對稱 Laplace：u = (x - mu) / sigma 機率 1 - tau 為正（Exp(tau)），否則負（Exp(1 - tau)）
+  dald = \(n, mu, sigma, tau) {
+    pos <- stats::runif(n) > tau
+    u <- ifelse(pos, stats::rexp(n, tau), -stats::rexp(n, 1 - tau))
+    mu + sigma * u
+  },
+  # 逆 Gamma(shape, rate)：1 / x ~ Gamma(shape, rate = 1 / rate)（見 vec_dist$dinvgamma 的 scale）
+  dinvgamma = \(n, shape, rate) 1 / stats::rgamma(n, shape, rate = 1 / rate),
+  dzipois = \(n, lambda, zi) ifelse(stats::runif(n) < zi, 0, stats::rpois(n, lambda)),
+  # 連結尺度上算的 Bernoulli／二項（probit、cloglog）
+  dbern_probit = \(n, size = 1, eta) stats::rbinom(n, 1, stats::pnorm(eta)),
+  dbin_probit = \(n, size, eta) stats::rbinom(n, size, stats::pnorm(eta)),
+  dbern_cloglog = \(n, size = 1, eta) stats::rbinom(n, 1, 1 - exp(-exp(eta))),
+  dbin_cloglog = \(n, size, eta) stats::rbinom(n, size, 1 - exp(-exp(eta)))
+)
+
+for (nm in names(sim_draw)) {
+  vec_dist[[nm]] <- local({
+    dens <- vec_dist[[nm]]
+    draw <- sim_draw[[nm]]
+    function(x, ...) {
+      if (inherits(x, "simref")) {
+        args <- lapply(list(...), as.numeric)
+        return(sim_fill(x, do.call(draw, c(list(length(x)), args))))
+      }
+      dens(x, ...)
+    }
+  })
 }

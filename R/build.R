@@ -453,13 +453,25 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     }
     if (v %in% log_par) {
       sprintf(".jac <- .jac + sum(pars[[\"%s\"]]); %s[.idx[[\"%s\"]]] <- exp(pars[[\"%s\"]])", v, v, v, v)
+    } else if (v %in% random) {
+      # obj$simulate() 重抽隨機效果時 pars 是 simref（見 put_random()）
+      sprintf("%s <- .put_random(%s, .idx[[\"%s\"]], pars[[\"%s\"]])", v, v, v, v)
     } else {
       sprintf("%s[.idx[[\"%s\"]]] <- pars[[\"%s\"]]", v, v, v)
     }
   }, character(1))
   tail_line <- if (bayes) "-.ll - .jac" else "-.ll"
-  code_text <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", paste0("  ", head_lines),
+  # 觀測值標成 OBS()：obj$simulate() 依各列的 RTMB 密度重抽它們（隨機效果也從先驗重抽），
+  # checkConsistency()、oneStepPredict() 也靠它。估計時 OBS() 原值傳回，目標函數不變。
+  # 有缺失值的變數（缺的元素是參數）與 dinterval 的設限代碼不標
+  obs_vars <- unique(unlist(lapply(decls, \(d) {
+    if (d$kind == "lik" && !identical(d$dist, "dinterval")) d$target
+  })))
+  obs_vars <- obs_vars[!obs_vars %in% vars_est & vapply(obs_vars, exists, logical(1), envir = cenv, inherits = FALSE)]
+  obs_lines <- sprintf("%s <- RTMB::OBS(%s)", obs_vars, obs_vars)
+  code_text <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", paste0("  ", obs_lines), paste0("  ", head_lines),
     paste0("  ", par_lines), paste0("  ", lines), paste0("  ", tail_line), "}")
+  assign(".put_random", put_random, envir = cenv)
   f <- eval(parse(text = code_text), envir = cenv)
   sec_gen <- proc.time()[["elapsed"]] - t_gen
 
@@ -525,6 +537,18 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   }
   list(obj = obj, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,
     sec_tape = sec_tape, n_nodes = sum(calc), n_vec = n_vec, n_row = n_row, idx = idx, simplex_par = simplex_par)
+}
+
+# 隨機效果寫進變數：x[i] <- value。obj$simulate() 時 value 是 simref（RTMB 依先驗重抽的參照），
+# 不能逐元素寫進 AD 向量：i 正好是整個變數（依序）時直接用它，否則說明不支援
+put_random <- function(x, i, value) {
+  if (inherits(value, "simref")) {
+    if (length(i) == length(x) && all(i == seq_along(x))) return(value)
+    stop("jaba: simulate() needs every element of a random effect to be random (none fixed by data or inits)",
+      call. = FALSE)
+  }
+  x[i] <- value
+  x
 }
 
 # 這個 R 行程到目前為止的峰值記憶體（Linux）（MB，/proc 的 VmHWM）
