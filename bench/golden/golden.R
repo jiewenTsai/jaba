@@ -39,14 +39,25 @@ probe <- function(obj) {
   invisible(obj$fn(p0))
   c(n_par = length(p0), fn_start = f0, fn_moved = f1)
 }
+# 逐列對照（R/oracle.R）：產生的聯合目標函數 vs IR 上逐列直譯，兩個點中較大的相對差
+oracle_probe <- function(mod) {
+  oc <- tryCatch(ir_oracle_check(mod), error = function(e) {
+    data.frame(point = NA, gen = NA, oracle = NA, diff = NA, skip = paste("error:", conditionMessage(e)))
+  })
+  ok <- is.na(oc$skip)
+  if (!any(ok)) return(list(rel = NA_real_, skip = oc$skip[1]))
+  list(rel = max(abs(oc$diff[ok]) / pmax(1, abs(oc$gen[ok]))), skip = NA_character_)
+}
 wrapped <- function(...) {
   mod <- orig_jaba(...)
   gold$idx <- gold$idx + 1L
   # jaba(..., method = ) 回傳估計結果，模式在 $model
   obj <- if (!is.null(mod$obj)) mod$obj else mod$model$obj
   pr <- tryCatch(probe(obj), error = function(e) c(n_par = NA, fn_start = NA, fn_moved = NA))
+  oc <- if (!is.null(mod$obj)) oracle_probe(mod) else oracle_probe(mod$model)
   gold$rows[[length(gold$rows) + 1]] <- data.frame(file = gold$file, test = gold$test, call = gold$idx,
-    n_par = pr[["n_par"]], fn_start = pr[["fn_start"]], fn_moved = pr[["fn_moved"]])
+    n_par = pr[["n_par"]], fn_start = pr[["fn_start"]], fn_moved = pr[["fn_moved"]],
+    oracle_rel = oc$rel, oracle_skip = oc$skip)
   mod
 }
 # load_all() 把匯出的函數複製到搜尋路徑上的 package:jaba；測試從那裡呼叫，命名空間裡的內部呼叫從命名空間
@@ -71,8 +82,18 @@ if (n_fail > 0) print(res_df[res_df$failed > 0 | res_df$error, c("file", "test")
 cat(sprintf("%d jaba() calls in %d tests, %.0f s\n", nrow(cur), length(unique(paste(cur$file, cur$test))),
   proc.time()[["elapsed"]] - t0))
 
+# 逐列對照的結果（不寫進 golden.csv 的比較，只印出）
+n_cmp <- sum(!is.na(cur$oracle_rel))
+cat(sprintf("oracle: %d compared, max relative difference %.2g; %d skipped\n", n_cmp,
+  if (n_cmp > 0) max(cur$oracle_rel, na.rm = TRUE) else NA, sum(!is.na(cur$oracle_skip))))
+print(table(sub(":.*", "", cur$oracle_skip[!is.na(cur$oracle_skip)])))
+bad_oracle <- !is.na(cur$oracle_rel) & cur$oracle_rel > 1e-8
+if (any(bad_oracle)) print(cur[bad_oracle, c("file", "test", "call", "oracle_rel")], row.names = FALSE)
+errs <- grepl("^error", cur$oracle_skip)
+if (any(errs)) print(cur[errs, c("file", "test", "call", "oracle_skip")], row.names = FALSE)
+
 if (mode == "record") {
-  utils::write.csv(cur, golden_file, row.names = FALSE)
+  utils::write.csv(cur[setdiff(names(cur), c("oracle_rel", "oracle_skip"))], golden_file, row.names = FALSE)
   cat("written", golden_file, "\n")
 } else {
   ref <- utils::read.csv(golden_file)

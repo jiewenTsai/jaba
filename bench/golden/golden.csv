@@ -27,6 +27,14 @@
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",2,10,3174.30745187202,3178.47265503702
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",3,10,3174.30745187202,3178.47265503702
 "test-l1-frontend.R","jaba_ml(code, data, latent) is one step and matches mirt for the 2PL",1,10,3174.30745187202,3178.47265503702
+"test-l1-ir.R","generated quantities get role gen and stay out of the objective",1,2,4.42575413281869,4.43933679345374
+"test-l1-oracle.R","the oracle agrees with the generated objective (ML, Laplace layer)",1,3,56.6762893081979,56.5889869211217
+"test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",1,1,60.9912910785487,60.6531993718532
+"test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",2,3,84.0010165196829,83.8718406612175
+"test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",3,3,80.0645271646055,80.0050999661132
+"test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",4,3,102.466676002916,102.544339436646
+"test-l1-oracle.R","a point where the probability scale saturates is skipped, not reported as a difference",1,1,2.77258872223978,3000
+"test-l1-oracle.R","unsupported models return a reason instead of a comparison",1,14,132.481423732151,132.48924267071
 "test-l1-priors.R","a random-intercept model without priors equals lmer and shows the priors it added",1,4,1196.17579979063,1177.95867734722
 "test-l1-priors.R","a 2PL without item priors starts the slopes at 1 and matches mirt",1,10,3174.30745187202,3176.75127243782
 "test-l1-review.R","a sum over two ranges of one array is the full sum, not the diagonal",1,4,158.221815599614,157.004215599614
