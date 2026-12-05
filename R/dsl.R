@@ -1,4 +1,4 @@
-# R 內嵌語法（實驗中，未匯出）：PyMC／Stan 風格的向量化寫法 → IR 的敘述（標準形式的分配）→ IR
+# R 內嵌語法（2026-12-06 起匯出 jaba_model()）：PyMC／Stan 風格的向量化寫法 → IR 的敘述（標準形式的分配）→ IR
 # 敘述用 IR 的標準參數直接寫（dnorm(mean = , sd = )、dwish(df = , scale = )），不經過 BUGS 的位置參數與
 # 精確度寫法；bugs_ir() 對已是標準形式的分配不再換算
 #
@@ -16,7 +16,8 @@
 #   dim 省略是一個，單變量分配可給 dim = c(n, k)
 # - x ~ 分配(...) |> quadrature(points =)／grid(nodes =)／laplace()／enumerate()／vi()：未知數，並指定怎麼積掉
 # - x ~ 分配(...) |> cut(se =)：模組化估計（cut.R）。x 只由測量模組決定，內部分兩步：先估 x，再固定 x 估其餘參數；
-#   se = "corrected"（預設，兩步修正 SE）或 "naive"。目前只配 method = "ml"
+#   method = "ml"：se = "corrected"（預設，兩步修正 SE）、"sandwich"（堆疊三明治）或 "naive"；
+#   method = "bayes"：cut 後驗，cut(draws =, feedback =, seed =)
 # - x <- 式子：決定性
 # 不能寫 for 迴圈：每個敘述是向量化的。n 列的敘述翻成 for (i in 1:n)，
 # 式子裡長度 n 的名稱加上 [i]（a[item] 變成 a[item[i]]、lambda[item, 2] 變成 lambda[item[i], 2]），長度 1 的不動
@@ -45,11 +46,56 @@
 #
 # R 剖析時就把 x |> f(m) 改寫成 f(x, m)，所以這裡看到的是 quadrature(分配, points = 15)
 
-#' Build a model with the embedded R syntax (experimental)
+#' Write a model in the embedded R syntax
 #'
-#' @param expr A `{ ... }` block of statements (see the top of R/dsl.R).
-#' @return An object of class `jaba_dsl`, accepted by `jaba()`.
-#' @noRd
+#' The statements are vectorized, in the style of PyMC and Stan: no `for` loops.
+#' A statement with `dim = n` runs over `1:n`, and names of length `n` in its
+#' expressions are indexed by `i` (`b[item]` becomes `b[item[i]]`). The order of
+#' the statements does not matter.
+#'
+#' * `x ~ dist(..., dim = n)`: a random variable. `x` is observed when it is in
+#'   `data`, otherwise unknown.
+#' * `x ~ dist(...) |> quadrature(points =)`, `|> grid(nodes =)`, `|> laplace()`,
+#'   `|> enumerate()` or `|> vi()`: an unknown, and how it is integrated out. The
+#'   usual split for psychometric models: person abilities by quadrature,
+#'   effects with much information (schools, raters) by Laplace, the rest in the
+#'   outer layer (ML or ELGM).
+#' * `x ~ dist(...) |> cut()`: modular (two-step) estimation. `x` is estimated
+#'   from the measurement part only, then fixed while the rest is estimated.
+#'   With `method = "ml"`, `cut(se =)` is `"corrected"` (default, two-step
+#'   corrected SEs), `"sandwich"` (stacked sandwich) or `"naive"`; see also
+#'   [jaba_pbmi()]. With `method = "bayes"`, the cut posterior, with
+#'   `cut(draws =, feedback =, seed =)`.
+#' * `x <- expression`: deterministic.
+#'
+#' Distributions use the parameter names of PyMC and Stan (`normal(mu, sigma)`,
+#' `bernoulli(logit =)`, `ordered_logistic(eta, cut)`, `partial_credit()`,
+#' `multi_normal(mu, cov =)`, ...).
+#'
+#' @param expr A `{ ... }` block of statements.
+#' @return An object of class `jaba_dsl`, accepted by [jaba()] in place of BUGS
+#'   code.
+#' @examples
+#' set.seed(1)
+#' n_person <- 200
+#' n_item <- 5
+#' theta0 <- rnorm(n_person)
+#' b0 <- seq(-1, 1, length.out = n_item)
+#' person <- rep(seq_len(n_person), times = n_item)
+#' item <- rep(seq_len(n_item), each = n_person)
+#' y <- rbinom(n_person * n_item, 1, plogis(theta0[person] - b0[item]))
+#' rasch <- jaba_model({
+#'   b ~ normal(0, 5, dim = n_item)
+#'   sigma ~ half_normal(2)
+#'   theta ~ normal(0, sigma, dim = n_person) |> quadrature()
+#'   y ~ bernoulli(logit = theta[person] - b[item])
+#' })
+#' \donttest{
+#' fit <- jaba(rasch, data = list(y = y, person = person, item = item,
+#'   n_person = n_person, n_item = n_item), method = "ml")
+#' fit
+#' }
+#' @export
 jaba_model <- function(expr) {
   structure(list(expr = substitute(expr), env = parent.frame()), class = "jaba_dsl")
 }

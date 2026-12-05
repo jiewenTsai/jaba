@@ -5,7 +5,7 @@
 # 跑法（重，給使用者自己跑；共用機器，ncores 不超過 2）：
 #   R CMD INSTALL .
 #   OPENBLAS_NUM_THREADS=1 Rscript bench/modular/v6_v7_coverage.R
-#   環境變數：REPS（預設 500）、NCORES（預設 2）、N_BOOT（PBMI 的抽樣數，預設 0 = 不跑 PBMI）
+#   環境變數：REPS（預設 500）、NCORES（預設 2）、N_BOOT（PBMI 的抽樣數，預設 0 = 不跑 PBMI）、NS、OUT_DIR
 # 時間（2026-12-06 實測，單執行緒）：一次擬合 n = 200 約 4 秒、n = 500 約 12 秒；PBMI 每個抽樣約等於一次擬合。
 #   V6（N_BOOT = 0，REPS = 500）：約 6 × 500 × 8 秒 / 2 核 ≈ 7 小時
 #   V7 含 PBMI（建議 REPS = 200、N_BOOT = 50）：約 6 × 200 × 51 × 8 秒 / 2 核 ≈ 3 天；可以先只跑 n = 200
@@ -23,11 +23,16 @@
 
 library(SimDesign)
 
-design <- createDesign(n = c(200, 500), mis = c("none", "heavy", "crossload"))
+# NS：要跑的 n（逗號分隔），例如 NS=200 只跑 n = 200
+design <- createDesign(n = as.numeric(strsplit(Sys.getenv("NS", "200,500"), ",")[[1]]),
+  mis = c("none", "heavy", "crossload"))
 
 fixed <- list(beta = 0.4, lambda = c(1, 0.8, 0.7, 1, 0.8, 0.7), sigma = 0.6, cross = 0.4,
   n_boot = as.numeric(Sys.getenv("N_BOOT", "0")))
-out_name <- if (fixed$n_boot > 0) "bench/modular/v6_v7_coverage_pbmi" else "bench/modular/v6_v7_coverage"
+# OUT_DIR：結果與 SimDesign 暫存檔的資料夾；同時跑兩個設定時各給一個，暫存檔才不會互相覆蓋
+out_dir <- normalizePath(Sys.getenv("OUT_DIR", "bench/modular"), mustWork = TRUE)
+setwd(out_dir)
+out_name <- if (fixed$n_boot > 0) "v6_v7_coverage_pbmi" else "v6_v7_coverage"
 
 Generate <- function(condition, fixed_objects) {
   n <- condition$n
