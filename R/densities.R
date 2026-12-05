@@ -1,4 +1,6 @@
-# 對數密度與決定性函數：nimble 標準化後的名稱 → AD 可用的 R 函數（逐元素向量）
+# 對數密度與決定性函數：IR 的標準名稱 → AD 可用的 R 函數（逐元素向量）。
+# 密度盡量用 RTMB 的 d* 函數；RTMB 沒有的（dinvgamma、dzipois、Wishart、序位與部分給分等）才自己寫。
+# dpois 自己寫：lambda 可能剛好是 0（見下）
 
 # log|M|（對稱正定）：用 RTMB::dmvnorm 在 0 的值反推，行列式走 RTMB 的 atomic，不在帶子上逐元素做 Cholesky
 ad_logdet <- function(m_sym) {
@@ -7,10 +9,10 @@ ad_logdet <- function(m_sym) {
   -2 * RTMB::dmvnorm(zero, zero, m_sym, log = TRUE) - p * log(2 * pi)
 }
 
-# ---- 對數密度：參數名稱用 nimble 標準化後的名稱，回傳逐元素向量 ----
+# ---- 對數密度：參數名稱用 IR 的標準名稱，回傳逐元素向量 ----
 vec_dist <- list(
   dnorm = function(x, mean, sd) RTMB::dnorm(x, mean, sd, log = TRUE),
-  dlnorm = function(x, meanlog, sdlog) RTMB::dnorm(log(x), meanlog, sdlog, log = TRUE) - log(x),
+  dlnorm = function(x, meanlog, sdlog) RTMB::dlnorm(x, meanlog, sdlog, log = TRUE),
   dbern = function(x, size = 1, prob) RTMB::dbinom(x, 1, prob, log = TRUE),
   dbin = function(x, prob, size) RTMB::dbinom(x, size, prob, log = TRUE),
   # dbern(ilogit(eta)) 與 dbin(ilogit(eta), n) 改寫成這兩個（見 build.R 的 stmt_row）：
@@ -40,7 +42,7 @@ vec_dist <- list(
   # 自訂對數概似：x 只是佔位，每列的對數密度直接給
   dloglik = function(x, ll) ll + 0 * x,
   dgamma = function(x, shape, scale) RTMB::dgamma(x, shape, scale = scale, log = TRUE),
-  # nimble 把 dinvgamma 標準化成 (shape, rate)，scale = 1 / rate
+  # 逆 Gamma 的標準形式是 (shape, rate)，scale = 1 / rate
   dinvgamma = function(x, shape, rate) {
     scale <- 1 / rate
     shape * log(scale) - lgamma(shape) - (shape + 1) * log(x) - scale / x
@@ -58,12 +60,8 @@ vec_dist <- list(
     log_pois <- x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
     zero * RTMB::logspace_add(log(zi), log(1 - zi) - lambda) + (1 - zero) * (log(1 - zi) + log_pois)
   },
-  # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo）：nu 偏態、tau 尾部（tau < 1 厚尾）
-  dshash = function(x, mu, sigma, nu, tau) {
-    z <- (x - mu) / sigma
-    s <- tau * asinh(z) - nu
-    log(tau) + log(cosh(s)) - log(sigma) - 0.5 * log(2 * pi) - 0.5 * log(1 + z^2) - 0.5 * sinh(s)^2
-  },
+  # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo，RTMB 有同一個）：nu 偏態、tau 尾部（tau < 1 厚尾）
+  dshash = function(x, mu, sigma, nu, tau) RTMB::dSHASHo(x, mu, sigma, nu, tau, log = TRUE),
   # 非對稱 Laplace（Yu & Moyeed 2001）：mu 是 tau 分量，貝氏分量迴歸的概似。
   # 在 x = mu 不可微：ML 的梯度在那裡不連續（同 rq 的檢查函數），貝氏外層（MCMC）沒有這個問題
   dald = function(x, mu, sigma, tau) {
@@ -139,7 +137,7 @@ vec_dist <- list(
   }
 )
 
-# ---- 決定性函數（nimble 的名稱 → AD 可用的 R 函數）----
+# ---- 決定性函數（BUGS 的名稱 → AD 可用的 R 函數）----
 vec_fun <- list(
   expit = function(x) 1 / (1 + exp(-x)),
   ilogit = function(x) 1 / (1 + exp(-x)),
