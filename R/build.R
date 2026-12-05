@@ -423,7 +423,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   integ <- NULL
   if (length(sr) > 0 && !sr_adaptive) {
     grids <- lapply(setNames(sr, sr), \(v) sr_grid_of(sr_grid, v))
-    integ <- setNames(lapply(grids, \(g) TMB::SR(g)), sr)
+    integ <- eng_sr_integrate(setNames(lapply(grids, \(g) TMB::SR(g)), sr), lengths(idx[sr]))
   }
   if (!is.null(integrate)) integ <- integrate
   t1 <- proc.time()[["elapsed"]]

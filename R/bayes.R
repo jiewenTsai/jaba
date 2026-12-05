@@ -238,7 +238,18 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
   if (quantiles == "marginal" && is.null(basegrid) && k > 1) {
     # aghq 的一維邊際：每一維在其餘 d − 1 維再建一次格點，成本約 (d + 1) 倍
-    quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
+    # method_summaries = "correct"：aghq 0.4.1 的預設取 "reuse"（重用格點節點），Bilodeau et al. (2024) 的
+    # 邊際速率只對 "correct"（每個邊際重新適應）成立（E1）
+    # "correct" 在每個一維節點重新找其餘維度的條件眾數；尾巴上的條件 Hessian 可能不正定，mvQuad 的 rescale
+    # 就失敗（eight schools 實測）。這時退回 "reuse" 並說明
+    quad <- tryCatch(aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres,
+      control = aghq::default_control(method_summaries = "correct")), error = function(e) e)
+    if (inherits(quad, "error")) {
+      warning(paste0("jaba_elgm: the re-adapted one-dimensional marginals failed (", conditionMessage(quad),
+        "); using the marginals that reuse the joint grid, which have no convergence guarantee. ",
+        "Consider quantiles = \"sir\""), call. = FALSE)
+      quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
+    }
     log_ml <- aghq::get_log_normconst(quad)
   } else {
     # 只做正規化：動差和分位數都從格點節點算（見 aghq_summary()）；節點可以分到多核心求值
@@ -249,7 +260,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
-    sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(mvQuad::getNodes(basegrid)))
+    sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(quad$nodesandweights))
   structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
     optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
     convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid, quantiles),
@@ -269,7 +280,9 @@ elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
   nw <- if (inherits(quad, "aghq")) aghq::get_nodesandweights(quad) else quad$nodesandweights
   log_ml <- if (inherits(quad, "aghq")) aghq::get_log_normconst(quad) else quad$lognormconst
   is <- tryCatch(is_check(optres, check_draws, cores = cores), error = function(e) NULL)
-  out <- list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw))
+  # weight_cancel：稀疏格點的相消比 Σ|w p| / Σ w p（乘積格點是 1），見 grid_normalize()
+  out <- list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw),
+    weight_cancel = quad$cancel %||% 1)
   if (is.null(is)) return(out)
   c(out, list(is_draws = is$n_draw, is_log_ml = is$log_ml, is_se = is$se, pareto_k = is$pareto_k,
     pareto_k_max = is$k_max, is_ess = is$ess, log_ml_change = log_ml - is$log_ml))
@@ -480,9 +493,23 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   } else {
     with(basegrid, mvQuad::createNIGrid(dim = dim, type = type, level = level, ndConstruction = ndConstruction))
   }
+  # 稀疏格點的重複節點與零權重節點（E53）：mvQuad 只在節點浮點值完全相同時合併，GH 的中間節點是 ±1e-16
+  # 而不是 0，所以同一點常出現好幾次（d = 16 level 4 約 8%）；另有理論上權重為 0 的點（d = 5 level 4：
+  # 151 點中 40 點）。在標準化的格點上用容差合併、丟掉零權重，每個點只求值一次。仿射的 rescale 不改變分組
+  base_nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
+  base_w <- as.vector(mvQuad::getWeights(thegrid))
   mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(solve(optres$hessian)), dec.type = 2)
-  nodes <- mvQuad::getNodes(thegrid)
-  nodes <- matrix(nodes, ncol = d)
+  nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
+  weights <- as.vector(mvQuad::getWeights(thegrid))
+  key <- apply(round(base_nodes, 10) + 0, 1, paste, collapse = ",")
+  grp <- match(key, unique(key))
+  first <- !duplicated(grp)
+  nodes <- nodes[first, , drop = FALSE]
+  weights <- as.vector(tapply(weights, grp, sum))
+  w_base <- as.vector(tapply(base_w, grp, sum))
+  keep <- abs(w_base) > 1e-12 * sum(abs(w_base))
+  nodes <- nodes[keep, , drop = FALSE]
+  weights <- weights[keep]
   rows <- lapply(seq_len(nrow(nodes)), \(i) nodes[i, ])
   cores <- if (.Platform$OS.type == "windows") 1L else max(1L, as.integer(cores))
   logpost <- if (cores > 1 && length(rows) > cores) {
@@ -492,7 +519,7 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   }
   nw <- as.data.frame(nodes)
   names(nw) <- paste0("theta", seq_len(d))
-  nw$weights <- as.vector(mvQuad::getWeights(thegrid))
+  nw$weights <- weights
   nw$logpost <- logpost
   ok <- is.finite(logpost)
   if (!all(ok)) {
@@ -502,10 +529,38 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   lw <- logpost[ok] + log(abs(nw$weights[ok]))
   sg <- sign(nw$weights[ok])
   top <- max(lw)
-  lognormconst <- top + log(sum(sg * exp(lw - top)))
+  signed_sum <- sum(sg * exp(lw - top))
+  # 帶號總和 ≤ 0：負權重的項壓過正的，代表後驗離高斯太遠、這個格點近似極粗（Heiss & Winschel 2008 §3.4）。
+  # 以前 log() 給 NaN、沒有說明（E54）
+  if (!is.finite(signed_sum) || signed_sum <= 0) {
+    stop(paste0("jaba_elgm: the sparse grid's signed sum of weights times posterior is not positive, so the grid ",
+      "cannot approximate this posterior (it is far from Gaussian). Use grid = \"product\", a higher level, ",
+      "or jaba_mcmc()"), call. = FALSE)
+  }
+  lognormconst <- top + log(signed_sum)
   nw$logpost_normalized <- logpost - lognormconst
   nw$logpost_normalized[!ok] <- -Inf
-  list(nodesandweights = nw, grid = thegrid, lognormconst = lognormconst)
+  # 相消比 κ = Σ|w p| / Σ w p：乘積格點是 1；稀疏格點大時，節點重用的動差與分位數不可靠
+  cancel <- sum(exp(lw - top)) / signed_sum
+  list(nodesandweights = nw, grid = thegrid, lognormconst = lognormconst, cancel = cancel)
+}
+
+# aghq 一維邊際的分位數（u 尺度）。aghq::compute_quantiles() 用左黎曼和累加內插的密度，CDF 的右端
+# 不一定是 1（小 k、偏態大時差得多，H1 筆記的一維試算），分位數因此偏移。這裡用梯形法累加，
+# 再除以總面積，讓 CDF 從 0 到 1（E49）
+marginal_quantiles <- function(marg, probs) {
+  pc <- aghq::compute_pdf_and_cdf(marg)
+  theta <- pc$theta
+  pdf <- pc$pdf
+  ok <- is.finite(pdf)
+  theta <- theta[ok]
+  pdf <- pdf[ok]
+  n <- length(theta)
+  if (n < 2) return(rep(NA_real_, length(probs)))
+  area <- cumsum(c(0, (pdf[-1] + pdf[-n]) / 2 * diff(theta)))
+  if (!is.finite(area[n]) || area[n] <= 0) return(rep(NA_real_, length(probs)))
+  cdf <- area / area[n]
+  stats::approx(cdf, theta, xout = probs, ties = "ordered")$y
 }
 
 # 格點節點（u 尺度）與正規化後的權重：Σ w = 1。稀疏格點的權重可以是負的
@@ -556,7 +611,7 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
     mean_x <- colSums(nd$w * x_nodes)
     var_x <- colSums(nd$w * x_nodes^2) - mean_x^2
     if (quantiles == "marginal" && inherits(quad, "aghq")) {
-      qu <- aghq::compute_quantiles(quad, q = probs)
+      qu <- lapply(quad$marginals, marginal_quantiles, probs = probs)
     } else {
       # u 尺度的動差 → Cornish–Fisher：z + (z² − 1) γ / 6
       m_u <- colSums(nd$w * nd$u)
@@ -619,6 +674,11 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   n_random <- length(eng_random_index(obj))
   rnd <- eng_random_index(obj)
   outer_pos <- if (n_random > 0) setdiff(seq_along(eng_full_par(obj)), rnd) else seq_along(obj$par)
+  # 沒有內層時兩者相同；tmbstan 1.2.1 的 laplace = TRUE 會執行 last.par.best[-NULL] 而出錯（E2）
+  if (laplace && n_random == 0) {
+    message("jaba_mcmc: the model has no `random` or `sr` layer, so laplace = TRUE is the same as FALSE; using FALSE")
+    laplace <- FALSE
+  }
   # 外層參數不一定排在前面（jaba_rtmb() 的參數清單可以先列 random）：界限依位置放
   if (!laplace && n_random > 0) {
     lower_full <- rep(-Inf, length(eng_full_par(obj)))
@@ -765,6 +825,14 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     }
     if (ck$n_nonfinite > 0) cat(sprintf("  note: %d of %d grid points had a non-finite log posterior (weight 0)\n",
       ck$n_nonfinite, ck$n_nodes))
+    # 相消比大：正負權重的項大量相消，log p(y) 可能仍準，但由節點算的 SD 與分位數不可靠（doc1 §9 第 4 項）。
+    # 對精確的高斯，GHe 稀疏格點的比值本身就是 Σ|w|：d = 5 level 3 是 41、d = 16 level 4 是 4991（該例 SD 平均
+    # 低 4.1%）；nHe 在 d = 16 level 4 是 129（SD 平均低 1.4%，和高斯 k = 1 相當）。門檻放在 1000
+    if (isTRUE(ck$weight_cancel > 1000)) {
+      cat(sprintf(paste0("  note: the sparse grid's positive and negative terms cancel (ratio %.3g); means, SDs ",
+        "and quantiles from the nodes may be off. Use quantiles = \"sir\" or jaba_draws(method = \"sir\")\n"),
+        ck$weight_cancel))
+    }
   }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {

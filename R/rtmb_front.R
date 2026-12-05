@@ -41,7 +41,8 @@ jaba_rtmb <- function(f, parameters, random = character(), sr = character(), sr_
   if (length(bad) > 0) stop("jaba_rtmb: not in `parameters`: ", paste(bad, collapse = ", "), call. = FALSE)
   integ <- NULL
   if (length(sr) > 0) {
-    integ <- lapply(stats::setNames(sr, sr), \(v) TMB::SR(sr_grid_of(sr_grid, v)))
+    grids <- lapply(stats::setNames(sr, sr), \(v) TMB::SR(sr_grid_of(sr_grid, v)))
+    integ <- eng_sr_integrate(grids, lengths(parameters[sr]))
   }
   t0 <- proc.time()[["elapsed"]]
   obj <- RTMB::MakeADFun(f, parameters, random = c(random, sr), integrate = integ, map = map, silent = silent)

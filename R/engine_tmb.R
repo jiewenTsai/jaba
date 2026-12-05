@@ -37,6 +37,17 @@ eng_inner_hessian <- function(obj, full) obj$env$spHess(full, random = TRUE)
 # 聯合負對數密度（不積分）在完整參數向量的值（order = 0）或梯度（order = 1）。內部：obj$env$f
 eng_joint <- function(obj, full, order = 0) obj$env$f(full, order = order)
 
+# MakeADFun 的 integrate 清單的順序（E65）。TMB 依清單順序，對每個元素各做一次依相依圖的消去：
+#   - 巢狀（學生 theta 在學校 u 裡）：上層先列時，消去 u 要把同校所有學生的格點展開，磁帶隨每校人數 n
+#     變成 q^n（實測 10 校、q = 11、每校 4 人：650 萬個運算）；下層先列是 n q²（7 千）。
+#   - 同一單位的兩個變數（每人的 z1[i]、z2[i]）：順序無關；包成同一組（list(list(...))）反而大 7–9 倍。
+# 所以不分組，把元素多的（下層）排前面。grids：以變數名稱命名的 TMB::SR() 清單；sizes：各變數的元素數
+eng_sr_integrate <- function(grids, sizes) {
+  if (length(grids) == 0) return(NULL)
+  ord <- order(-as.numeric(sizes[names(grids)]))
+  grids[ord]
+}
+
 # 內層下一次從 u0 開始找眾數，expr 求值完還原。de facto（tmbstan 也這樣改 random.start）
 eng_with_inner_start <- function(obj, u0, expr) {
   env <- obj$env

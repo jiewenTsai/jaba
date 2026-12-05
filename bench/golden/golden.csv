@@ -142,6 +142,8 @@
 "test-l3-extensions.R","jaba_register adds a deterministic function and a density",1,1,4.42575413281869,4.38861845281869
 "test-l3-extensions.R","jaba_register adds a deterministic function and a density",2,1,9.57953882816228,9.56950614594632
 "test-l3-extensions.R","SIR draws from jaba_elgm reproduce a skewed conjugate posterior",1,1,6.69314718055995,6.69344818306496
+"test-l3-grid-fixes.R","two SR layers integrate together whatever their order",1,3,85.8809034298948,86.018196596521
+"test-l3-grid-fixes.R","two SR layers integrate together whatever their order",2,3,85.8809034298948,86.018196596521
 "test-l3-integration.R","SR equals direct midpoint-grid summation",1,10,3162.44587143323,3166.38693419297
 "test-l3-integration.R","marginalize equals brute-force summation over classes",1,14,789.264357142341,789.534967380445
 "test-l3-integration.R","Laplace for theta is worse than SR (regression record, not a pass condition on size)",1,10,3162.44587143323,3166.38693419297
@@ -187,6 +189,7 @@
 "test-l3-simulate.R","simulate() draws at the fit's parameters even after the same obj was fitted elsewhere",1,2,152.589095422141,151.460031590502
 "test-l3-simulate.R","truncated data are drawn inside the bounds (IR engine; RTMB would ignore them)",1,2,240.241597568303,229.464800908614
 "test-l3-simulate.R","the IR engine uses the estimated default cut points (jaba_c1_cut, gaps)",1,4,593.419950160493,593.387835333219
+"test-l3-stan.R","jaba_stan() with laplace = TRUE and no inner layer falls back to FALSE",1,1,17.2575433987853,17.2845169670181
 "test-l4-casewise.R","2PL (sr): case-wise scores and EAP equal mirt",1,10,1014.56203780609,1014.70602009231
 "test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024
 "test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923

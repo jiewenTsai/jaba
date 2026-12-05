@@ -85,7 +85,8 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
   start0$jaba_rc_centre <- cs0$centre
   start0$jaba_rc_scale <- cs0$scale
   rc <- tryCatch(RTMB::MakeADFun(f_rc, start0, random = c(lay$random, sr),
-    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = eng_map(lap), silent = TRUE),
+    integrate = eng_sr_integrate(stats::setNames(rep(list(srq), length(sr)), sr), lengths(start0[sr])),
+    map = eng_map(lap), silent = TRUE),
     error = function(e) NULL)
   if (is.null(rc)) return(NULL)
   n_x <- length(par)

@@ -564,7 +564,8 @@ adaptive_obj <- function(model, par, q) {
     class = "SR")
   for (v in sr) start[[v]][] <- 0
   obj <- RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
-    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = eng_map(lap), silent = TRUE)
+    integrate = eng_sr_integrate(stats::setNames(rep(list(srq), length(sr)), sr), lengths(start[sr])),
+    map = eng_map(lap), silent = TRUE)
   obj$n_fallback <- n_fallback
   obj
 }
@@ -836,9 +837,12 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       rounds_done <- TRUE
       break
     }
-    # 中心固定、逐輪更新是固定點迭代（Schilling & Bock, 2005）：下一輪的移動約是這一輪的 rho 倍，
-    # rho 是估計值對格點中心的敏感度（2PL 實測約 0.004）。所以第 2 輪起參數幾乎不動時，下一輪只會
-    # 再確認一次，省下一次重錄。log-lik 的改變也要小，避免 rho 接近 1 時（例如變異數往 0 漂）太早停
+    # 中心固定、逐輪更新是固定點迭代 T(c)：下一輪的移動約是這一輪的 rho 倍，
+    # rho = dT/dc = −[∂²F/∂θ²]⁻¹ ∂²F/∂θ∂c · dc/dθ 是估計值對格點中心的敏感度（2PL 實測約 0.004）。
+    # 這個收斂論證是 jaba 自己的（讀書筆記 doc1 §3.5–3.6）。Schilling & Bock (2005) 只是在一個 E 步內
+    # 固定格點的先例，沒有這個論證；Rabe-Hesketh, Skrondal & Pickles (2005) 是「走一步 Newton 再重新置中」的先例。
+    # 所以第 2 輪起參數幾乎不動時，下一輪只會再確認一次，省下一次重錄。
+    # log-lik 的改變也要小，避免 rho 接近 1 時（例如變異數往 0 漂）太早停
     move <- if (is.null(prev_par)) Inf else max(abs(fit$par - prev_par) / pmax(1, abs(fit$par)))
     if (r >= 2 && move < par_tol && abs(-fit$nll - prev) < 0.01) {
       rounds_done <- TRUE
