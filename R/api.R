@@ -93,11 +93,16 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #'   not classical empirical Bayes, which treats the outer parameters as known
 #'   and gives them no posterior SD.
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
-#'   so it suits small `d`. Quantiles come from aghq's one-dimensional
-#'   marginals.
+#'   so it suits small `d`.
 #' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad
-#'   (for `d = 30`, level 3 has 1,891 points instead of `3^30`). It gives
-#'   moments only; for intervals use `jaba_draws()`.
+#'   (for `d = 30`, level 3 has 1,891 points instead of `3^30`).
+#'
+#' Means and SDs come from the grid nodes. Quantiles (`quantiles =`):
+#' `"skew"` (default) uses the grid's mean, SD and skewness of each parameter
+#' on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
+#' `"marginal"` uses aghq's one-dimensional marginals (product grid only,
+#' about `d + 1` times the cost of the grid); `"sir"` uses 2,000 SIR draws
+#' from `jaba_draws()` (10,000 more objective evaluations).
 #'
 #' The summary is on the scale of `model$obj$par`: `log_par` variables appear
 #' as `log(v)`; `$summary_orig` (also printed) gives them on the original
@@ -111,20 +116,22 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #'   grid). Default 3.
 #' @param grid `"product"` or `"sparse"`. When neither `k` nor `grid` is
 #'   given, the product grid is used up to 6 outer parameters (729 points) and
-#'   the sparse grid beyond (with a message); the sparse grid gives means and
-#'   SDs, and the quantiles are then filled in from SIR draws.
+#'   the sparse grid beyond (with a message).
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
 #' @param control Extra `nlminb()` settings for finding the mode.
 #' @param max_points Refuse grids with more points than this.
+#' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
+#'   `"skew"`, `"marginal"` or `"sir"` (see Details).
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
 #'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
 #'   and `jaba_moment()` on it.
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
-                      control = list(), max_points = 1e5) {
+                      control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir")) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
+  quantiles <- match.arg(quantiles)
   ff <- from_fit(model, start, "jaba_elgm")
   model <- model_or_build(ff$model, data, list(...), "jaba_elgm", bayes = TRUE)
   model <- as_bayes(model, "jaba_elgm")
@@ -138,16 +145,20 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
   if (auto_grid && k^d > 729) {
     grid <- "sparse"
     message(sprintf(paste0("jaba_elgm: %d parameters would need %s product-grid points; using a sparse grid ",
-      "(level %d) instead, with quantiles from SIR draws"), d, format(k^d, big.mark = ","), k))
+      "(level %d) instead"), d, format(k^d, big.mark = ","), k))
   }
   if (grid == "product" && k^d > 1e4 && k^d <= max_points) {
     message(sprintf("jaba_elgm: %s grid points; this can take long (grid = \"sparse\" is much cheaper)",
       format(k^d, big.mark = ",")))
   }
-  out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points)
+  if (quantiles == "marginal" && grid == "sparse") {
+    stop("jaba_elgm: quantiles = \"marginal\" needs the product grid; use \"skew\" or \"sir\"", call. = FALSE)
+  }
+  out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points,
+    quantiles = quantiles)
   out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
-  if (grid == "sparse" && k > 1) {
-    # 稀疏格點只給動差：分位數用 SIR 抽樣補上
+  if (quantiles == "sir" && k > 1) {
+    # SIR：每個提議點都要算一次目標函數（含內層），比格點本身貴很多
     t_sir <- proc.time()[["elapsed"]]
     # SIR 的有效樣本數低時 jaba_draws() 會警告：分位數就不可靠，警告要讓使用者看到
     dr <- jaba_draws(out, n = 2000, method = "sir")
@@ -156,7 +167,6 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
     out$summary$q025 <- qs[1, ]
     out$summary$q500 <- qs[2, ]
     out$summary$q975 <- qs[3, ]
-    out$quantile_source <- "SIR draws"
   }
   out$summary_orig <- orig_scale_summary(out)
   out

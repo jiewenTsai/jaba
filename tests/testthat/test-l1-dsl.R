@@ -448,3 +448,36 @@ test_that("statement order, design matrices, unused data and badly scaled data (
   big <- jaba(lm_mod, data = list(y = y * 1e4, x = x), method = "ml")
   expect_equal(as.numeric(logLik(big)), as.numeric(logLik(lm(I(y * 1e4) ~ x))), tolerance = 1e-9)
 })
+
+test_that("min() and max() with two arguments are elementwise; pow() outside a reducer is indexed (review findings)", {
+  set.seed(2)
+  n <- 200
+  x <- rnorm(n)
+  y <- 1 + 2 * pmax(0, x) + rnorm(n, 0, 0.5)
+  hinge <- jaba_model({
+    b0 ~ normal(0, 10)
+    b1 ~ normal(0, 10)
+    s ~ half_normal(5)
+    y ~ normal(b0 + b1 * max(0, x), s)
+  })
+  fit <- jaba(hinge, data = list(y = y, x = x), method = "ml")
+  expect_equal(as.numeric(logLik(fit)), as.numeric(logLik(lm(y ~ pmax(0, x)))), tolerance = 1e-7)
+  sq <- jaba_model({
+    b0 ~ normal(0, 10)
+    b1 ~ normal(0, 10)
+    s ~ half_normal(5)
+    x2 <- pow(x, 2)
+    y ~ normal(b0 + b1 * x2, s)
+  })
+  code <- vapply(as.list(dsl_to_bugs(sq, list(y = y, x = x))$code)[-1], deparse1, "")
+  expect_match(code, "pow(x[i], 2)", all = FALSE, fixed = TRUE)
+  # 只有一個引數的 max(v[rows, ]) 仍是列內彙總
+  rm <- jaba_model({
+    b ~ normal(0, 10)
+    s ~ half_normal(5)
+    y ~ normal(b * max(W[id, ]), s)
+  })
+  w_mat <- matrix(runif(n * 3), n, 3)
+  code <- vapply(as.list(dsl_to_bugs(rm, list(y = y, W = w_mat, id = seq_len(n)))$code)[-1], deparse1, "")
+  expect_match(code, "max(W[id[i], 1L:3L])", all = FALSE, fixed = TRUE)
+})

@@ -60,3 +60,16 @@ test_that("split R-hat is about 1 for one stationary series and large for shifte
   x_shift <- x + rep(c(0, 0, 0, 3), each = 1000)
   expect_gt(split_rhat(x_shift, chains), 1.5)
 })
+
+test_that("ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations", {
+  skew <- jaba_elgm(reg_code, reg_data, k = 5)
+  marg <- jaba_elgm(reg_code, reg_data, k = 5, quantiles = "marginal")
+  expect_equal(skew$summary$mean, marg$summary$mean)
+  expect_equal(skew$summary$sd, marg$summary$sd)
+  q <- c("q025", "q500", "q975")
+  expect_equal(as.matrix(skew$summary[, q]), as.matrix(marg$summary[, q]), tolerance = 1e-2)
+  expect_s3_class(marg$quad, "aghq")
+  expect_false(inherits(skew$quad, "aghq"))
+  expect_output(print(skew), "Cornish-Fisher")
+  expect_error(jaba_elgm(reg_code, reg_data, grid = "sparse", quantiles = "marginal"), "product grid")
+})

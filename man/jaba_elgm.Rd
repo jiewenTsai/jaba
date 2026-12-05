@@ -12,7 +12,8 @@ jaba_elgm(
   grid = c("product", "sparse"),
   start = NULL,
   control = list(),
-  max_points = 1e+05
+  max_points = 1e+05,
+  quantiles = c("skew", "marginal", "sir")
 )
 }
 \arguments{
@@ -27,8 +28,7 @@ grid). Default 3.}
 
 \item{grid}{\code{"product"} or \code{"sparse"}. When neither \code{k} nor \code{grid} is
 given, the product grid is used up to 6 outer parameters (729 points) and
-the sparse grid beyond (with a message); the sparse grid gives means and
-SDs, and the quantiles are then filled in from SIR draws.}
+the sparse grid beyond (with a message).}
 
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
@@ -36,6 +36,9 @@ mode from \code{jaba_ml()}.}
 \item{control}{Extra \code{nlminb()} settings for finding the mode.}
 
 \item{max_points}{Refuse grids with more points than this.}
+
+\item{quantiles}{How the 2.5\%, 50\% and 97.5\% quantiles are found:
+\code{"skew"}, \code{"marginal"} or \code{"sir"} (see Details).}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the
@@ -62,12 +65,17 @@ Hessian, while INLA computes its hyperparameter marginals separately. It is
 not classical empirical Bayes, which treats the outer parameters as known
 and gives them no posterior SD.
 \item \code{k > 1} with the product grid has \code{k^d} points for \code{d} outer parameters,
-so it suits small \code{d}. Quantiles come from aghq's one-dimensional
-marginals.
+so it suits small \code{d}.
 \item \code{grid = "sparse"} uses a Smolyak sparse grid of level \code{k} from mvQuad
-(for \code{d = 30}, level 3 has 1,891 points instead of \code{3^30}). It gives
-moments only; for intervals use \code{jaba_draws()}.
+(for \code{d = 30}, level 3 has 1,891 points instead of \code{3^30}).
 }
+
+Means and SDs come from the grid nodes. Quantiles (\verb{quantiles =}):
+\code{"skew"} (default) uses the grid's mean, SD and skewness of each parameter
+on the estimation scale (Cornish-Fisher) and costs no extra evaluations;
+\code{"marginal"} uses aghq's one-dimensional marginals (product grid only,
+about \code{d + 1} times the cost of the grid); \code{"sir"} uses 2,000 SIR draws
+from \code{jaba_draws()} (10,000 more objective evaluations).
 
 The summary is on the scale of \code{model$obj$par}: \code{log_par} variables appear
 as \code{log(v)}; \verb{$summary_orig} (also printed) gives them on the original

@@ -125,7 +125,7 @@ jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S
       }
     }
   }
-  if (optimizer == "lbfgs") opt <- vi_lbfgs(obj_vi, lower, upper)
+  if (optimizer == "lbfgs") opt <- vi_lbfgs(obj_vi, lower, upper, nlminb_ctrl)
   if (optimizer == "nlminb") opt <- outer_nlminb(obj_vi$par, obj_vi$fn, obj_vi$gr, lower, upper, nlminb_ctrl,
     caller = "jaba_vi")
   sec <- proc.time()[["elapsed"]] - t0
@@ -255,13 +255,26 @@ vi_unpacker <- function(par_list, map, n_par) {
 }
 
 # L-BFGS-B：只記最近幾步的梯度，不做稠密的準牛頓矩陣運算（參數多時比 nlminb 快）
-vi_lbfgs <- function(obj, lower, upper) {
-  o <- tryCatch(stats::optim(obj$par, obj$fn, obj$gr, method = "L-BFGS-B", lower = lower, upper = upper,
-    control = list(maxit = 10000, factr = 1, pgtol = 0, lmm = 20)),
-    error = function(e) stop(nan_message("jaba_vi", e), call. = FALSE))
-  # 容忍度設到 0，所以 L-BFGS-B 通常在線搜尋到數值極限時停下（碼 52）；梯度已經很小就當作收斂
+vi_lbfgs <- function(obj, lower, upper, nlminb_ctrl = list()) {
+  # optim 遇到非有限的目標值就中斷；記住最後一個有限的點，中斷時從那裡改用 nlminb（它會退回去重試）
+  last <- new.env()
+  last$par <- obj$par
+  fn <- function(p) {
+    v <- obj$fn(p)
+    if (is.finite(v)) last$par <- p
+    v
+  }
+  o <- tryCatch(stats::optim(obj$par, fn, obj$gr, method = "L-BFGS-B", lower = lower, upper = upper,
+    control = list(maxit = 10000, factr = 1, pgtol = 0, lmm = 20)), error = function(e) NULL)
+  if (is.null(o)) {
+    message("jaba_vi: L-BFGS-B hit a non-finite ELBO; continuing with nlminb from the last finite point")
+    return(outer_nlminb(last$par, obj$fn, obj$gr, lower, upper, nlminb_ctrl, caller = "jaba_vi"))
+  }
+  # 容忍度設到 0，所以 L-BFGS-B 通常在線搜尋到數值極限時停下（碼 52）。梯度相對於目標值已經很小
+  # （1e-3，或目標值很大時 1e-6 |f|）就當作收斂
+  g_tol <- max(1e-3, 1e-6 * abs(o$value))
   if (identical(o$convergence, 52L) && grepl("LNSRCH", o$message %||% "") &&
-    isTRUE(max(abs(obj$gr(o$par))) < 1e-3)) {
+    isTRUE(max(abs(obj$gr(o$par))) < g_tol)) {
     o$convergence <- 0L
   }
   list(par = o$par, objective = o$value, convergence = o$convergence, message = o$message %||% "",

@@ -142,9 +142,10 @@ outer_start <- function(model, start, control) {
 #'   table on the original scale (`$summary`).
 #' @noRd
 jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
-                      max_points = 1e5) {
+                      max_points = 1e5, quantiles = c("skew", "marginal", "sir")) {
   check_bayes(model, "jaba_elgm")
   grid <- match.arg(grid)
+  quantiles <- match.arg(quantiles)
   if (!requireNamespace("aghq", quietly = TRUE)) stop("jaba_elgm: install the aghq package")
   d <- length(model$obj$par)
   basegrid <- NULL
@@ -177,11 +178,12 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   }
   hess <- prep$ff$he(opt$par)
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
-  if (is.null(basegrid)) {
+  if (quantiles == "marginal" && is.null(basegrid) && k > 1) {
+    # aghq 的一維邊際：每一維在其餘 d − 1 維再建一次格點，成本約 (d + 1) 倍
     quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
     log_ml <- aghq::get_log_normconst(quad)
   } else {
-    # 稀疏格點只做正規化：aghq() 的一維邊際會在其餘 d − 1 維建乘積格點（d = 30 時配置不了記憶體）
+    # 只做正規化：動差和分位數都從格點節點算（見 aghq_summary()）
     quad <- aghq::normalize_logpost(optres, k = k, basegrid = basegrid)
     log_ml <- quad$lognormconst
   }
@@ -191,7 +193,8 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(mvQuad::getNodes(basegrid)))
   structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
     optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
-    convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid), sec = sec),
+    convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid, quantiles),
+    quantile_source = quantile_label(quantiles, k), sec = sec),
     class = "jaba_bayes")
 }
 
@@ -256,15 +259,11 @@ jaba_moment <- function(x, f, values = FALSE) {
     return(rowMeans(vals))
   }
   tr <- outer_transform(x$model$lower, x$model$upper)
-  # 自己逐節點加權：aghq::compute_moment() 在 f 回傳純量時會把整張節點表一次傳給 f
-  nodes <- aghq::get_nodesandweights(x$quad)
-  d <- length(par_names)
-  node_mat <- as.matrix(nodes[, seq_len(d), drop = FALSE])
-  node_w <- exp(nodes$logpost_normalized) * nodes$weights
-  f_node <- function(u) g(tr$to_x(as.numeric(u)))
-  values <- apply(node_mat, 1, f_node)
-  if (is.null(dim(values))) return(sum(values * node_w))
-  as.vector(values %*% node_w)
+  # 逐節點加權（和 aghq_summary() 同一組節點與權重）
+  nd <- quad_nodes(x$quad, length(par_names))
+  values <- apply(nd$u, 1, \(u) g(tr$to_x(as.numeric(u))))
+  if (is.null(dim(values))) return(sum(values * nd$w))
+  as.vector(values %*% nd$w)
 }
 
 # 貝氏結果才有後驗；傳錯物件時說清楚
@@ -306,25 +305,28 @@ outer_labels <- function(model) {
   make.unique(lab)
 }
 
+# 格點節點（u 尺度）與正規化後的權重：Σ w = 1。稀疏格點的權重可以是負的
+quad_nodes <- function(quad, d) {
+  nw <- if (inherits(quad, "aghq")) aghq::get_nodesandweights(quad) else quad$nodesandweights
+  list(u = as.matrix(nw[, seq_len(d), drop = FALSE]), w = exp(nw$logpost_normalized) * nw$weights)
+}
+
+quantile_label <- function(quantiles, k) {
+  if (k == 1) return(NULL)
+  switch(quantiles, skew = "u-scale moments with a skewness correction (Cornish-Fisher)",
+    marginal = "aghq one-dimensional marginals", sir = "SIR draws")
+}
+
 # 後驗摘要（原尺度）
-#   k > 1：平均與 SD 用求積的動差；分位數由 u 尺度的邊際分位數逐元素轉回（轉換單調）
+#   k > 1：平均與 SD 用格點節點的加權動差（原尺度）。分位數依 quantiles：
+#     skew：u 尺度的平均、SD、偏態給 Cornish–Fisher 分位數，再逐元素轉回原尺度（轉換單調），不用多算目標函數
+#     marginal：aghq 的一維邊際（乘積格點；成本約 (d + 1) 倍）
+#     sir：SIR 抽樣（jaba_draws()，每個提議點都要算一次目標函數）
 #   k = 1：求積只有一點，動差會退化；改用 u 尺度的高斯近似，每個邊際用 1 維 Gauss–Hermite 算原尺度的動差
-#   稀疏格點：平均與 SD 用求積的動差；沒有一維邊際，分位數留 NA（用 jaba_draws()）
-aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
+aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quantiles = "skew") {
   u_mode <- optres$mode
-  if (grid == "sparse" && k > 1) {
-    mean_x <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u))))
-    mean_x2 <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u)))^2)
-    var_x <- mean_x2 - mean_x^2
-    # Smolyak 權重有負值：變異數可能算成負的，給 NA 並警告，不要靜默變成 0
-    if (any(var_x < 0)) {
-      warning(sprintf("jaba_elgm: the sparse grid gives a negative variance for %s; SD set to NA, use jaba_draws()",
-        paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
-    }
-    sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
-    return(data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = NA_real_, q500 = NA_real_,
-      q975 = NA_real_, row.names = NULL))
-  }
+  d <- length(u_mode)
+  probs <- c(0.025, 0.5, 0.975)
   if (k == 1) {
     cov_u <- tryCatch(solve(optres$hessian), error = function(e) NULL)
     if (is.null(cov_u) || any(!is.finite(diag(cov_u))) || any(diag(cov_u) <= 0)) {
@@ -342,16 +344,39 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product") {
     }
     mean_x <- vapply(seq_along(u_mode), \(j) sum(gh$weights * one(j, identity)), numeric(1))
     mean_x2 <- vapply(seq_along(u_mode), \(j) sum(gh$weights * one(j, \(v) v^2)), numeric(1))
-    qu <- lapply(seq_along(u_mode), \(j) u_mode[j] + sd_u[j] * stats::qnorm(c(0.025, 0.5, 0.975)))
+    var_x <- mean_x2 - mean_x^2
+    qu <- lapply(seq_along(u_mode), \(j) u_mode[j] + sd_u[j] * stats::qnorm(probs))
   } else {
-    # compute_moment 傳進來的是資料框的一列，先轉成數值向量
-    mean_x <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u))))
-    mean_x2 <- aghq::compute_moment(quad, \(u) tr$to_x(as.numeric(unlist(u)))^2)
-    qu <- aghq::compute_quantiles(quad, q = c(0.025, 0.5, 0.975))
+    nd <- quad_nodes(quad, d)
+    x_nodes <- t(apply(nd$u, 1, tr$to_x))
+    if (d == 1) x_nodes <- matrix(x_nodes, ncol = 1)
+    mean_x <- colSums(nd$w * x_nodes)
+    var_x <- colSums(nd$w * x_nodes^2) - mean_x^2
+    if (quantiles == "marginal" && inherits(quad, "aghq")) {
+      qu <- aghq::compute_quantiles(quad, q = probs)
+    } else {
+      # u 尺度的動差 → Cornish–Fisher：z + (z² − 1) γ / 6
+      m_u <- colSums(nd$w * nd$u)
+      c_u <- sweep(nd$u, 2, m_u)
+      v_u <- colSums(nd$w * c_u^2)
+      g_u <- colSums(nd$w * c_u^3) / pmax(v_u, 1e-300)^1.5
+      g_u[!is.finite(g_u)] <- 0
+      z <- stats::qnorm(probs)
+      qu <- lapply(seq_len(d), \(j) {
+        if (!is.finite(v_u[j]) || v_u[j] <= 0) return(rep(NA_real_, 3))
+        m_u[j] + sqrt(v_u[j]) * (z + (z^2 - 1) * g_u[j] / 6)
+      })
+    }
   }
-  sd_x <- sqrt(pmax(mean_x2 - mean_x^2, 0))
+  # Smolyak 權重有負值：變異數可能算成負的，給 NA 並警告，不要靜默變成 0
+  if (any(var_x < 0)) {
+    warning(sprintf("jaba_elgm: the sparse grid gives a negative variance for %s; SD set to NA, use jaba_draws()",
+      paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
+  }
+  sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
   q_mat <- t(vapply(seq_along(qu), \(j) {
     vapply(qu[[j]], \(qq) {
+      if (!is.finite(qq)) return(NA_real_)
       u <- u_mode
       u[j] <- qq
       tr$to_x(u)[j]
@@ -511,7 +536,7 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     print(tab, digits = digits, row.names = FALSE)
   }
   if (!is.null(x$quantile_source)) {
-    cat("  the sparse grid gives means and SDs; the quantiles come from", x$quantile_source, "(jaba_draws())\n")
+    cat("  quantiles:", x$quantile_source, "\n")
   }
   if (!is.null(x$summary_orig)) {
     cat("  on the original scale (mean and SD of v itself, not exp of the log-scale mean):\n")

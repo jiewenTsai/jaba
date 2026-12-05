@@ -165,6 +165,14 @@ dsl_has_empty <- function(e) {
 # prod(alpha[person, ]^Q[item, ])、補償型 MIRT 的 inprod(a[item, ], theta[person, ])
 dsl_reducers <- c("inprod", "sum", "prod", "max", "min", "mean")
 
+# 這個呼叫是不是彙總：min()、max() 只有一個引數時才是（max(v[person, ])），
+# 兩個以上引數時照 BUGS 逐元素算（max(0, x)）
+dsl_is_reducer <- function(e) {
+  if (!is.call(e) || !is.name(e[[1]])) return(FALSE)
+  fn <- as.character(e[[1]])
+  fn %in% dsl_reducers && !(fn %in% c("min", "max") && length(e) > 2)
+}
+
 # 常用 R 函數名 → BUGS 名稱
 dsl_fun_alias <- c(inv_logit = "ilogit", plogis = "ilogit", pnorm = "phi", Phi = "phi", qlogis = "logit")
 
@@ -175,7 +183,7 @@ dsl_rename_funs <- function(e, in_red = FALSE) {
     fn <- as.character(f)
     if (fn %in% names(dsl_fun_alias)) e[[1]] <- as.name(dsl_fun_alias[[fn]])
     if (in_red && fn == "^") e[[1]] <- as.name("pow")
-    in_red <- in_red || fn %in% dsl_reducers
+    in_red <- in_red || dsl_is_reducer(e)
   }
   if (identical(f, as.name("["))) return(e)
   for (k in seq_along(e)[-1]) e[[k]] <- dsl_rename_funs(e[[k]], in_red)
@@ -368,7 +376,7 @@ dsl_rows <- function(e, dims, in_red = FALSE) {
     return(dsl_common(vapply(idx[!empty], dsl_rows, integer(1), dims = dims), e))
   }
   if (identical(e[[1]], as.name("("))) return(dsl_rows(e[[2]], dims, in_red))
-  red <- in_red || (is.name(e[[1]]) && as.character(e[[1]]) %in% c(dsl_reducers, "pow"))
+  red <- in_red || dsl_is_reducer(e)
   dsl_common(vapply(as.list(e)[-1], dsl_rows, integer(1), dims = dims, in_red = red), e)
 }
 
@@ -387,7 +395,7 @@ dsl_index <- function(e, dims, n, i, in_red = FALSE) {
     }
   }
   # 索引式本身不在彙總裡（X[X_row, ] 的 X_row 照列加 [i]）
-  red <- !is_br && (in_red || (is.call(e) && is.name(e[[1]]) && as.character(e[[1]]) %in% dsl_reducers))
+  red <- !is_br && (in_red || dsl_is_reducer(e))
   if (n == 1L) {
     if (is.call(e)) for (k in seq_along(e)[-1]) if (!dsl_is_empty(e[[k]])) e[[k]] <- dsl_index(e[[k]], dims, n, i, red)
     return(e)

@@ -598,7 +598,9 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
       opt3 <- tryCatch(quiet_nan(stats::nlminb(opt$par, fn, gr, scale = sc, lower = lower, upper = upper,
         control = ctrl)), error = function(e) list(objective = NA_real_))
       if (is.finite(opt3$objective) && opt3$objective <= opt$objective) {
-        opt3$convergence <- if (grepl("singular|false", opt3$message %||% "")) opt$convergence else 0L
+        # 重跑只有在 nlminb 自己回報收斂時才算數；其他訊息（迭代上限等）保留原本的收斂碼
+        ok3 <- grepl("relative convergence|X-convergence|absolute function convergence", opt3$message %||% "")
+        opt3$convergence <- if (ok3) 0L else opt$convergence
         opt <- opt3
       }
     }
