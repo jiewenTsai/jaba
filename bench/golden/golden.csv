@@ -35,6 +35,11 @@
 "test-l1-frontend.R","jaba_ml(code, data, latent) is one step and matches mirt for the 2PL",1,10,3174.30745187202,3178.47265503702
 "test-l1-ir-layer.R","the rows of a marginalized variable get the role marginalize",1,14,75.9282170696246,75.9158689514854
 "test-l1-ir.R","generated quantities get role gen and stay out of the objective",1,2,4.42575413281869,4.43933679345374
+"test-l1-model-structure.R","2PL: one sr level of persons, items in the outer layer",1,10,218.640415038446,218.787418040285
+"test-l1-model-structure.R","three-level model: students nested in schools",1,8,223.425779874896,223.851984656662
+"test-l1-model-structure.R","persons crossed with items: two level-1 groups, flagged as crossed",1,3,220.360181763811,220.81020409617
+"test-l1-model-structure.R","two factors per person form one two-dimensional unit",1,10,226.96789984814,227.226107435654
+"test-l1-model-structure.R","latent classes are an enumerated level",1,6,222.867366886391,222.86511753449
 "test-l1-oracle.R","the oracle agrees with the generated objective (ML, Laplace layer)",1,3,56.6762893081979,56.5889869211217
 "test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",1,1,60.9912910785487,60.6531993718532
 "test-l1-oracle.R","the oracle includes the log Jacobian of log, simplex and pd parameters (Bayes)",2,3,84.0010165196829,83.8718406612175

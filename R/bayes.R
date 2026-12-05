@@ -207,12 +207,16 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   basegrid <- NULL
   if (grid == "sparse" && k > 1) {
     if (!requireNamespace("mvQuad", quietly = TRUE)) stop("jaba_elgm: grid = \"sparse\" needs the mvQuad package")
-    n_sparse <- sparse_size(d, k)
+    # 一維規則（E55）：預設 "nHe"（巢狀 Hermite，Genz–Keister；和 Heiss & Winschel 2008 的 KPN 相同）。
+    # 同 level 的多項式精確度和 "GHe" 相同，但沒有重複節點、Σ|w| 小一到兩個數量級（d = 16 level 4：
+    # nHe 2.7 對 GHe 38.9，皆除以 Σw；I 筆記 §3.4、verify_src 第 4 節）。option jaba.sparse_rule = "GHe" 回到舊規則
+    rule <- getOption("jaba.sparse_rule", "nHe")
+    n_sparse <- sparse_size(d, k, rule)
     if (n_sparse > max_points) {
       stop(sprintf("jaba_elgm: the sparse grid of level %d in %d dimensions has up to %.0f points, more than max_points",
         k, d, n_sparse))
     }
-    basegrid <- mvQuad::createNIGrid(d, "GHe", k, "sparse")
+    basegrid <- mvQuad::createNIGrid(d, rule, k, "sparse")
   } else if (k^d > max_points) {
     stop(sprintf("jaba_elgm: k^d = %d^%d grid points is more than max_points; use grid = \"sparse\" or a smaller k (k = 1 is the Gaussian at the mode)",
       k, d))
@@ -414,17 +418,27 @@ pareto_k <- function(lw) {
   (n_x * k + 10 * 0.5) / (n_x + 10)
 }
 
-# mvQuad 稀疏格點（Smolyak，GHe）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
-#   上界 = Σ_{extra = 0}^{level − 1} [x^extra] (1 + 2x + 3x² + …)^d（不合併重複的節點）
-#   d ≥ 4 時和 mvQuad 實測相同（d = 5：11、66、286、1001；d = 30：61、1891、39711）；d ≤ 3 時略多
-sparse_size <- function(d, level) {
-  sum(vapply(0:(level - 1), \(extra) sparse_count(d, extra), numeric(1)))
+# mvQuad 稀疏格點（Smolyak）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
+#   上界 = Σ_{extra = 0}^{level − 1} [x^extra] (Σ_l m_l x^(l−1))^d
+#   GHe（不巢狀）：m_l = l，各層的節點都算（不合併重複）。d ≥ 4 時和 mvQuad 實測相同
+#     （d = 5：11、66、286、1001；d = 30：61、1891、39711）；d ≤ 3 時略多
+#   nHe（巢狀）：m_l = 每層新增的節點數，一維點數 1, 3, 3, 7, 9, 9, 9, 9, 17, 19（verify_src 第 4 節）的差分
+#     1, 2, 0, 4, 2, 0, 0, 0, 8, 2；巢狀時這就是聯集的點數（含理論權重 0 的點）
+sparse_size <- function(d, level, rule = "GHe") {
+  base <- if (rule == "nHe") {
+    nhe_new <- c(1, 2, 0, 4, 2, 0, 0, 0, 8, 2)
+    if (level > length(nhe_new)) stop("jaba_elgm: the nHe sparse grid goes up to level 10", call. = FALSE)
+    nhe_new[seq_len(level)]
+  } else {
+    seq_len(level)
+  }
+  sum(vapply(0:(level - 1), \(extra) sparse_count(d, extra, base), numeric(1)))
 }
 
-# [x^extra] (1 + 2x + 3x² + …)^d，用多項式乘法
-sparse_count <- function(d, extra) {
+# [x^extra] (Σ_l base_l x^(l−1))^d，用多項式乘法
+sparse_count <- function(d, extra, base = seq_len(extra + 1)) {
   poly <- 1
-  base <- seq_len(extra + 1)
+  base <- c(base, numeric(max(0, extra + 1 - length(base))))[seq_len(extra + 1)]
   for (j in seq_len(d)) {
     nxt <- numeric(extra + 1)
     for (a in seq_along(poly)) {

@@ -56,7 +56,7 @@ Generate <- function(condition, fixed_objects) {
 }
 
 Analyse <- function(condition, dat, fixed_objects) {
-  # jaba_model() 還沒匯出（內嵌語法標為實驗中）
+  # 已安裝的 jaba（0.6.1）還沒匯出 jaba_model()，所以用 :::
   m <- jaba:::jaba_model({
     nu ~ normal(0, 10, dim = n_ind) |> cut(se = "sandwich")
     lambda ~ normal(0, 10, dim = n_ind) |> cut()
@@ -70,11 +70,12 @@ Analyse <- function(condition, dat, fixed_objects) {
   est <- fit$par[["beta"]]
   se_of <- function(v) sqrt(diag(v))[["beta"]]
   out <- c(est = est, se_naive = se_of(fit$modular$cov_naive), se_corrected = se_of(fit$modular$cov_corrected),
-    se_sandwich = se_of(vcov(fit)), pb_sd = NA, pb_lower = NA, pb_upper = NA)
+    se_sandwich = se_of(vcov(fit)))
+  # SimDesign 把含 NA 的結果當成失敗而重抽，所以不跑 PBMI 時不放 pb_ 欄位
   if (fixed_objects$n_boot > 0) {
     pb <- jaba::jaba_pbmi(fit, n_boot = fixed_objects$n_boot, seed = sample.int(1e6, 1))
     row <- pb$summary[pb$summary$par == "beta", ]
-    out[c("pb_sd", "pb_lower", "pb_upper")] <- c(row$boot_sd, row$lower, row$upper)
+    out <- c(out, pb_sd = row$boot_sd, pb_lower = row$lower, pb_upper = row$upper)
   }
   out
 }
@@ -93,7 +94,7 @@ Summarise <- function(condition, results, fixed_objects) {
     cover_sandwich = cover(r$se_sandwich, truth),
     cover_mean_naive = cover(r$se_naive, centre), cover_mean_corrected = cover(r$se_corrected, centre),
     cover_mean_sandwich = cover(r$se_sandwich, centre))
-  if (!all(is.na(r$pb_sd))) {
+  if ("pb_sd" %in% names(r)) {
     out <- c(out, ratio_pbmi = mean(r$pb_sd, na.rm = TRUE) / emp_sd,
       cover_pbmi = mean(r$pb_lower <= truth & truth <= r$pb_upper, na.rm = TRUE),
       cover_mean_pbmi = mean(r$pb_lower <= centre & centre <= r$pb_upper, na.rm = TRUE))

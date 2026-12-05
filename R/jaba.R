@@ -78,7 +78,12 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
 #'   first round is centered at the modes under the starting values.
 #'   Much faster than a fine fixed grid when each unit has two or more `sr`
-#'   dimensions.
+#'   dimensions. Choose q from 4, 7, 10 or 13: the error falls in steps, and
+#'   q = 2 and 3 are in the same rate class as Laplace (q = 1; Bilodeau,
+#'   Stringer and Tang, 2026, rate class floor((q + 2) / 3)): their error
+#'   shrinks at the same rate as Laplace's as the data per unit grow. When
+#'   comparing two values of q, take them from different classes (7 against
+#'   10, not 10 against 11).
 #' @param latent The simple interface. Used when none of `fixed`, `random`,
 #'   `sr` and `marginalize` is given. Name the latent variables (one value per
 #'   person, group or unit, such as `theta` or a random intercept `u`) as a
