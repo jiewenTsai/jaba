@@ -51,13 +51,17 @@
 #' of the inverse Hessian of each unit). Starting from `jaba_ml()` avoids local
 #' optima in which a loading collapses to 0.
 #'
-#' Optimizers: `"newton"` (default) tapes the gradient and the sparse Hessian
-#' of -ELBO once with RTMB and takes damped Newton steps (Levenberg damping and
-#' step halving), usually fewer than 10; the Hessian at the solution also
-#' gives the standard errors. If Newton stops before convergence, `nlminb()`
-#' continues from where it stopped. `"lbfgs"` (`optim()` L-BFGS-B) and
-#' `"nlminb"` use the gradient only and need no Hessian tape; with many units
-#' `nlminb()` spends most of its time in its own dense quasi-Newton algebra.
+#' Optimizers: `"lbfgs"` (default, `optim()` L-BFGS-B) keeps only the last
+#' gradients, so its cost stays low when there are thousands of `m_i` and
+#' `L_i`; the standard errors then come from finite differences of the
+#' gradient. `"newton"` tapes the gradient and the sparse Hessian of -ELBO
+#' once with RTMB and takes damped Newton steps (Levenberg damping and step
+#' halving), usually fewer than 10, and the Hessian at the solution gives the
+#' standard errors; it converges more tightly, but building the Hessian tape
+#' can take longer than the whole L-BFGS-B fit. If Newton stops before
+#' convergence, `nlminb()` continues from where it stopped. `"nlminb"` gives
+#' the same estimates, but with many units it spends most of its time in its
+#' own dense quasi-Newton algebra (several times slower).
 #'
 #' When several fits run in parallel (for example a simulation with one
 #' worker per core), set the BLAS to one thread in every worker
@@ -79,8 +83,8 @@
 #' @param se Compute standard errors (default `TRUE`).
 #' @param max_nodes Refuse product rules or draws larger than this (the model
 #'   is evaluated at every node, so memory and time grow with it).
-#' @param optimizer `"newton"` (sparse Hessian from RTMB), `"lbfgs"` or
-#'   `"nlminb"`; see Details.
+#' @param optimizer `"lbfgs"` (default), `"newton"` (sparse Hessian from
+#'   RTMB) or `"nlminb"`; see Details.
 #' @return An object of class `c("jaba_vi", "jaba_fit")`: `par` (outer
 #'   estimates; `summary()`, `vcov()`, `jaba_delta()` and
 #'   `summary(scale = "original")` work as for `jaba_ml()`), `elbo`,
@@ -89,7 +93,7 @@
 #'   unit).
 #' @export
 jaba_vi <- function(model, data = NULL, ..., method = c("gh", "draws"), q = 7, S = 200, seed = 1, start = NULL,
-                    control = list(), se = TRUE, max_nodes = 3000, optimizer = c("newton", "nlminb", "lbfgs")) {
+                    control = list(), se = TRUE, max_nodes = 3000, optimizer = c("lbfgs", "newton", "nlminb")) {
   method <- match.arg(method)
   optimizer <- match.arg(optimizer)
   ff <- from_fit(model, start, "jaba_vi")

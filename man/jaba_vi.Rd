@@ -16,7 +16,7 @@ jaba_vi(
   control = list(),
   se = TRUE,
   max_nodes = 3000,
-  optimizer = c("newton", "nlminb", "lbfgs")
+  optimizer = c("lbfgs", "newton", "nlminb")
 )
 }
 \arguments{
@@ -44,8 +44,8 @@ and when Newton hands over to \code{nlminb()}).}
 \item{max_nodes}{Refuse product rules or draws larger than this (the model
 is evaluated at every node, so memory and time grow with it).}
 
-\item{optimizer}{\code{"newton"} (sparse Hessian from RTMB), \code{"lbfgs"} or
-\code{"nlminb"}; see Details.}
+\item{optimizer}{\code{"lbfgs"} (default), \code{"newton"} (sparse Hessian from
+RTMB) or \code{"nlminb"}; see Details.}
 }
 \value{
 An object of class \code{c("jaba_vi", "jaba_fit")}: \code{par} (outer
@@ -100,13 +100,17 @@ approximation at those values (the conditional mode and the Cholesky factor
 of the inverse Hessian of each unit). Starting from \code{jaba_ml()} avoids local
 optima in which a loading collapses to 0.
 
-Optimizers: \code{"newton"} (default) tapes the gradient and the sparse Hessian
-of -ELBO once with RTMB and takes damped Newton steps (Levenberg damping and
-step halving), usually fewer than 10; the Hessian at the solution also
-gives the standard errors. If Newton stops before convergence, \code{nlminb()}
-continues from where it stopped. \code{"lbfgs"} (\code{optim()} L-BFGS-B) and
-\code{"nlminb"} use the gradient only and need no Hessian tape; with many units
-\code{nlminb()} spends most of its time in its own dense quasi-Newton algebra.
+Optimizers: \code{"lbfgs"} (default, \code{optim()} L-BFGS-B) keeps only the last
+gradients, so its cost stays low when there are thousands of \code{m_i} and
+\code{L_i}; the standard errors then come from finite differences of the
+gradient. \code{"newton"} tapes the gradient and the sparse Hessian of -ELBO
+once with RTMB and takes damped Newton steps (Levenberg damping and step
+halving), usually fewer than 10, and the Hessian at the solution gives the
+standard errors; it converges more tightly, but building the Hessian tape
+can take longer than the whole L-BFGS-B fit. If Newton stops before
+convergence, \code{nlminb()} continues from where it stopped. \code{"nlminb"} gives
+the same estimates, but with many units it spends most of its time in its
+own dense quasi-Newton algebra (several times slower).
 
 When several fits run in parallel (for example a simulation with one
 worker per core), set the BLAS to one thread in every worker
