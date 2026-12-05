@@ -102,3 +102,26 @@ test_that("Seeds: the re-centred objective equals integrate() over each plate", 
   ref <- ll + sum(dnorm(x[1:4], 0, 10, log = TRUE)) + dunif(x[5], 0, 10, log = TRUE)
   expect_lt(abs(-fz$model$recentred$fn(x) - ref), 1e-4)
 })
+
+test_that("one Newton step from the extrapolated mode matches the exact inner solve; grid points in parallel", {
+  dat <- hpv_data()
+  mod <- jaba(hpv_code, dat, latent = list(quadrature = "u"), bayes = TRUE)
+  fz <- suppressMessages(jaba:::freeze_adaptive(mod))
+  expect_equal(fz$model$recentred$inner, "newton1")
+  q <- fz$model$sr_frozen
+  rc_exact <- jaba:::recentred_ff(mod, fz$start, q, inner = "exact")
+  pts <- rbind(c(-2.35, 24), c(-2.35, 30), c(-2.2, 18), c(-2.4, 34))
+  one <- apply(pts, 1, fz$model$recentred$fn)
+  exact <- apply(pts, 1, rc_exact$fn)
+  # 中心差一點點時適應性求積幾乎不變：實測最多差 1.2e-3（th2 = 18），比 Gauss–Hermite 本身對 integrate() 的誤差
+  # （0.006 到 0.008，見上一個測試）小
+  expect_lt(max(abs(one - exact)), 5e-3)
+  # 自己的正規化（可平行）和 aghq::normalize_logpost() 相同
+  skip_on_os("windows")
+  fit1 <- suppressMessages(jaba_elgm(fz$model, start = fz$start, k = 5))
+  fit2 <- suppressMessages(jaba_elgm(fz$model, start = fz$start, k = 5, cores = 2))
+  expect_equal(fit2$log_ml, fit1$log_ml)
+  expect_equal(fit2$summary, fit1$summary)
+  ref <- aghq::normalize_logpost(fit1$optresults, k = 5)
+  expect_equal(fit1$log_ml, ref$lognormconst, tolerance = 1e-12)
+})

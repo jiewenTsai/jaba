@@ -142,11 +142,13 @@ outer_start <- function(model, start, control) {
 #'   table on the original scale (`$summary`).
 #' @noRd
 jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL, control = list(),
-                      max_points = 1e5, quantiles = c("skew", "marginal", "sir")) {
+                      max_points = 1e5, quantiles = c("skew", "marginal", "sir"), cores = 1L) {
   check_bayes(model, "jaba_elgm")
   grid <- match.arg(grid)
   quantiles <- match.arg(quantiles)
-  if (!requireNamespace("aghq", quietly = TRUE)) stop("jaba_elgm: install the aghq package")
+  if (!requireNamespace("aghq", quietly = TRUE) || !requireNamespace("mvQuad", quietly = TRUE)) {
+    stop("jaba_elgm: install the aghq and mvQuad packages")
+  }
   d <- length(model$obj$par)
   basegrid <- NULL
   if (grid == "sparse" && k > 1) {
@@ -183,8 +185,8 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
     quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
     log_ml <- aghq::get_log_normconst(quad)
   } else {
-    # 只做正規化：動差和分位數都從格點節點算（見 aghq_summary()）
-    quad <- aghq::normalize_logpost(optres, k = k, basegrid = basegrid)
+    # 只做正規化：動差和分位數都從格點節點算（見 aghq_summary()）；節點可以分到多核心求值
+    quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
   sec <- proc.time()[["elapsed"]] - t0
@@ -303,6 +305,44 @@ outer_labels <- function(model) {
       if (v %in% model$layers$simplex_par) sprintf("alr(%s)", elem) else elem
   }
   make.unique(lab)
+}
+
+# 同 aghq::normalize_logpost()（aghq 0.4.1）：GHe 格點依眾數與 Hessian 縮放，在每個節點算 log 後驗，
+# 再加權 log-sum-exp 得 log p(y)。差別只在節點的求值可以用 parallel::mclapply() 分到多核心
+# （fork 後各行程有自己的 TMB 物件；Windows 上 cores 只能是 1）。回傳結構和 aghq 相同
+grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
+  d <- length(optres$mode)
+  thegrid <- if (is.null(basegrid)) {
+    mvQuad::createNIGrid(dim = d, type = "GHe", level = k, ndConstruction = "product")
+  } else {
+    with(basegrid, mvQuad::createNIGrid(dim = dim, type = type, level = level, ndConstruction = ndConstruction))
+  }
+  mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(solve(optres$hessian)), dec.type = 2)
+  nodes <- mvQuad::getNodes(thegrid)
+  nodes <- matrix(nodes, ncol = d)
+  rows <- lapply(seq_len(nrow(nodes)), \(i) nodes[i, ])
+  cores <- if (.Platform$OS.type == "windows") 1L else max(1L, as.integer(cores))
+  logpost <- if (cores > 1 && length(rows) > cores) {
+    unlist(parallel::mclapply(rows, optres$ff$fn, mc.cores = cores))
+  } else {
+    vapply(rows, optres$ff$fn, numeric(1))
+  }
+  nw <- as.data.frame(nodes)
+  names(nw) <- paste0("theta", seq_len(d))
+  nw$weights <- as.vector(mvQuad::getWeights(thegrid))
+  nw$logpost <- logpost
+  ok <- is.finite(logpost)
+  if (!all(ok)) {
+    warning(sprintf("jaba_elgm: the log posterior is not finite at %d of %d grid points; they get weight 0",
+      sum(!ok), length(ok)), call. = FALSE)
+  }
+  lw <- logpost[ok] + log(abs(nw$weights[ok]))
+  sg <- sign(nw$weights[ok])
+  top <- max(lw)
+  lognormconst <- top + log(sum(sg * exp(lw - top)))
+  nw$logpost_normalized <- logpost - lognormconst
+  nw$logpost_normalized[!ok] <- -Inf
+  list(nodesandweights = nw, grid = thegrid, lognormconst = lognormconst)
 }
 
 # 格點節點（u 尺度）與正規化後的權重：Σ w = 1。稀疏格點的權重可以是負的

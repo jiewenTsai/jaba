@@ -24,6 +24,7 @@ Imports:
     TMB,
     Matrix,
     methods,
+    parallel,
     stats,
     utils
 Suggests:

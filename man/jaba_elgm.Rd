@@ -13,7 +13,8 @@ jaba_elgm(
   start = NULL,
   control = list(),
   max_points = 1e+05,
-  quantiles = c("skew", "marginal", "sir")
+  quantiles = c("skew", "marginal", "sir"),
+  cores = 1L
 )
 }
 \arguments{
@@ -39,6 +40,10 @@ mode from \code{jaba_ml()}.}
 
 \item{quantiles}{How the 2.5\%, 50\% and 97.5\% quantiles are found:
 \code{"skew"}, \code{"marginal"} or \code{"sir"} (see Details).}
+
+\item{cores}{Evaluate the grid points on this many cores
+(\code{parallel::mclapply()}; not on Windows). Worth it when one evaluation is
+slow, for example a large \code{quadrature()} layer.}
 }
 \value{
 An object of class \code{jaba_bayes} with the summary (\verb{$summary}), the

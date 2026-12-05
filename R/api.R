@@ -123,12 +123,16 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
 #' @param max_points Refuse grids with more points than this.
 #' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
 #'   `"skew"`, `"marginal"` or `"sir"` (see Details).
+#' @param cores Evaluate the grid points on this many cores
+#'   (`parallel::mclapply()`; not on Windows). Worth it when one evaluation is
+#'   slow, for example a large `quadrature()` layer.
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
 #'   aghq object (`$quad`) and the log evidence (`$log_ml`). Use `jaba_draws()`
 #'   and `jaba_moment()` on it.
 #' @export
 jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sparse"), start = NULL,
-                      control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir")) {
+                      control = list(), max_points = 1e5, quantiles = c("skew", "marginal", "sir"),
+                      cores = 1L) {
   auto_grid <- missing(grid) && is.null(k)
   grid <- match.arg(grid)
   quantiles <- match.arg(quantiles)
@@ -155,7 +159,7 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
     stop("jaba_elgm: quantiles = \"marginal\" needs the product grid; use \"skew\" or \"sir\"", call. = FALSE)
   }
   out <- jaba_aghq(model, k = k, grid = grid, start = start, control = control, max_points = max_points,
-    quantiles = quantiles)
+    quantiles = quantiles, cores = cores)
   out$method <- if (k == 1) "ELGM, k = 1 (Gaussian at the mode)" else paste("ELGM,", out$method)
   if (quantiles == "sir" && k > 1) {
     # SIR：每個提議點都要算一次目標函數（含內層），比格點本身貴很多
