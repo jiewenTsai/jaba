@@ -68,6 +68,7 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
   frozen$skip_grid_check <- TRUE
   if (!isTRUE(frozen$sr_laplace)) {
     lap_model <- model
+    lap_model$sr_units <- frozen$sr_units
     lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
     frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
     frozen$quad_tape <- lap_model$quad_tape

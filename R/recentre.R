@@ -29,20 +29,25 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
   k_sr <- sum(lengths(start[sr]))
   rnd_names <- names(lp)[rnd]
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
-  ul <- unit_labels(model$ir, sr, character(), model$idx)
-  elem_dep <- elem_data_counts(model$ir, ul)
   # 每個單位的元素順序（資料多的在前，和 adaptive_obj() 相同）與 L 的非零位置：只看資料，和外層值無關
-  units <- lapply(split(seq_len(k_sr), ul$elem_unit), \(e) e[order(-elem_dep[e])])
-  one_dim <- all(lengths(units) == 1)
-  trip <- do.call(rbind, lapply(units, \(e) {
-    nz <- which(lower.tri(diag(length(e)), diag = TRUE), arr.ind = TRUE)
-    data.frame(i = e[nz[, 1]], j = e[nz[, 2]], r = nz[, 1], c = nz[, 2], d = nz[, 1] == nz[, 2])
-  }))
+  info <- sr_unit_info(model)
+  units <- info$units
+  one_dim <- info$one_dim
+  trip <- if (one_dim) {
+    e <- unlist(units, use.names = FALSE)
+    data.frame(i = e, j = e, d = TRUE)
+  } else {
+    m <- do.call(rbind, lapply(units, \(e) {
+      nz <- which(lower.tri(diag(length(e)), diag = TRUE), arr.ind = TRUE)
+      cbind(e[nz[, 1]], e[nz[, 2]], nz[, 1] == nz[, 2])
+    }))
+    data.frame(i = m[, 1], j = m[, 2], d = m[, 3] == 1)
+  }
   n_trip <- nrow(trip)
   # 給定 sr 的 Hessian 區塊，算 L 的非零元素（順序同 trip）
   scale_vals <- function(h_sr) {
     if (one_dim) {
-      hd <- diag(h_sr)
+      hd <- as.vector(Matrix::diag(h_sr))[trip$i]
       return(1 / sqrt(abs(hd)))
     }
     unlist(lapply(units, \(e) {

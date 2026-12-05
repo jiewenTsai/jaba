@@ -489,6 +489,41 @@ casewise_par_builder <- function(fit, latent) {
   }
 }
 
+# sr 的單位結構：只看資料，和外層值無關，所以 adaptive_ml() 算一次存在 model$sr_units，每輪重用
+# （2PL 3000 人每次重算約 0.4 秒，是每輪重錄磁帶時間的四分之一）。
+# 單位內的元素依資料筆數排序：L 是下三角，單位內排第 k 的元素用到 x_1..x_k，所以每筆資料的格點維度由它
+# 用到的元素中排最後的決定。資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
+# 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
+sr_unit_info <- function(model) {
+  if (!is.null(model$sr_units)) return(model$sr_units)
+  ul <- unit_labels(model$ir, model$layers$sr, character(), model$idx)
+  elem_dep <- elem_data_counts(model$ir, ul)
+  units <- lapply(split(seq_along(ul$elem_unit), ul$elem_unit), \(e) e[order(-elem_dep[e])])
+  list(ul = ul, elem_dep = elem_dep, units = units, one_dim = all(lengths(units) == 1))
+}
+
+# 每個單位的尺度 L（L L' = H^{-1}）的非零元素：i、j 是 sr 元素的位置，d 標示對角。
+# 每個單位一維時不跑逐單位的迴圈（1 / sqrt(h)，H 不正定時取絕對值並計數，和 unit_chol() 相同）
+unit_scale <- function(h_sr, info) {
+  if (info$one_dim) {
+    e <- unlist(info$units, use.names = FALSE)
+    h_d <- as.vector(Matrix::diag(h_sr))[e]
+    bad <- !(is.finite(h_d) & h_d > 0)
+    trip <- data.frame(i = e, j = e, x = 1 / sqrt(abs(h_d)), d = TRUE)
+    return(list(trip = trip, n_fallback = sum(bad)))
+  }
+  n_fallback <- 0
+  parts <- lapply(info$units, \(e) {
+    uc <- unit_chol(as.matrix(h_sr[e, e]))
+    l_b <- uc$l
+    nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
+    n_fallback <<- n_fallback + uc$fallback
+    cbind(e[nz[, 1]], e[nz[, 2]], l_b[nz], nz[, 1] == nz[, 2])
+  })
+  m <- do.call(rbind, parts)
+  list(trip = data.frame(i = m[, 1], j = m[, 2], x = m[, 3], d = m[, 4] == 1), n_fallback = n_fallback)
+}
+
 # 適應性 Gauss–Hermite 的目標函數：sr 變數寫成 u = 眾數 + L x，x 在 q 點 GH 格點上用 TMB 的 SR 加總。
 # 眾數與 L（每個單位後驗共變異的 Cholesky）在外層參數 par 下由 Laplace 目標函數 model$obj 取得，
 # 這一輪內固定（gllamm 的做法）。random 變數仍用 Laplace
@@ -507,25 +542,12 @@ adaptive_obj <- function(model, par, q) {
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
   mode <- lp[rnd][pos]
   h_sr <- hess[pos, pos]
-  ul <- unit_labels(model$ir, sr, character(), model$idx)
-  elems <- split(seq_len(k_sr), ul$elem_unit)
-  # L 是下三角：單位內排第 k 的元素用到 x_1..x_k，所以每筆資料的格點維度由它用到的元素中排最後的決定。
-  # 資料多的變數排前面（例如 z1 進 8 題、z2 只進 2 題：z1 在前時 6 題只需 1 維格點）。
-  # 排反了 SR 的磁帶會大好幾倍（d07 三層類別 CFA 第 2 輪超過 20 GB，std::bad_alloc）
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
-  elem_dep <- elem_data_counts(model$ir, ul)
-  n_fallback <- 0
-  trip <- lapply(elems, \(e) {
-    e <- e[order(-elem_dep[e])]
-    uc <- unit_chol(as.matrix(h_sr[e, e]))
-    l_b <- uc$l
-    nz <- which(lower.tri(l_b, diag = TRUE), arr.ind = TRUE)
-    n_fallback <<- n_fallback + uc$fallback
-    data.frame(i = e[nz[, 1]], j = e[nz[, 2]], x = l_b[nz], d = nz[, 1] == nz[, 2])
-  })
-  trip <- do.call(rbind, trip)
+  sc <- unit_scale(h_sr, sr_unit_info(model))
+  trip <- sc$trip
+  n_fallback <- sc$n_fallback
   l_mat <- Matrix::sparseMatrix(i = trip$i, j = trip$j, x = trip$x, dims = c(k_sr, k_sr))
   log_det <- sum(log(trip$x[trip$d]))
   sr_len <- lengths(start[sr])
@@ -551,9 +573,9 @@ adaptive_obj <- function(model, par, q) {
 # L 是下三角，單位內依資料筆數排序後，只依賴排第 k 個元素的資料要在 q^k 個點上計算；
 # 這裡假設 L 是滿的（第 2 輪以後通常如此），所以是上界。資料筆數逐元素算（缺失的作答不算）
 quad_memory_evals <- function(model, q) {
-  sr <- model$layers$sr
-  ul <- unit_labels(model$ir, sr, character(), model$idx)
-  elem_dep <- elem_data_counts(model$ir, ul)
+  info <- sr_unit_info(model)
+  ul <- info$ul
+  elem_dep <- info$elem_dep
   per_unit <- vapply(split(elem_dep, ul$elem_unit), \(d) {
     d <- sort(d, decreasing = TRUE)
     sum(d * q^seq_along(d))
@@ -634,7 +656,7 @@ memory_limit_gb <- function(avail = available_memory_gb()) {
 adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   lay <- model$layers
   sr <- lay$sr
-  ul <- unit_labels(model$ir, sr, character(), model$idx)
+  ul <- sr_unit_info(model)$ul
   n_unit <- ul$n_unit
   k_sr <- length(ul$elem_unit)
   uq <- unit_quadrature(mode, hess[pos, pos], ul$elem_unit, n_unit, q)
@@ -771,6 +793,8 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   prev <- -Inf
   prev_par <- NULL
   rounds_done <- FALSE
+  model$sr_units <- sr_unit_info(model)
+  base$sr_units <- model$sr_units
   choice <- quad_tape_choice(model, model$sr_adaptive)
   model$quad_tape <- choice$tape
   mem_gb <- choice$gb
@@ -829,7 +853,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
   if (check_q && is.finite(fit$nll)) {
     q <- model$sr_adaptive
-    ul <- unit_labels(model$ir, model$layers$sr, character(), model$idx)
+    ul <- model$sr_units$ul
     dim_u <- max(tabulate(ul$elem_unit))
     # 二維以上時點數是 (2q)^d，記憶體吃不消（2 維 GRM 的 20 × 20 點已超過 20 GB）：只在一維時加倍重估，
     # 二維時改用一半的點數比較，差很多就提醒
