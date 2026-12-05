@@ -543,7 +543,7 @@ unit_labels <- function(ir, latent, marginalize, idx) {
   seed_name <- c(elem_name, z_names)
   seed_gid <- c(elem_gid, z_gid)
   list(unit_gid = unit_gid, n_unit = length(unit_root), elem_unit = unit_gid[elem_gid], elem_name = elem_name,
-    elem_gid = elem_gid, unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid])
+    elem_gid = elem_gid, unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid], node_gid = seed_gid)
 }
 
 # 由外層參數 th（可以是 AD）與潛在值 u 組出目標函數的參數清單；有 map 時照因子水準展開
