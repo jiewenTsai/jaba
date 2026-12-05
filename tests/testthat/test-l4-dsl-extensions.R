@@ -17,8 +17,8 @@ test_that("censor(upper =) on a log-normal time matches survreg", {
     t ~ lognormal(b0 + b1 * x, s) |> censor(upper = 5)
   })
   dat <- list(t = pmin(t_raw, 5), x = x)
-  code <- dsl_to_bugs(cens, dat)$code
-  expect_match(bugs_lines(code), all = FALSE, "t_cens\\[i\\] ~ dinterval\\(t\\[i\\], t_limits\\[i, 1L:2L\\]\\)")
+  code <- dsl_translate(cens, dat)$code
+  expect_match(bugs_lines(code), all = FALSE, "t_cens\\[i\\] ~ dinterval\\(t = t\\[i\\], c = t_limits\\[i, 1L:2L\\]\\)")
   fit <- jaba(cens, data = dat, method = "ml")
   ref <- survival::survreg(survival::Surv(pmin(t_raw, 5), t_raw < 5) ~ x, dist = "lognormal")
   expect_equal(as.numeric(logLik(fit)), as.numeric(logLik(ref)), tolerance = 1e-6)
@@ -31,7 +31,7 @@ test_that("censor() needs fully observed data", {
     s ~ half_normal(5)
     t ~ lognormal(b0, s) |> censor(upper = 5)
   })
-  expect_error(dsl_to_bugs(cens, list(t = c(1, NA, 3))), "missing values")
+  expect_error(dsl_translate(cens, list(t = c(1, NA, 3))), "missing values")
 })
 
 test_that("asymmetric_laplace() gives the rq quantile regression", {
@@ -102,7 +102,7 @@ test_that("categorical(logit =) is the nominal response model of mirt (Science)"
     theta ~ normal(0, 1, dim = n) |> quadrature()
     y ~ categorical(logit = a[item, ] * theta[person] + c[item, ])
   })
-  expect_match(bugs_lines(dsl_to_bugs(nrm, dat)$code), "dcatlogit", all = FALSE)
+  expect_match(bugs_lines(dsl_translate(nrm, dat)$code), "dcatlogit", all = FALSE)
   a0 <- cbind(0, matrix(1:3, 4, 3, byrow = TRUE))
   fit <- jaba(nrm, data = dat, inits = list(a = a0, c = matrix(0, 4, 4)), method = "ml")
   # mirt::mirt(Science, 1, "nominal")：-1608.455（mirt 的 EM 收斂門檻較寬）
@@ -123,7 +123,7 @@ test_that("partial_credit(disc = a[item, ]) is the TPPCM (CDM::data.Students)", 
     theta ~ normal(0, 1, dim = n) |> grid()
     y ~ partial_credit(theta[person], b[item, ], disc = a[item, ])
   })
-  expect_match(bugs_lines(dsl_to_bugs(tppcm, dat)$code), "dtppcm", all = FALSE)
+  expect_match(bugs_lines(dsl_translate(tppcm, dat)$code), "dtppcm", all = FALSE)
   fit <- jaba(tppcm, data = dat, inits = list(a = matrix(1, 4, 3), b = matrix(0, 4, 3)), method = "ml")
   # 同一資料的 BUGS 版（dtppcm 手寫 BUGS）與 TAM：-9419.604 / -9419.605
   expect_equal(as.numeric(logLik(fit)), -9419.604, tolerance = 1e-6)
@@ -148,7 +148,7 @@ test_that("lkj_corr() fixes factor variances at 1 (HS CFA equals lavaan std.lv)"
     method = "ml")
   # lavaan::cfa(..., meanstructure = TRUE, std.lv = TRUE)
   expect_equal(as.numeric(logLik(fit)), -3737.745, tolerance = 1e-6)
-  code <- bugs_lines(dsl_to_bugs(cfa, dat)$code)
+  code <- bugs_lines(dsl_translate(cfa, dat)$code)
   expect_true(all(c("R[1L, 1L] <- 1", "R[2L, 2L] <- 1", "R[3L, 3L] <- 1") %in% code))
   expect_equal(sum(grepl("R_cpc\\[m\\] ~ dbeta", code)), 1)
 })

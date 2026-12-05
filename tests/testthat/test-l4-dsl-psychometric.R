@@ -15,8 +15,8 @@ test_that("GRM, GPCM and PCM in the embedded syntax match mirt (Science)", {
     theta ~ normal(0, 1, dim = n) |> quadrature()
     y ~ ordered_logistic(a[item] * theta[person], kappa[item, ])
   })
-  expect_equal(deparse1(dsl_to_bugs(grm, dat)$code[[5]]),
-    "for (i in 1L:1568L) y[i] ~ dordlogit(a[item[i]] * theta[person[i]], kappa[item[i], 1L:3L])")
+  expect_equal(deparse1(dsl_translate(grm, dat)$code[[5]]),
+    "for (i in 1L:1568L) y[i] ~ dordlogit(eta = a[item[i]] * theta[person[i]], cut = kappa[item[i], 1L:3L])")
   fit <- jaba(grm, data = dat, method = "ml")
   ref <- mirt::mirt(mirt::Science, 1, "graded", verbose = FALSE)
   expect_equal(as.numeric(logLik(fit)), mirt::extract.mirt(ref, "logLik"), tolerance = 1e-5)
@@ -63,22 +63,22 @@ test_that("probit, inv_logit and row reductions translate as in BUGS", {
     mastery <- prod(alpha[person, ]^Q[item, ])
     y ~ bernoulli(p = mastery * 0.9 + (1 - mastery) * inv_logit(g[item]))
   })
-  code <- dsl_to_bugs(m, dat)$code
-  expect_equal(deparse1(code[[3]]), "for (i in 1L:3L) for (j in 1L:2L) alpha[i, j] ~ dbern(pk[j])")
+  code <- dsl_translate(m, dat)$code
+  expect_equal(deparse1(code[[3]]), "for (i in 1L:3L) for (j in 1L:2L) alpha[i, j] ~ dbern(prob = pk[j])")
   expect_equal(deparse1(code[[5]]), "for (i in 1L:12L) mastery[i] <- prod(pow(alpha[person[i], 1L:2L], Q[item[i], 1L:2L]))")
   expect_match(deparse1(code[[6]]), "ilogit(g[item[i]])", fixed = TRUE)
   m2 <- jaba_model({
     d ~ normal(0, 1, dim = n_item)
     y ~ bernoulli(probit = d[item])
   })
-  expect_equal(deparse1(dsl_to_bugs(m2, dat)$code[[3]]), "for (i in 1L:12L) y[i] ~ dbern(phi(d[item[i]]))")
+  expect_equal(deparse1(dsl_translate(m2, dat)$code[[3]]), "for (i in 1L:12L) y[i] ~ dbern(prob = phi(d[item[i]]))")
   # 列與欄的長度相同時要自己寫索引；整列只能用在彙總函數裡
-  expect_error(dsl_to_bugs(jaba_model({
+  expect_error(dsl_translate(jaba_model({
     v ~ normal(0, 1, dim = n)
     x ~ normal(v, 1, dim = c(n, n))
     y ~ bernoulli(logit = x[person, 1])
   }), dat), "both the rows and columns")
-  expect_error(dsl_to_bugs(jaba_model({
+  expect_error(dsl_translate(jaba_model({
     d ~ normal(0, 1, dim = c(n_item, 2))
     y ~ bernoulli(logit = d[item, ])
   }), dat), "empty index")

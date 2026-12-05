@@ -13,6 +13,12 @@
   - The `lifted_chol_*` declarations and their substitution in the generator
     are gone. A matrix argument no longer has to be written with its ranges.
   - New test: the three densities against their definitions.
+- The embedded syntax (`jaba_model()`) writes its statements in the IR's
+  standard form, with named standard parameters (`dnorm(mean =, sd =)`,
+  `dgamma(shape =, scale = 1 / beta)`, `dwish(df =, scale =)`). The BUGS
+  conventions (positional precision and rate, the `R =` and `S =` matrices)
+  are now read only from BUGS code. The internal translator
+  `dsl_to_bugs()` is renamed `dsl_translate()`.
 - `bench/golden/golden.R` sets a fixed seed at the start of every test. Some
   tests draw data without a seed, so a new test earlier in the suite changed
   their data. Each step of the rewrite is checked against `golden.csv`: 282

@@ -1,4 +1,6 @@
-# R 內嵌語法（實驗中，未匯出）：PyMC／Stan 風格的向量化寫法 → BUGS 宣告 → bugs_ir()
+# R 內嵌語法（實驗中，未匯出）：PyMC／Stan 風格的向量化寫法 → IR 的敘述（標準形式的分配）→ IR
+# 敘述用 IR 的標準參數直接寫（dnorm(mean = , sd = )、dwish(df = , scale = )），不經過 BUGS 的位置參數與
+# 精確度寫法；bugs_ir() 對已是標準形式的分配不再換算
 #
 #   model_2pl <- jaba_model({
 #     a ~ lognormal(0, 1, dim = n_item)
@@ -52,80 +54,81 @@ jaba_model <- function(expr) {
 
 # 分配：引數名稱（PyMC／Stan 的名稱，依位置順序）、哪些引數是向量（vec）或矩陣（mat）、
 # 每次抽出的形狀（out：scalar 一個數、vector 長度 K、matrix K × K、series 一條長度 T 的序列），
-# 以及翻成 BUGS 的函數（引數是已翻好的式子）
+# 以及翻成 IR 標準形式分配的函數（ir；引數是已翻好的式子）
 dsl_dists <- list(
-  normal = list(args = c("mu", "sigma"), bugs = \(a) call("dnorm", a$mu, sd = a$sigma)),
-  lognormal = list(args = c("mu", "sigma"), bugs = \(a) call("dlnorm", a$mu, sdlog = a$sigma)),
-  half_normal = list(args = "sigma", bugs = \(a) call("T", call("dnorm", 0, sd = a$sigma), 0, Inf)),
-  student_t = list(args = c("nu", "mu", "sigma"), bugs = \(a) call("dt", mu = a$mu, sigma = a$sigma, df = a$nu)),
-  exponential = list(args = "lam", bugs = \(a) call("dexp", a$lam)),
-  gamma = list(args = c("alpha", "beta"), bugs = \(a) call("dgamma", a$alpha, a$beta)),
-  beta = list(args = c("alpha", "beta"), bugs = \(a) call("dbeta", a$alpha, a$beta)),
-  uniform = list(args = c("lower", "upper"), bugs = \(a) call("dunif", a$lower, a$upper)),
-  bernoulli = list(args = c("p", "logit", "probit"), bugs = \(a) call("dbern", dsl_prob(a, "bernoulli"))),
-  binomial = list(args = c("n", "p", "logit", "probit"), bugs = \(a) call("dbin", dsl_prob(a, "binomial"), a$n)),
+  normal = list(args = c("mu", "sigma"), ir = \(a) call("dnorm", mean = a$mu, sd = a$sigma)),
+  lognormal = list(args = c("mu", "sigma"), ir = \(a) call("dlnorm", meanlog = a$mu, sdlog = a$sigma)),
+  half_normal = list(args = "sigma", ir = \(a) call("T", call("dnorm", mean = 0, sd = a$sigma), 0, Inf)),
+  student_t = list(args = c("nu", "mu", "sigma"), ir = \(a) call("dt", df = a$nu, mu = a$mu, sigma = a$sigma)),
+  exponential = list(args = "lam", ir = \(a) call("dexp", rate = a$lam)),
+  gamma = list(args = c("alpha", "beta"), ir = \(a) call("dgamma", shape = a$alpha, scale = call("/", 1, a$beta))),
+  beta = list(args = c("alpha", "beta"), ir = \(a) call("dbeta", shape1 = a$alpha, shape2 = a$beta)),
+  uniform = list(args = c("lower", "upper"), ir = \(a) call("dunif", min = a$lower, max = a$upper)),
+  bernoulli = list(args = c("p", "logit", "probit"), ir = \(a) call("dbern", prob = dsl_prob(a, "bernoulli"))),
+  binomial = list(args = c("n", "p", "logit", "probit"), ir = \(a) call("dbin", prob = dsl_prob(a, "binomial"), size = a$n)),
   # 序位反應（GRM、累積 logit／probit）：類別 1..K，P(y <= k) = F(cutpoints[k] - eta)
   # scale =（HETOP、異質序位）：P(y <= k) = F((cutpoints[k] - eta) / scale)
   ordered_logistic = list(args = c("eta", "cutpoints", "scale"), vec = "cutpoints",
-    bugs = \(a) dsl_ord("dordlogit", a)),
+    ir = \(a) dsl_ord("dordlogit", a)),
   ordered_probit = list(args = c("eta", "cutpoints", "scale"), vec = "cutpoints",
-    bugs = \(a) dsl_ord("dordprobit", a)),
+    ir = \(a) dsl_ord("dordprobit", a)),
   # 部分給分（PCM；給 disc 就是 GPCM）：類別 1..K，log P(y = k) ∝ sum_{h < k} disc * (eta - steps[h])；
   # disc 是整列（a[item, ]）時每個步驟一個斜率（TPPCM）
   partial_credit = list(args = c("eta", "steps", "disc"), vec = "steps", vec_maybe = "disc",
-    bugs = \(a) if (dsl_has_range(a$disc)) call("dtppcm", a$eta, a$steps, a$disc) else call("dpcm", a$eta, a$steps, a$disc %||% 1)),
+    ir = \(a) call(if (dsl_has_range(a$disc)) "dtppcm" else "dpcm", eta = a$eta, cut = a$steps, disc = a$disc %||% 1)),
   # sinh-arcsinh（Jones & Pewsey 2009）：skew 偏態（0 對稱）、tail 尾部（1 常態，< 1 厚尾）
-  shash = list(args = c("mu", "sigma", "skew", "tail"), bugs = \(a) call("dshash", a$mu, a$sigma, a$skew %||% 0, a$tail %||% 1)),
+  shash = list(args = c("mu", "sigma", "skew", "tail"),
+    ir = \(a) call("dshash", mu = a$mu, sigma = a$sigma, nu = a$skew %||% 0, tau = a$tail %||% 1)),
   # 非對稱 Laplace（分量迴歸的工作概似）：mu 是 p 分量
-  asymmetric_laplace = list(args = c("mu", "sigma", "p"), bugs = \(a) call("dald", a$mu, a$sigma, a$p)),
-  poisson = list(args = c("mu", "log"), bugs = \(a) {
+  asymmetric_laplace = list(args = c("mu", "sigma", "p"), ir = \(a) call("dald", mu = a$mu, sigma = a$sigma, tau = a$p)),
+  poisson = list(args = c("mu", "log"), ir = \(a) {
     dsl_one_of(a, c("mu", "log"), "poisson")
-    call("dpois", if (is.null(a$log)) a$mu else call("exp", a$log))
+    call("dpois", lambda = if (is.null(a$log)) a$mu else call("exp", a$log))
   }),
   # 負二項（Stan 的 neg_binomial_2、glm.nb 的 theta）：平均 mu，變異數 mu + mu^2 / phi
-  negative_binomial = list(args = c("mu", "phi", "log"), bugs = \(a) {
+  negative_binomial = list(args = c("mu", "phi", "log"), ir = \(a) {
     dsl_one_of(a, c("mu", "log"), "negative_binomial")
     mu <- if (is.null(a$log)) a$mu else call("exp", a$log)
-    call("dnegbin", call("/", a$phi, call("+", a$phi, mu)), a$phi)
+    call("dnegbin", prob = call("/", a$phi, call("+", a$phi, mu)), size = a$phi)
   }),
   # 零膨脹 Poisson：zi 是結構零的機率
-  zero_inflated_poisson = list(args = c("mu", "zi", "log"), bugs = \(a) {
+  zero_inflated_poisson = list(args = c("mu", "zi", "log"), ir = \(a) {
     dsl_one_of(a, c("mu", "log"), "zero_inflated_poisson")
-    call("dzipois", if (is.null(a$log)) a$mu else call("exp", a$log), a$zi)
+    call("dzipois", lambda = if (is.null(a$log)) a$mu else call("exp", a$log), zi = a$zi)
   }),
   # Weibull（R 的 shape、scale；survreg 的 scale = 1 / shape、截距 = log(scale)）
-  weibull = list(args = c("shape", "scale"), bugs = \(a) call("dweib", a$shape, scale = a$scale)),
-  logistic = list(args = c("mu", "s"), bugs = \(a) call("dlogis", a$mu, scale = a$s)),
+  weibull = list(args = c("shape", "scale"), ir = \(a) call("dweib", shape = a$shape, scale = a$scale)),
+  logistic = list(args = c("mu", "s"), ir = \(a) call("dlogis", location = a$mu, scale = a$s)),
   # Beta 迴歸（betareg、glmmTMB 的 beta_family）：平均 mu、精準度 phi
-  beta_proportion = list(args = c("mu", "phi"), bugs = \(a) {
-    call("dbeta", call("*", a$mu, a$phi), call("*", call("-", 1, a$mu), a$phi))
+  beta_proportion = list(args = c("mu", "phi"), ir = \(a) {
+    call("dbeta", shape1 = call("*", a$mu, a$phi), shape2 = call("*", call("-", 1, a$mu), a$phi))
   }),
   # 類別：p = 機率（會正規化），或 logit = 每個類別的 logit（nominal response model、多項 logit）
-  categorical = list(args = c("p", "logit"), vec = c("p", "logit"), bugs = \(a) {
+  categorical = list(args = c("p", "logit"), vec = c("p", "logit"), ir = \(a) {
     dsl_one_of(a, c("p", "logit"), "categorical")
-    if (is.null(a$logit)) call("dcat", a$p) else call("dcatlogit", a$logit)
+    if (is.null(a$logit)) call("dcat", prob = a$p) else call("dcatlogit", z = a$logit)
   }),
   # 相關矩陣（LKJ；Lewandowski et al. 2009）：R ~ lkj_corr(eta, dim = K)，用典型偏相關（CPC）建構，見 dsl_lkj()
   lkj_corr = list(args = "eta", out = "corr"),
-  dirichlet = list(args = "alpha", vec = "alpha", out = "vector", bugs = \(a) call("ddirch", a$alpha)),
-  multi_normal = list(args = c("mu", "cov", "prec"), vec = "mu", mat = c("cov", "prec"), out = "vector", bugs = \(a) {
+  dirichlet = list(args = "alpha", vec = "alpha", out = "vector", ir = \(a) call("ddirch", alpha = a$alpha)),
+  multi_normal = list(args = c("mu", "cov", "prec"), vec = "mu", mat = c("cov", "prec"), out = "vector", ir = \(a) {
     dsl_one_of(a, c("cov", "prec"), "multi_normal")
-    if (is.null(a$cov)) call("dmnorm", a$mu, prec = a$prec) else call("dmnorm", a$mu, cov = a$cov)
+    call("dmnorm", mean = a$mu, cov = if (is.null(a$cov)) call("inverse", a$prec) else a$cov)
   }),
-  # Stan 的 wishart(nu, Sigma)、inv_wishart(nu, Sigma)：Sigma 是尺度矩陣（BUGS 的 S =）
-  wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix", bugs = \(a) call("dwish", S = a$Sigma, df = a$nu)),
+  # Stan 的 wishart(nu, Sigma)、inv_wishart(nu, Sigma)：Sigma 是尺度矩陣
+  wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix", ir = \(a) call("dwish", df = a$nu, scale = a$Sigma)),
   inv_wishart = list(args = c("nu", "Sigma"), mat = "Sigma", out = "matrix",
-    bugs = \(a) call("dinvwish", S = a$Sigma, df = a$nu)),
+    ir = \(a) call("dinvwish", df = a$nu, scale = a$Sigma)),
   # 自訂對數概似（SAS NLMIXED 的 general(ll)）：y ~ loglik(每列的對數密度式子)；只用在觀測值
-  loglik = list(args = "ll", bugs = \(a) call("dloglik", a$ll)),
+  loglik = list(args = "ll", ir = \(a) call("dloglik", ll = a$ll)),
   # 平穩的 AR(1)，平均 0：第一期 N(0, sigma / sqrt(1 - rho^2))，之後 N(rho * x[t - 1], sigma)
-  ar1 = list(args = c("rho", "sigma"), out = "series", bugs = list(
-    first = \(a) call("dnorm", 0, sd = call("/", a$sigma, call("sqrt", call("-", 1, call("^", a$rho, 2))))),
-    step = \(a, prev) call("dnorm", call("*", a$rho, prev), sd = a$sigma))),
+  ar1 = list(args = c("rho", "sigma"), out = "series", ir = list(
+    first = \(a) call("dnorm", mean = 0, sd = call("/", a$sigma, call("sqrt", call("-", 1, call("^", a$rho, 2))))),
+    step = \(a, prev) call("dnorm", mean = call("*", a$rho, prev), sd = a$sigma))),
   # 隨機漫步：第一期 N(0, init_sigma)，之後 N(x[t - 1], sigma)
-  random_walk = list(args = c("sigma", "init_sigma"), out = "series", bugs = list(
-    first = \(a) call("dnorm", 0, sd = a$init_sigma),
-    step = \(a, prev) call("dnorm", prev, sd = a$sigma)))
+  random_walk = list(args = c("sigma", "init_sigma"), out = "series", ir = list(
+    first = \(a) call("dnorm", mean = 0, sd = a$init_sigma),
+    step = \(a, prev) call("dnorm", mean = prev, sd = a$sigma)))
 )
 
 dsl_one_of <- function(a, nms, dist) {
@@ -145,8 +148,8 @@ dsl_prob <- function(a, dist) {
 
 # 序位分配加 scale：eta 和切點都除以 scale
 dsl_ord <- function(dist, a) {
-  if (is.null(a$scale)) return(call(dist, a$eta, a$cutpoints))
-  call(dist, call("/", a$eta, a$scale), call("/", a$cutpoints, a$scale))
+  if (is.null(a$scale)) return(call(dist, eta = a$eta, cut = a$cutpoints))
+  call(dist, eta = call("/", a$eta, a$scale), cut = call("/", a$cutpoints, a$scale))
 }
 
 dsl_has_range <- function(e) {
@@ -588,7 +591,7 @@ dsl_loop <- function(stmt, var, n, from = 1L) {
   call("for", var, call(":", as.integer(from), as.integer(n)), stmt)
 }
 
-# 一個分配敘述（未知數或觀測）→ BUGS 敘述的清單，並記下左邊的形狀
+# 一個分配敘述（未知數或觀測）→ IR 敘述的清單，並記下左邊的形狀
 dsl_dist_stmt <- function(s, ctx, iv) {
   spec <- dsl_dists[[s$dist]]
   out_type <- spec$out %||% "scalar"
@@ -628,7 +631,7 @@ dsl_dist_stmt <- function(s, ctx, iv) {
       }
       s$args <- lapply(s$args, bc)
       da <- dsl_dist_args(s, ctx, 1L, i)
-      rhs <- do.call(substitute, list(dsl_truncate(spec$bugs(da$args), s, ctx, 1L, i), tmp))
+      rhs <- do.call(substitute, list(dsl_truncate(spec$ir(da$args), s, ctx, 1L, i), tmp))
       for (nm in names(tmp)) ctx$dims[[nm]] <- NULL
       stmt <- call("~", call("[", x, i, j), rhs)
       ctx$dims[[s$name]] <- dim
@@ -637,7 +640,7 @@ dsl_dist_stmt <- function(s, ctx, iv) {
     n <- dim %||% 1L
     da <- dsl_dist_args(s, ctx, n, i)
     lhs <- if (n == 1L && s$kind == "unknown") x else call("[", x, i)
-    stmt <- call("~", lhs, dsl_truncate(spec$bugs(da$args), s, ctx, n, i))
+    stmt <- call("~", lhs, dsl_truncate(spec$ir(da$args), s, ctx, n, i))
     ctx$dims[[s$name]] <- n
     return(list(if (n == 1L && s$kind == "unknown") stmt else dsl_loop(stmt, i, n)))
   }
@@ -653,7 +656,7 @@ dsl_dist_stmt <- function(s, ctx, iv) {
     }
     rng <- call(":", 1L, K)
     lhs <- if (n == 1L) call("[", x, rng) else call("[", x, i, rng)
-    stmt <- call("~", lhs, spec$bugs(da$args))
+    stmt <- call("~", lhs, spec$ir(da$args))
     ctx$dims[[s$name]] <- if (n == 1L) K else c(n, K)
     return(list(if (n == 1L) stmt else dsl_loop(stmt, i, n)))
   }
@@ -662,7 +665,7 @@ dsl_dist_stmt <- function(s, ctx, iv) {
     da <- dsl_dist_args(s, ctx, 1L, i)
     rng <- call(":", 1L, da$K)
     ctx$dims[[s$name]] <- c(da$K, da$K)
-    return(list(call("~", call("[", x, rng, rng), spec$bugs(da$args))))
+    return(list(call("~", call("[", x, rng, rng), spec$ir(da$args))))
   }
   # series：第一期，接著 for (t in 2:T) 依前一期
   if (s$kind == "obs" || length(dim) != 1) {
@@ -670,8 +673,8 @@ dsl_dist_stmt <- function(s, ctx, iv) {
   }
   da <- dsl_dist_args(s, ctx, 1L, i)
   t <- iv$t
-  first <- call("~", call("[", x, 1L), spec$bugs$first(da$args))
-  step <- call("~", call("[", x, t), spec$bugs$step(da$args, call("[", x, call("-", t, 1L))))
+  first <- call("~", call("[", x, 1L), spec$ir$first(da$args))
+  step <- call("~", call("[", x, t), spec$ir$step(da$args, call("[", x, call("-", t, 1L))))
   ctx$dims[[s$name]] <- dim
   Filter(Negate(is.null), list(first, dsl_loop(step, t, dim, from = 2L)))
 }
@@ -702,7 +705,7 @@ dsl_lkj <- function(s, ctx, dim) {
   ctx$constants[[b_name]] <- eta + (K - 1 - pairs[, 2]) / 2
   ctx$dims[[b_name]] <- M
   b <- call("[", as.name(b_name), m_var)
-  out <- list(call("for", m_var, call(":", 1L, M), call("~", call("[", u, m_var), call("dbeta", b, b))))
+  out <- list(call("for", m_var, call(":", 1L, M), call("~", call("[", u, m_var), call("dbeta", shape1 = b, shape2 = b))))
   el <- function(r, c) call("[", L, r, c)
   sumsq <- function(r, upto) Reduce(\(a, b) call("+", a, b), lapply(seq_len(upto), \(m) call("^", el(r, m), 2L)))
   for (r in seq_len(K)) {
@@ -756,12 +759,12 @@ dsl_censor <- function(s, ctx, iv, y) {
   l_name <- dsl_new_name(ctx, paste0(s$name, "_limits"))
   ctx$constants[[l_name]] <- cbind(lo, hi, deparse.level = 0)
   i <- iv$i
-  stmt <- call("~", call("[", as.name(c_name), i), call("dinterval", call("[", as.name(s$name), i),
-    call("[", as.name(l_name), i, call(":", 1L, 2L))))
+  stmt <- call("~", call("[", as.name(c_name), i), call("dinterval", t = call("[", as.name(s$name), i),
+    c = call("[", as.name(l_name), i, call(":", 1L, 2L))))
   list(code = list(dsl_loop(stmt, i, n)), data = stats::setNames(list(y_new, code), c(s$name, c_name)))
 }
 
-#' The embedded syntax to BUGS code
+#' The embedded syntax to IR statements
 #'
 #' @param model A `jaba_dsl` object.
 #' @param data Named list of data and constants.
@@ -769,7 +772,7 @@ dsl_censor <- function(s, ctx, iv, y) {
 #'   expressions of data (for example rep(1, K)), sr_adaptive (quadrature points), sr_grid (grid nodes per variable),
 #'   vi (jaba_vi() settings when vi() is used))
 #' @noRd
-dsl_to_bugs <- function(model, data) {
+dsl_translate <- function(model, data) {
   body <- model$expr
   if (!is.call(body) || !identical(body[[1]], as.name("{"))) stop("jaba_model: write the model as a { ... } block", call. = FALSE)
   if (length(body) < 2) stop("jaba_model: the model has no statements", call. = FALSE)

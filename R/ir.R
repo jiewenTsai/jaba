@@ -234,6 +234,8 @@ ir_standardize_mv <- function(flat) {
     if (is.null(form)) return(item)
     args <- as.list(rhs)[-1]
     nm <- names(args) %||% rep("", length(args))
+    # 已是標準形式（內嵌語法直接寫出的）：不換算
+    if (setequal(nm, c(form$keep, form$out)) && length(nm) == 2) return(item)
     free_pos <- setdiff(form$pos, nm)
     unnamed <- which(nm == "")
     if (length(unnamed) > length(free_pos)) stop(sprintf("jaba: too many arguments in %s", deparse1(rhs)), call. = FALSE)

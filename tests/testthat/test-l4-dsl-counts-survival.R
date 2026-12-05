@@ -124,7 +124,7 @@ test_that("latent class regression with categorical(logit =) and enumerate() mat
   ref <- poLCA::poLCA(as.formula(paste0("cbind(", paste(names(df)[1:n_item], collapse = ","), ") ~ z")), df,
     nclass = 2, nrep = 5, verbose = FALSE)
   expect_equal(ll(fit), ref$llik, tolerance = 1e-8)
-  expect_error(dsl_to_bugs(jaba_model({
+  expect_error(dsl_translate(jaba_model({
     g0 ~ normal(0, 5)
     cls ~ categorical(logit = g0 + z, dim = n) |> enumerate()
     y ~ bernoulli(p = 0.5 + 0 * cls[person])

@@ -159,7 +159,7 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
   source_info <- list(type = "bugs")
   # R 內嵌語法（dsl.R）：先翻成 BUGS；integrate() 指定的積分方式當作 latent
   if (inherits(code, "jaba_dsl")) {
-    tr <- dsl_to_bugs(code, c(constants, data))
+    tr <- dsl_translate(code, c(constants, data))
     # 只用到資料的式子（例如 rep(1, K)）算好的常數
     constants <- c(constants, tr$constants)
     # censor()：設限值換成 NA 的資料與設限代碼
