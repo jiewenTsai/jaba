@@ -1,0 +1,8 @@
+"stage","calls","sec","log_ml","date","commit"
+"adaptive_ml",1,1.54,NA,"2026-12-05","9a0bd9b"
+"adaptive_obj",3,0.77,NA,"2026-12-05","9a0bd9b"
+"recentred_ff",1,1.11,NA,"2026-12-05","9a0bd9b"
+"outer_mode",1,0.15,NA,"2026-12-05","9a0bd9b"
+"grid_normalize",2,4.32,NA,"2026-12-05","9a0bd9b"
+"elgm_checks",1,0.37,NA,"2026-12-05","9a0bd9b"
+"total",1,7.6,-13668.5248037326,"2026-12-05","9a0bd9b"

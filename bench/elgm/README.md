@@ -1,0 +1,69 @@
+# ELGM benchmarks
+
+Run these before claiming speed or accuracy for `jaba_elgm()`. Run them from the package root, one at a time; each uses 6 cores.
+
+| Script | What it measures | Output |
+|---|---|---|
+| `timing.R` | Seconds per stage of `jaba_elgm()` on the 2PL (d = 16), and log p(y) | `timing.csv` |
+| `grids.R` | Outer grids against a reference on three models: log p(y), mean and SD errors, points, seconds | `grids.csv` |
+
+`common.R` builds the models:
+
+| Model | d | Inner layer | Reference |
+|---|---|---|---|
+| eight schools | 2 | none (θ in closed form) | brute-force (μ, τ) grid for the means; product grid k = 15 for the SDs |
+| GLMM (logistic, 25 groups) | 7 | Laplace | product grid k = 5 (78,125 points), cross-checked by importance sampling |
+| 2PL (3000 persons, 8 items) | 16 | adaptive Gauss–Hermite (10 points) | importance sampling |
+
+The importance-sampling reference uses 10,000 draws of a multivariate t (df 6) at the mode, scaled by the Hessian. Its log p(y) has a delta-method SE. On the GLMM it agrees with the product grid k = 5 within 0.0045 (SE 0.006).
+
+In `grids.csv`:
+- `mean_err_sd` is the largest error of a posterior mean, in reference SDs.
+- `sd_err_rel` is the largest relative error of a posterior SD.
+
+## Results (2026-12-05, commit 9a0bd9b)
+
+### Timing: 2PL, d = 16, sparse level 3, 6 cores
+
+7.6 s in total, log p(y) −13668.5248.
+
+| Stage | Seconds |
+|---|---|
+| grid points (`grid_normalize`) | 4.3 |
+| adaptive ML (2 rounds and the 2q check) | 1.5 |
+| re-centred objective (`recentred_ff`) | 1.1 |
+| `elgm_checks` | 0.4 |
+| `outer_mode` | 0.15 |
+
+### Grids
+
+| Model | Grid | Points | Seconds | log p(y) error | Mean error (SD) | SD error |
+|---|---|---|---|---|---|---|
+| eight schools | product 3 | 9 | 0.10 | −0.069 | 0.013 | 8.9% |
+| eight schools | product 7 | 49 | 0.12 | −0.010 | 0.006 | 1.4% |
+| eight schools | k = 1 | 1 | 0.03 | −0.193 | 0.039 | 16% |
+| eight schools | CCD (prototype) | 18 | 0.13 | −0.084 | 0.030 | 17% |
+| GLMM | product 3 | 2,187 | 0.60 | −0.011 | 0.009 | 4.2% |
+| GLMM | sparse 3 | 120 | 0.27 | −0.055 | 0.023 | 9.6% |
+| GLMM | k = 1 | 1 | 0.11 | −0.088 | 0.192 | 7.0% |
+| GLMM | CCD (prototype) | 46 | 0.22 | −0.025 | 0.096 | 4.0% |
+| 2PL | sparse 4 | 6,545 | 43 | 0.000 | 0.030 | 7.6% |
+| 2PL | sparse 3 | 561 | 4.2 | −0.059 | 0.017 | 7.6% |
+| 2PL | k = 1 | 1 | 0.40 | −0.057 | 0.181 | 5.5% |
+| 2PL | CCD (prototype) | 130 | 1.7 | +0.036 | 0.116 | 14% |
+
+For the 2PL, a second importance-sampling run (40,000 draws, ESS 23,000, another seed) gives the same SDs within 1 to 2%. Its log p(y) is −13668.46 (SE 0.004).
+
+## Findings
+
+1. **The CCD is not used.** The reviewer suggested a central composite design for d between 6 and 20, as in INLA (Rue, Martino & Chopin, 2009). `grids.R` has a prototype with INLA's skewness correction: separate scales on each side of every axis, found at z = ±2.
+   - It is exact for a Gaussian posterior: log p(y), mean and covariance to 1e−15 for d = 2 to 20.
+   - It is worse than the sparse grid on the 2PL: a mean error of 0.12 SD against 0.017.
+   - The cause: matching second moments with points on one sphere puts them at radius f0·√d, which is 4.4 SD for d = 16. There, the 2PL log posterior is off the quadratic by up to ±2.5. The sphere carries 83% of the weight, so one point's weight can be wrong by a factor of e^1.5.
+2. **At d = 16 the sparse grid has small but real errors.**
+   - log p(y) is 0.06 too low at level 3, the same as k = 1.
+   - SDs are up to 5 to 8% too small, at both level 3 and level 4.
+   - Means are good (0.02 to 0.03 SD).
+3. **`$checks` understates the error for the 2PL.** Level 3 against level 2 differs by 0.0035, but the error of level 3 is 0.06. Both levels share most of their error, so the coarser-grid comparison is optimistic at larger d.
+   - A check that does not share the grid's error would be better, for example a small importance-sampling run with a Pareto-k diagnostic. This is not done yet.
+4. **Importance sampling with a t proposal works well for the 2PL.** It has ESS 5,600 out of 10,000 draws, and it took 55 s against 4.2 s for sparse level 3.
