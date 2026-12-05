@@ -719,13 +719,18 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
     lower <- lower_full
     upper <- upper_full
   }
-  # init = "par"：laplace = TRUE 時只有外層參數，否則外層加 random；每條鏈同一個起點
+  # init = "par"：第 1 條鏈從 u 尺度的後驗眾數開始，其餘從眾數用 N(0, 4 H⁻¹) 抖開（E25；和 jaba_mh() 的
+  # jitter = 2 相同的 proposal_chol()）。四條鏈同一個起點時，翻號、類別標籤交換這類多峰會被 R-hat 漏掉：
+  # 每條鏈都在同一個峰裡，R-hat 是完美的 1.00（doc1 §6.3(4)，Hanada & Matsuura Fig. 6.9）。
+  # laplace = FALSE 時 random 的起點是眾數處的內層眾數
   if (identical(init, "par")) {
-    init_vec <- if (laplace) obj$par else eng_full_par(obj)
-    init <- rep(list(unname(init_vec)), chains)
+    init <- tryCatch(stan_inits(model, chains, laplace, seed), error = function(e) {
+      init_vec <- if (laplace) obj$par else eng_full_par(obj)
+      rep(list(unname(init_vec)), chains)
+    })
     # tmbstan 把起始值轉成純量時，Stan 要的是長度 1 的向量，只有一個參數會失敗
     # （"no more scalars to read"）；這時改用 Stan 的隨機起點
-    if (length(init_vec) == 1) init <- "random"
+    if (length(init[[1]]) == 1) init <- "random"
   }
   t0 <- proc.time()[["elapsed"]]
   fit <- tmbstan::tmbstan(obj, chains = chains, iter = iter, warmup = warmup, seed = seed, laplace = laplace,
@@ -740,9 +745,29 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   summary_tab <- data.frame(par = outer_labels(model), mean = colMeans(outer), sd = apply(outer, 2, stats::sd),
     q025 = apply(outer, 2, stats::quantile, 0.025), q500 = apply(outer, 2, stats::median),
     q975 = apply(outer, 2, stats::quantile, 0.975), ess = smry[, "n_eff"], rhat = smry[, "Rhat"],
-    row.names = NULL)
+    mcse = smry[, "se_mean"], row.names = NULL)
   structure(list(model = model, stanfit = fit, method = sprintf("tmbstan (NUTS, laplace = %s)", laplace),
     summary = summary_tab, draws = outer, sec = sec, k = NA), class = "jaba_bayes")
+}
+
+# tmbstan 每條鏈的起點（見 jaba_stan()）。tmbstan 在原尺度（有界）上收起始值
+stan_inits <- function(model, chains, laplace, seed) {
+  obj <- model$obj
+  tr <- outer_transform(model$lower, model$upper)
+  mo <- outer_mode(model, obj$par, list(), "jaba_mcmc")
+  u_mode <- mo$opt$par
+  r_prop <- proposal_chol(outer_ff(model)$ff, u_mode)
+  local_seed(seed)
+  lapply(seq_len(chains), \(ch) {
+    u <- if (ch == 1) u_mode else u_mode + 2 * as.vector(stats::rnorm(length(u_mode)) %*% r_prop)
+    x <- tr$to_x(u)
+    if (laplace) return(unname(x))
+    # random 放在這個外層值的內層眾數（不是 jitter 前的）
+    obj$fn(x)
+    full <- eng_last_par(obj)
+    full[setdiff(seq_along(full), eng_random_index(obj))] <- x
+    unname(full)
+  })
 }
 
 #' Draws of the outer parameters
@@ -871,6 +896,15 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   if (!is.null(x$summary$ess) && any(x$summary$ess < 400, na.rm = TRUE)) {
     cat("  note: some effective sample sizes are below 400; run more iterations (iter =)\n")
+  }
+  # E23：眾數減去樣本 log 後驗的平均。後驗近似常態時 −2 (lp − lp_mode) ~ χ²_d，平均 d/2（doc1 §6.3）
+  lc <- x$lp_check
+  if (!is.null(lc) && is.finite(lc$gap)) {
+    cat(sprintf(paste0("  log posterior: the mode is %.2f above the mean of the draws (about d/2 = %.1f when the ",
+      "posterior is near Gaussian)\n"), lc$gap, lc$gap_ref))
+    if (lc$gap < 0) {
+      cat("  note: the draws are on average above the mode, so the mode search missed the maximum\n")
+    }
   }
   invisible(x)
 }

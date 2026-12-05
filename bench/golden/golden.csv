@@ -123,6 +123,8 @@
 "test-l2-densities.R","univariate densities match nimble's calculate()",13,1,12.2480975817677,12.2629697120035
 "test-l2-derivative.R","AD gradient matches numerical gradient (2PL, SR layer)",1,10,3162.44587143323,3166.38693419297
 "test-l2-derivative.R","AD gradient matches numerical gradient (LCA, marginalized index)",1,14,789.264357142341,789.534967380445
+"test-l2-mcse.R","jaba_mcmc() reports MCSE, tau and the log-posterior check",1,1,17.2575433987853,17.2845169670181
+"test-l2-mcse.R","tmbstan chains start apart (chain 1 at the mode)",1,2,18.17648193199,18.175343720362
 "test-l2-shash-ald.R","dshash matches gamlss.dist SHASHo (density, regression ML, censoring CDF)",1,5,3609.34187722936,3614.55240577078
 "test-l2-shash-ald.R","dshash matches gamlss.dist SHASHo (density, regression ML, censoring CDF)",2,5,1610.43311871381,1588.13165423237
 "test-l2-shash-ald.R","dald: ML location equals quantreg::rq, and the density integrates to 1",1,3,1255.90560258962,1249.68572155359

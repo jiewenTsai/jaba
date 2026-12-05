@@ -391,21 +391,28 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     names(st) <- names(model$obj$par)
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
+    # u 尺度眾數的 log 後驗（find_mode 是對 −fn 最小化），lp_check() 的參照
+    lp_mode <- -mo$opt$objective
     if (chains == 1) {
       out <- runs[[1]]
+      out$lp_check <- lp_check(out$lp, NULL, lp_mode, length(st))
       out$summary_orig <- orig_scale_summary(out)
-      return(out)
+      return(mcmc_warnings(out))
     }
     out <- runs[[1]]
     out$draws <- do.call(rbind, lapply(runs, `[[`, "draws"))
     out$chain <- rep(seq_len(chains), vapply(runs, \(r) nrow(r$draws), integer(1)))
+    out$lp <- unlist(lapply(runs, `[[`, "lp"))
     out$accept <- vapply(runs, `[[`, numeric(1), "accept")
+    out$step <- vapply(runs, `[[`, numeric(1), "step")
+    out$n_inf <- vapply(runs, `[[`, numeric(1), "n_inf")
     out$sec <- sum(vapply(runs, `[[`, numeric(1), "sec"))
     out$method <- sprintf("random-walk MH, %d chains (acceptance %s)", chains,
       paste(sprintf("%.2f", out$accept), collapse = ", "))
     out$summary <- mcmc_summary(out$draws, out$chain)
+    out$lp_check <- lp_check(out$lp, out$chain, lp_mode, length(st))
     out$summary_orig <- orig_scale_summary(out)
-    return(out)
+    return(mcmc_warnings(out))
   }
   if (is.null(gibbs)) {
     stop("jaba_mcmc: method = \"gibbs\" needs `gibbs`, for example gibbs = list(cp = 1:20)", call. = FALSE)
