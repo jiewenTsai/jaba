@@ -6,7 +6,7 @@
 # 一個宣告（一行 ~ 或 <-，連同外層的 for 迴圈）是 IR 的一筆，不展開成逐節點的圖。
 # 每筆的欄位：
 #   id、type（"stoch"／"determ"）、kind（"lik"／"prior"／"det"）、target（左邊的變數名稱）、
-#   targetExpr、valueExpr（標準化後：dnorm(mean = , sd = ) 或決定性的式子）、distributionName、
+#   lhs（左邊的式子）、rhs（標準化後的分配呼叫 dnorm(mean = , sd = )，或決定性的式子）、dist（分配名稱）、
 #   truncated、code（原敘述，錯誤訊息用）、index_names、grid（迴圈格點，整數矩陣，每列一組迴圈變數值）、
 #   n_rows、refs（每個 v[...] 參考在格點上的各軸索引，見 ir_ref()）
 # 整個模式：decls、vars（變數表：dims、data、defined）、order（宣告的計算順序）、
@@ -40,25 +40,25 @@ bugs_ir <- function(code, data, inits = list()) {
 }
 
 # 一筆宣告。env：資料與常數（求索引用）；targets：所有宣告的左邊變數（它們當索引時是動態索引）
-ir_decl <- function(id, type, targetExpr, valueExpr, distributionName, truncated, code, grid, env, targets) {
+ir_decl <- function(id, type, lhs, rhs, dist, truncated, code, grid, env, targets) {
   n_rows <- nrow(grid)
   idx_names <- colnames(grid) %||% character()
   # 參數式子：隨機宣告是分配的引數，決定性宣告是整個式子
-  rhs <- if (type == "stoch") {
-    a <- as.list(valueExpr)[-1]
+  rhs_args <- if (type == "stoch") {
+    a <- as.list(rhs)[-1]
     a[!startsWith(names(a), ".")]
   } else {
-    list(value = valueExpr)
+    list(value = rhs)
   }
   static_names <- c(idx_names, setdiff(ls(env), targets))
   grid_env <- c(as.list(as.data.frame(grid)), list())
-  lhs_ref <- ir_ref(targetExpr, grid_env, env, static_names, n_rows)
-  rhs_refs <- lapply(unlist(lapply(rhs, ir_index_refs), recursive = FALSE),
+  lhs_ref <- ir_ref(lhs, grid_env, env, static_names, n_rows)
+  rhs_refs <- lapply(unlist(lapply(rhs_args, ir_index_refs), recursive = FALSE),
     ir_ref, grid_env = grid_env, env = env, static_names = static_names, n_rows = n_rows)
-  bare <- setdiff(ir_bare_names(rhs), c(idx_names, vapply(rhs_refs, `[[`, character(1), "var")))
+  bare <- setdiff(ir_bare_names(rhs_args), c(idx_names, vapply(rhs_refs, `[[`, character(1), "var")))
   bare_refs <- lapply(bare, \(v) list(var = v, bare = TRUE, axes = list()))
-  list(id = id, type = type, kind = NA_character_, target = lhs_ref$var, targetExpr = targetExpr,
-    valueExpr = valueExpr, distributionName = distributionName, truncated = truncated, code = code,
+  list(id = id, type = type, kind = NA_character_, target = lhs_ref$var, lhs = lhs,
+    rhs = rhs, dist = dist, truncated = truncated, code = code,
     index_names = idx_names, grid = grid, n_rows = n_rows, refs = c(list(lhs_ref), rhs_refs, bare_refs))
 }
 
@@ -438,7 +438,7 @@ ir_node_names <- function(decl) {
 
 # 隨機宣告標準化後的參數（分配的引數，不含 nimble 的 . 開頭副本與截斷界）
 ir_dist_args <- function(decl) {
-  a <- as.list(decl$valueExpr)[-1]
+  a <- as.list(decl$rhs)[-1]
   a[!startsWith(names(a), ".") & !names(a) %in% c("lower_", "upper_")]
 }
 
@@ -632,7 +632,7 @@ ir_latent_rows <- function(ir, v) {
 
 # 列的分配名稱（決定性列是 NA）
 ir_row_dist <- function(ir, g) {
-  vapply(ir$decls, `[[`, character(1), "distributionName")[ir$row_decl[g]]
+  vapply(ir$decls, `[[`, character(1), "dist")[ir$row_decl[g]]
 }
 
 # 列定義的元素（左邊變數內的位置）
@@ -659,7 +659,7 @@ ir_row_logdens <- function(ir, g, values = ir$values) {
   arg_names <- names(ir_dist_args(d))
   args <- lapply(stats::setNames(arg_names, arg_names), \(nm) ir_row_param(ir, g, nm, values))
   x <- values[[d$target]][ir_row_elems(ir, g)]
-  sum(do.call(vec_dist[[d$distributionName]], c(list(x), args)))
+  sum(do.call(vec_dist[[d$dist]], c(list(x), args)))
 }
 
 # 變數 vars 往下（經過隨機列也繼續）碰到的資料列（同 nimble 的 getDependencies(dataOnly = TRUE, downstream = TRUE)）
@@ -703,7 +703,7 @@ ir_ancestors <- function(ir, rows) {
   setdiff(which(seen), rows)
 }
 
-# 決定性列的值（同 nimble 的 calculate()）：依拓撲順序逐列算 valueExpr，寫進 values 後回傳。
+# 決定性列的值（同 nimble 的 calculate()）：依拓撲順序逐列算 rhs，寫進 values 後回傳。
 # values 預設是 IR 的現值；上游要先算的列由呼叫者一起給（見 ir_ancestors()）
 ir_calculate <- function(ir, rows, values = ir$values) {
   rows <- unique(rows)
@@ -716,7 +716,7 @@ ir_calculate <- function(ir, rows, values = ir$values) {
     k <- ir$row_decl[g]
     d <- ir$decls[[k]]
     index <- as.list(as.data.frame(d$grid[g - ir$gid0[k], , drop = FALSE]))
-    val <- eval(d$valueExpr, index, env)
+    val <- eval(d$rhs, index, env)
     x <- env[[d$target]]
     x[ir_row_elems(ir, g)] <- as.vector(val)
     assign(d$target, x, envir = env)
@@ -755,5 +755,5 @@ ir_elem_names <- function(ir, v, elems) {
 # 每個宣告一列，給人看的 IR
 ir_summary <- function(ir) {
   do.call(rbind, lapply(ir$decls, \(d) data.frame(id = d$id, kind = d$kind, target = d$target,
-    dist = d$distributionName, rows = d$n_rows, index = paste(d$index_names, collapse = ","))))
+    dist = d$dist, rows = d$n_rows, index = paste(d$index_names, collapse = ","))))
 }

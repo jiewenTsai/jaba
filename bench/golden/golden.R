@@ -62,6 +62,10 @@ rep <- testthat::MultiReporter$new(list(testthat::SilentReporter$new(), GoldenRe
 res <- testthat::test_dir("tests/testthat", reporter = rep, stop_on_failure = FALSE, load_package = "none")
 set_jaba(orig_jaba)
 cur <- do.call(rbind, gold$rows)
+res_df <- as.data.frame(res)
+n_fail <- sum(res_df$failed > 0 | res_df$error)
+cat(sprintf("tests: %d blocks, %d failed or errored\n", nrow(res_df), n_fail))
+if (n_fail > 0) print(res_df[res_df$failed > 0 | res_df$error, c("file", "test")], row.names = FALSE)
 cat(sprintf("%d jaba() calls in %d tests, %.0f s\n", nrow(cur), length(unique(paste(cur$file, cur$test))),
   proc.time()[["elapsed"]] - t0))
 

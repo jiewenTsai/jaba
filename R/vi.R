@@ -517,7 +517,7 @@ vi_node_plan <- function(model, ul, latent) {
   target_of <- vapply(ir$decls, `[[`, character(1), "target")
   for (g in multi) {
     quad <- FALSE
-    dist <- ir$decls[[ir$row_decl[g]]]$distributionName
+    dist <- ir$decls[[ir$row_decl[g]]]$dist
     if (!ir$row_obs[g] && grepl("^dm?norm", dist)) {
       par_vars <- target_of[ir$row_decl[ir_stoch_parents(ir, g)]]
       quad <- !any(par_vars %in% latent)

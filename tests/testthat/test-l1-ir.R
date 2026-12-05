@@ -46,7 +46,7 @@ expect_ir_matches_nimble <- function(case_name) {
   expect_setequal(ours, nimble_edges(ref$graph, all_names))
   for (d in stoch) {
     nodes <- ir_node_names(d)
-    expect_equal(unique(unname(ref$dist[nodes])), d$distributionName)
+    expect_equal(unique(unname(ref$dist[nodes])), d$dist)
     # 標準化後的參數值（tau → sd、rate → scale 等）：逐列和 nimble 的 getParam 比
     args <- ir_dist_args(d)
     for (p in names(args)) {
@@ -62,7 +62,7 @@ expect_ir_matches_nimble <- function(case_name) {
 
 test_that("Seeds: left-hand logit, sd =, dunif", {
   ir <- expect_ir_matches_nimble("seeds")
-  expect_identical(ir$decls[[5]]$valueExpr[[1]], as.name("ilogit"))
+  expect_identical(ir$decls[[5]]$rhs[[1]], as.name("ilogit"))
   expect_equal(ir$vars$b$dims, 5L)
 })
 
@@ -136,7 +136,7 @@ test_that("multivariate distributions are standardized to Cholesky form as in ni
     for (k in 1:K) V[k, 1:2, 1:2] ~ dinvwish(S = S[1:2, 1:2], df = 4)
     for (k in 1:K) m[k, 1:2] ~ dmnorm(z0[1:2], cholesky = U[1:2, 1:2], prec_param = 0)
   }), list(J = 3, N = 4, K = 2, g = c(1, 2, 1, 2), R = diag(2), S = diag(2), z0 = c(0, 0), U = diag(2)))
-  txt <- vapply(ir$decls, \(d) paste(deparse1(d$targetExpr), deparse1(d$valueExpr)), character(1))
+  txt <- vapply(ir$decls, \(d) paste(deparse1(d$lhs), deparse1(d$rhs)), character(1))
   expect_true("lifted_chol_1[1:2, 1:2] chol(Om[1:2, 1:2])" %in% txt)
   expect_true("b[j, 1:2] dmnorm(mean = mu[1:2], cholesky = lifted_chol_1[1:2, 1:2], prec_param = 1)" %in% txt)
   expect_true("Om[1:2, 1:2] dwish(cholesky = lifted_chol_2[1:2, 1:2], df = 3, scale_param = 0)" %in% txt)
@@ -166,10 +166,10 @@ test_that("T() and dinterval() are standardized as in nimble", {
   }), list(N = 3, lo = c(0, 1, 2), hi = 9, cut = matrix(1:6, 3), y = c(1, 2, 3), cc = c(0, 1, 2)))
   value_of <- \(v) ir$decls[[match(v, vapply(ir$decls, `[[`, character(1), "target"))]]
   expect_true(value_of("y")$truncated)
-  expect_identical(value_of("y")$valueExpr, quote(dnorm(mean = mu, sd = s, lower_ = 0, upper_ = Inf)))
-  expect_identical(value_of("w")$valueExpr, quote(dgamma(shape = 2, scale = 1 / r, lower_ = lo[i], upper_ = hi)))
+  expect_identical(value_of("y")$rhs, quote(dnorm(mean = mu, sd = s, lower_ = 0, upper_ = Inf)))
+  expect_identical(value_of("w")$rhs, quote(dgamma(shape = 2, scale = 1 / r, lower_ = lo[i], upper_ = hi)))
   expect_false(value_of("cc")$truncated)
-  expect_identical(value_of("cc")$valueExpr, quote(dinterval(t = t[i], c = cut[i, 1:2])))
+  expect_identical(value_of("cc")$rhs, quote(dinterval(t = t[i], c = cut[i, 1:2])))
   # 截斷界裡的 lo[i] 是 w 的讀取：界是資料也要記在參考裡
   expect_true("lo" %in% vapply(value_of("w")$refs, `[[`, character(1), "var"))
 })

@@ -91,9 +91,9 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 每個宣告的一行程式（向量版與逐列版）
   # acc："ll" 加進 .ll；"grp_vec" 用稀疏矩陣 g_name 按組加進 .lzk；"grp_row" 加進 .lzk[.g]
   stmt_row <- function(d, acc = "ll", g_name = NULL, dcat_dens = NULL) {
-    value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
+    value <- normalize_logistic(subst_lifted_chol(d$rhs, chol_map))
     if (acc %in% c("grp_vec", "grp_row")) value <- subst_marg(value, mz)
-    target <- d$targetExpr
+    target <- d$lhs
     if (d$type == "determ" && all.vars(target)[1] %in% names(lv)) {
       # X <- ilogit(E) 改存 X__logit <- E；X <- exp(E) 改存 X__log <- E（見 link_vars）
       return(call("<-", rename_link_target(target, lv), link_value(value, lv)))
@@ -101,7 +101,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     value <- subst_link(value, lv)
     if (length(all.vars(target)) > 1) target <- subst_link(target, lv)
     if (d$type == "determ") return(call("<-", target, value))
-    dist <- d$distributionName
+    dist <- d$dist
     # nimble 標準化後的多變量分配：有 _chol 版本就用它
     if (!dist %in% names(vec_dist) && paste0(dist, "_chol") %in% names(vec_dist)) dist <- paste0(dist, "_chol")
     if (dist == "dcat" && dcat_sum_one) dist <- "dcat_sum_one"
@@ -181,19 +181,19 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       k <- comp[1]
       d <- decls[[k]]
       # 設限的 dinterval 宣告另外處理（censor_lines()）
-      if (single && identical(d$distributionName, "dinterval")) next
+      if (single && identical(d$dist, "dinterval")) next
       gids <- decl_gids(k)
       if (single && length(gids) == 0) next
       acc <- if (blk) "grp_vec" else if (unit_mode) "unit_vec" else "ll"
       g_name <- sprintf(if (!blk && unit_mode) ".U%d" else ".G%d", k)
       idx_names <- decl_index_names(d)
-      value <- normalize_logistic(subst_lifted_chol(d$valueExpr, chol_map))
+      value <- normalize_logistic(subst_lifted_chol(d$rhs, chol_map))
       if (blk) value <- subst_marg(value, mz)
-      is_dcat <- identical(d$distributionName, "dcat")
+      is_dcat <- identical(d$dist, "dcat")
       dcat_dens <- NULL
       if (single && is_dcat && all(ir$row_obs[gids])) dcat_dens <- dcat_vec_dens(d, value, cenv, dcat_sum_one)
       # dordlogit 也走同一條路（整行換成向量化的密度呼叫）
-      is_ord <- d$distributionName %in% names(vec_cols_args)
+      is_ord <- d$dist %in% names(vec_cols_args)
       if (single && is_ord && all(ir$row_obs[gids])) dcat_dens <- ordlogit_vec_dens(d, value, cenv)
       st <- expand_ranges(stmt_row(d, acc, g_name, dcat_dens), cenv)
       value_parts <- if (!is.null(dcat_dens)) {
@@ -201,7 +201,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       } else if (d$type == "stoch") as.list(value)[-1] else list(value)
       value_parts <- lapply(value_parts, expand_ranges, env = cenv)
       parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
-        expr_vectorizable(d$targetExpr)
+        expr_vectorizable(d$lhs)
       vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
       # 自我遞迴的決定性宣告（例如沿類別累加的 eta[p, i, k] <- eta[p, i, k - 1] + ...）：
       # 依相依深度分層，同一層的列互不相依，一層一行向量化。層數多（例如長時間序列）時仍逐列
@@ -317,7 +317,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       if (isTRUE(mz$multi)) {
         # 每個屬性節點的 log p(z_ik = 狀態值)，按單位加總成每個聯合狀態的 log 先驗。
         # 機率寫成 ilogit/phi/icloglog(E) 時在 E 的尺度上算（見 dbern_logit 等）
-        prob_z <- subst_link(as.list(dz$valueExpr)[["prob"]], lv)
+        prob_z <- subst_link(as.list(dz$rhs)[["prob"]], lv)
         kind <- prob_link_kind(prob_z)
         dist_z <- if (is.na(kind)) ".d_dbern" else paste0(".d_dbern_", kind)
         arg_z <- if (is.na(kind)) prob_z else prob_z[[2]]
@@ -332,16 +332,16 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
           sprintf(".lpz <- lapply(seq_len(%dL), function(.kz) as.vector(.Gz %%*%% %s(x = .zAn[.kz, ], size = 1, %s = .zarg)))",
             mz$n_class, dist_z, arg_name))
         start_line <- "  .lzk <- .lpz[[.kz]]"
-      } else if (identical(dz$distributionName, "dcatlogit")) {
+      } else if (identical(dz$dist, "dcatlogit")) {
         # 類別的 logit：log p(z = k) = z_k - log sum_h exp(z_h)
-        z_k <- subst_range(subst_link(as.list(dz$valueExpr)[["z"]], lv))
+        z_k <- subst_range(subst_link(as.list(dz$rhs)[["z"]], lv))
         z_line <- paste(deparse(vectorize_expr(z_k, sub), width.cutoff = 500), collapse = " ")
         prior_lines <- c(
           sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, z_line, mz$n_grp),
           ".pz_lse <- Reduce(RTMB::logspace_add, .pz)")
         start_line <- "  .lzk <- .pz[[.kz]] - .pz_lse"
       } else {
-        prob_k <- subst_range(subst_link(as.list(dz$valueExpr)[["prob"]], lv))
+        prob_k <- subst_range(subst_link(as.list(dz$rhs)[["prob"]], lv))
         prob_line <- paste(deparse(vectorize_expr(prob_k, sub), width.cutoff = 500), collapse = " ")
         prior_lines <- c(
           sprintf(".pz <- lapply(seq_len(%dL), function(.kz) %s + numeric(%dL))", mz$n_class, prob_line, mz$n_grp),
@@ -382,7 +382,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   # 參數寫入與 AD 初始化
   model_vars <- setdiff(names(ir$vars), setdiff(names(data), vars_est))
   # 只出現在右邊、沒有宣告的名稱（例如 pi）不是模式變數：不要初始化成 0，讓它從環境取值
-  target_vars <- unique(vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1)))
+  target_vars <- unique(vapply(decls, \(d) all.vars(d$lhs)[1], character(1)))
   model_vars <- intersect(model_vars, union(target_vars, vars_est))
   init_vals <- lapply(setNames(model_vars, model_vars), \(v) {
     x <- ir$values[[v]]
@@ -414,7 +414,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
   simplex_par <- Filter(\(v) {
     rows <- ir_var_rows(ir, v)
     rows <- rows[ir$row_stoch[rows]]
-    dists <- vapply(unique(ir$row_decl[rows]), \(k) decls[[k]]$distributionName, character(1))
+    dists <- vapply(unique(ir$row_decl[rows]), \(k) decls[[k]]$dist, character(1))
     length(rows) > 0 && all(dists == "ddirch")
   }, setdiff(fixed, pd_par))
   bad_log <- intersect(simplex_par, log_par)
@@ -653,8 +653,8 @@ latent_decls <- function(ir, v) unique(ir$row_decl[ir_latent_rows(ir, v)])
 # T() 的界不是常數時 lo/hi 是 NA（有界，但不知道在哪）
 decl_support <- function(ir, k) {
   d <- ir$decls[[k]]
-  dist <- d$distributionName
-  va <- as.list(d$valueExpr)
+  dist <- d$dist
+  va <- as.list(d$rhs)
   lo <- -Inf
   hi <- Inf
   if (dist %in% positive_dists) lo <- 0
@@ -839,21 +839,21 @@ dist_cdf <- function(dist, args, q, d, what) {
 censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, unit_dim = 0) {
   decls <- ir$decls
   out <- character(0)
-  dk <- which(vapply(decls, \(d) identical(d$distributionName, "dinterval"), logical(1)))
+  dk <- which(vapply(decls, \(d) identical(d$dist, "dinterval"), logical(1)))
   for (k in dk) {
     d <- decls[[k]]
-    args <- as.list(d$valueExpr)[-1]
+    args <- as.list(d$rhs)[-1]
     t_expr <- args[[1]]
     c_expr <- args[[2]]
     y_var <- all.vars(t_expr)[1]
     if (!is.call(t_expr) || !identical(t_expr[[1]], as.name("["))) {
       stop("jaba: dinterval() needs an indexed variable as its first argument: ", deparse(d$code)[1], call. = FALSE)
     }
-    yk <- which(vapply(decls, \(dd) dd$type == "stoch" && identical(all.vars(dd$targetExpr)[1], y_var), logical(1)))
+    yk <- which(vapply(decls, \(dd) dd$type == "stoch" && identical(all.vars(dd$lhs)[1], y_var), logical(1)))
     if (length(yk) != 1) stop("jaba: dinterval(): `", y_var, "` needs exactly one `~` declaration", call. = FALSE)
     if (y_var %in% vars_est) stop("jaba: the censored variable `", y_var, "` must be data, not in a layer", call. = FALSE)
     dy <- decls[[yk]]
-    y_tgt <- dy$targetExpr
+    y_tgt <- dy$lhs
     y_idx <- as.list(y_tgt)[-(1:2)]
     if (!all(vapply(y_idx, is.name, logical(1))) || length(y_idx) != length(t_expr) - 2) {
       stop("jaba: dinterval(): write `", y_var, "` with loop indices only (", deparse(y_tgt), ")", call. = FALSE)
@@ -863,7 +863,7 @@ censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, 
     um <- d$grid
     idx_names <- decl_index_names(d)
     env_vals <- new.env(parent = cenv)
-    for (v in setdiff(all.vars(c(t_expr, c_expr, d$targetExpr)), idx_names)) {
+    for (v in setdiff(all.vars(c(t_expr, c_expr, d$lhs)), idx_names)) {
       if (!exists(v, envir = cenv, inherits = FALSE)) assign(v, ir$values[[v]] %||% ir$inputs[[v]], envir = env_vals)
     }
     y_dims <- ir$vars[[y_var]]$dims
@@ -871,17 +871,17 @@ censor_lines <- function(ir, chol_map, lv, cenv, mz, vars_est, unit_gid = NULL, 
       for (ix in idx_names) assign(ix, um[r, index_col(d, ix)], envir = env_vals)
       y_sub <- lapply(as.list(t_expr)[-(1:2)], \(e) as.integer(eval(e, env_vals)))
       y_elem <- ir_linear_index(y_sub, y_dims)
-      list(na = !ir$observed[[y_var]][y_elem], cval = eval(d$targetExpr, env_vals), cuts = eval(c_expr, env_vals),
+      list(na = !ir$observed[[y_var]][y_elem], cval = eval(d$lhs, env_vals), cuts = eval(c_expr, env_vals),
         elem = y_elem)
     })
     na_rows <- which(vapply(rows, `[[`, logical(1), "na"))
     if (length(na_rows) == 0) next
     lo <- vapply(rows[na_rows], \(r) if (r$cval == 0) -Inf else r$cuts[r$cval], numeric(1))
     hi <- vapply(rows[na_rows], \(r) if (r$cval >= length(r$cuts)) Inf else r$cuts[r$cval + 1], numeric(1))
-    if (anyNA(c(lo, hi))) stop("jaba: dinterval(): the observed `", all.vars(d$targetExpr)[1], "` must be data without NA where `", y_var, "` is missing", call. = FALSE)
+    if (anyNA(c(lo, hi))) stop("jaba: dinterval(): the observed `", all.vars(d$lhs)[1], "` must be data without NA where `", y_var, "` is missing", call. = FALSE)
     # y 的分配與參數，y 的索引換成 dinterval 裡 t 的下標
-    yv <- subst_link(normalize_logistic(subst_lifted_chol(dy$valueExpr, chol_map)), lv)
-    y_dist <- dy$distributionName
+    yv <- subst_link(normalize_logistic(subst_lifted_chol(dy$rhs, chol_map)), lv)
+    y_dist <- dy$dist
     sub_y <- setNames(as.list(t_expr)[-(1:2)], vapply(y_idx, as.character, character(1)))
     y_args <- lapply(as.list(yv)[-1], \(e) do.call(substitute, list(e, sub_y)))
     group <- ifelse(is.infinite(lo), "left", ifelse(is.infinite(hi), "right", "interval"))
@@ -943,7 +943,7 @@ check_missing <- function(ir, data, layer_vars) {
     if (length(na_rows) == 0) next
     deps <- ir_dependents(ir, na_rows, self = FALSE, stoch_only = TRUE)
     # 設限：缺失值只連到 dinterval 節點，由 censor_lines() 換成區間機率
-    dep_dist <- vapply(ir$decls[ir$row_decl[deps]], \(dd) dd$distributionName, character(1))
+    dep_dist <- vapply(ir$decls[ir$row_decl[deps]], \(dd) dd$dist, character(1))
     deps <- deps[dep_dist != "dinterval"]
     if (length(deps) > 0) {
       stop("jaba: missing values of `", nm, "` (for example ", ir_row_name(ir, na_rows[1]), ") affect other nodes (",

@@ -141,7 +141,7 @@ dcat_vec_dens <- function(d, value, cenv, sum_one = FALSE) {
     as.call(c(list(as.name("["), prob[[2]]), idx_k))
   }
   offset <- rng[1] - 1
-  x_pos <- if (offset == 0) d$targetExpr else call("+", offset, d$targetExpr)
+  x_pos <- if (offset == 0) d$lhs else call("+", offset, d$lhs)
   p_x <- pick(x_pos)
   if (sum_one) return(log_pos_call(p_x))
   p_sum <- Reduce(\(a, b) call("+", a, b), lapply(rng, \(k) pick(as.integer(k))))
@@ -195,7 +195,7 @@ split_cols <- function(e, cenv) {
 }
 
 ordlogit_vec_dens <- function(d, value, cenv) {
-  spec <- vec_cols_args[[d$distributionName]]
+  spec <- vec_cols_args[[d$dist]]
   args <- as.list(value)[-1]
   cols <- list()
   for (nm in spec$vec) {
@@ -205,8 +205,8 @@ ordlogit_vec_dens <- function(d, value, cenv) {
     cols <- c(cols, sp)
   }
   scal <- args[intersect(spec$scalar, names(args))]
-  dens_name <- paste0(".d_", d$distributionName, "_cols")
-  as.call(c(list(as.name(dens_name), x = d$targetExpr), scal, unname(cols)))
+  dens_name <- paste0(".d_", d$dist, "_cols")
+  as.call(c(list(as.name(dens_name), x = d$lhs), scal, unname(cols)))
 }
 
 # ---- 多變量常態逐列宣告的分組 ----
@@ -235,8 +235,8 @@ eval_index_expr <- function(e, env) {
 }
 
 mvn_group_plan <- function(d, value, rows, cenv) {
-  if (!identical(d$distributionName, "dmnorm")) return(NULL)
-  x <- d$targetExpr
+  if (!identical(d$dist, "dmnorm")) return(NULL)
+  x <- d$lhs
   if (!is.call(x) || !identical(x[[1]], as.name("["))) return(NULL)
   args <- as.list(value)[-1]
   drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
@@ -267,9 +267,9 @@ lifted_chol_map <- function(decls) {
   out <- list()
   for (d in decls) {
     if (d$type != "determ") next
-    v <- d$valueExpr
+    v <- d$rhs
     if (!is.call(v) || !identical(v[[1]], as.name("chol"))) next
-    out[[paste(deparse(d$targetExpr), collapse = "")]] <- v[[2]]
+    out[[paste(deparse(d$lhs), collapse = "")]] <- v[[2]]
   }
   out
 }
@@ -282,13 +282,13 @@ lifted_chol_map <- function(decls) {
 #   以及 softmax：只以 X[...] / sum(X[...範圍]) 定義、X 是 log 類 → P__log <- X__log[...] - .lse(X__log[...範圍])
 # 回傳具名向量：名稱是變數，值是 "logit" 或 "log"
 link_vars <- function(decls, exclude = character()) {
-  tgt <- vapply(decls, \(d) all.vars(d$targetExpr)[1], character(1))
+  tgt <- vapply(decls, \(d) all.vars(d$lhs)[1], character(1))
   is_determ <- vapply(decls, \(d) d$type == "determ", logical(1))
   unary <- function(v, funs) is.call(v) && length(v) == 2 && as.character(v[[1]]) %in% funs
   # 某變數的所有宣告都滿足 ok，而且至少一個滿足 need（排除只有常數的變數）
   all_decls <- function(ok, need = ok) {
-    good <- vapply(seq_along(decls), \(k) is_determ[k] && ok(decls[[k]]$valueExpr), logical(1))
-    must <- vapply(seq_along(decls), \(k) is_determ[k] && need(decls[[k]]$valueExpr), logical(1))
+    good <- vapply(seq_along(decls), \(k) is_determ[k] && ok(decls[[k]]$rhs), logical(1))
+    must <- vapply(seq_along(decls), \(k) is_determ[k] && need(decls[[k]]$rhs), logical(1))
     cand <- unique(tgt[must])
     setdiff(cand, c(unique(tgt[!good]), exclude))
   }
@@ -484,9 +484,9 @@ marg_setup <- function(ir, z) {
   z_decl <- unique(ir$row_decl[z_gid])
   if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
   dz <- decls[[z_decl]]
-  multi <- identical(dz$distributionName, "dbern")
+  multi <- identical(dz$dist, "dbern")
   # dcatlogit：類別的 logit（潛在類別迴歸，類別機率隨共變數變）
-  if (!multi && !dz$distributionName %in% c("dcat", "dcatlogit")) {
+  if (!multi && !dz$dist %in% c("dcat", "dcatlogit")) {
     stop("marginalize: ", z, " must be dcat() or dcatlogit() (one class per unit) or dbern() (several binary ",
       "attributes per unit)")
   }
@@ -499,7 +499,7 @@ marg_setup <- function(ir, z) {
   if (multi) {
     # 多屬性：z[i, k] ~ dbern(...)，同一個 i 的 K 個屬性一起邊際化，聯合狀態 2^K 個
     # z[i] ~ dbern() 或 z[i, 1] ~ dbern() 是 K = 1（例如零膨脹的結構零），z[i, k] 是 K 個屬性
-    tgt <- dz$targetExpr
+    tgt <- dz$lhs
     one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
       (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
     if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
@@ -522,7 +522,7 @@ marg_setup <- function(ir, z) {
   } else {
     # 類別數 = prob（或 logit z）在第一列的長度；算不出來時（參數沒有值）取式子裡的範圍 a:b
     env <- list2env(c(ir$inputs, ir$values), parent = list2env(vec_fun, parent = baseenv()))
-    prob <- as.list(dz$valueExpr)[[if (identical(dz$distributionName, "dcatlogit")) "z" else "prob"]]
+    prob <- as.list(dz$rhs)[[if (identical(dz$dist, "dcatlogit")) "z" else "prob"]]
     n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
       error = function(e) range_length(prob))
     if (is.na(n_class) || n_class < 2) stop("marginalize: cannot tell the number of classes of ", z)

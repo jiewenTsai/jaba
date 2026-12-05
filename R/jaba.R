@@ -434,7 +434,7 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
     for (i in which(!is.na(rows))) {
       d <- ir$decls[[ir$row_decl[rows[i]]]]
       if (!isTRUE(d$truncated)) next
-      va <- as.list(d$valueExpr)
+      va <- as.list(d$rhs)
       if (is.numeric(va$lower_) && is.finite(va$lower_)) lower[sel[i]] <- max(lower[sel[i]], va$lower_ + 1e-8)
       if (is.numeric(va$upper_) && is.finite(va$upper_)) upper[sel[i]] <- min(upper[sel[i]], va$upper_ - 1e-8)
     }
