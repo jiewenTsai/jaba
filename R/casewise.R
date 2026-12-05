@@ -860,8 +860,11 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     ul <- model$sr_units$ul
     dim_u <- max(tabulate(ul$elem_unit))
     # 兩個點數的差用 SE 衡量（E4）：另一個點數的目標函數在估計值的梯度，配上這個點數的 Hessian，
-    # Newton 減量就是另一個點數的估計值離這裡幾個聯合 SE（見 converge.R）。-logLik 的差 ε 最多造成
-    # 約 2√ε 個 SE 的移動，所以只看 -logLik 差時 0.01、0.05 分別放過最壞 0.2、0.45 個 SE
+    # Newton 減量就是另一個點數的估計值離這裡幾個聯合 SE（見 converge.R；讀書筆記 doc1 §7.3）。
+    # 以前看兩個目標函數在同一點的 -logLik 差，但那是高度差，不決定眾數移動多少：差一個常數時眾數不動，
+    # 差很小的斜面時眾數可以移很遠。估計值要問的是移動，所以比梯度。
+    # 門檻 0.1 SE：求積誤差造成的偏誤遠小於抽樣誤差（doc1 §7.1 的誤差預算）。內層求積是指數收斂，
+    # q/2 與 q 差 Δ 時 q 本身的誤差約 Δ²（doc1 §7.1），所以二維時比 q/2 是保守的
     free_q <- !at_bound(fit$par, model$lower, model$upper, tol = 1e-4)
     h_q <- tryCatch(outer_hessian(fit$model$obj, fit$par, which(free_q)), error = function(e) NULL)
     shift_se <- function(obj_other) {

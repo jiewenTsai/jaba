@@ -577,7 +577,9 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
   # 回退順序（E34）：第一輪出錯，或沒收斂而且一路踩到很多 NaN 時，從起點重跑一次，再談下面的尺度化重跑。
   # nlminb 遇到目標函數 NaN 會自己退回、縮小步長，但梯度 NaN（目標函數有限，例如內層求解失敗）時直接報錯。
   # 重跑時把梯度不是有限值的點當成目標函數 NaN，nlminb 就會退回。梯度存起來，同一點不再算一次。
-  # （doc2 原本建議 step.max = 0.1；實測它只限制第一步的信賴半徑，之後半徑又放大，照樣報錯）
+  # （doc1 §7.4 與 doc2 原本建議 step.max = 0.1，把它當成 NR 第 9.7 節 lnsrch 的 stpmax。但 stpmax 每一步都限，
+  # nlminb（PORT，信賴域法）的 step.max 實測只壓住開頭，信賴半徑之後照常放大，同樣報錯。
+  # 對信賴域法，NaN 當成「這一步太大」讓它縮半徑，才是對應的做法）
   first_bad <- inherits(opt, "error") || (opt$convergence != 0 && n_nan_eval >= 5)
   if (first_bad) {
     last_x <- NULL

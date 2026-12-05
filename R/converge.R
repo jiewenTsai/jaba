@@ -3,6 +3,9 @@
 # 和參數的單位無關（參數乘 1000 倍，g 除以 1000、H 除以 10⁶，ν 不變），不像 max|g| 依參數尺度而定。
 # 也用來比較兩個目標函數（例如 q 點與 2q 點的求積）：把 g 換成另一個目標函數在這一點的梯度，
 # ν 就是另一個目標函數的眾數離這一點幾個 SE。
+# 二次近似下 F(θ) − F(θ̂) ≈ ν²/2（F 是 −log 概似或 −log 後驗），所以 ν 同時是函數值上的距離。
+# 只靠函數值判停時眾數只定得到約 sqrt(2 ε |F|)（Press et al., Numerical Recipes 3rd ed. 第 10.2 節），
+# 這就是 rel.tol 1e-14 的精修常停在 false convergence 的原因；ν 用的是 AD 梯度，沒有這個限制。
 
 # g：梯度；h：Hessian（正定時才有意義）。不正定或不是有限值時回傳 NA
 newton_decrement <- function(g, h) {
@@ -15,12 +18,15 @@ newton_decrement <- function(g, h) {
   sqrt(sum(z^2))
 }
 
-# 接受眾數的門檻：離眾數 1e-3 個 SE 以內
+# 接受眾數的門檻：離眾數 1e-3 個 SE 以內。誤差遠小於 SE 之後再精修沒有統計意義（NR 第 15.5 節的
+# 停止準則）：1e-3 SE 對信賴區間的影響在第四位，對 −logLik 是 ν²/2 = 5e-7
 nu_tol <- 1e-3
 
 # nlminb 沒回報收斂時再判斷一次（E31、E34）。在 free 的參數上算 Hessian（AD，沒有時差分）與 ν：
 #   ν < nu_tol：接受（nlminb 的訊息常是 false / singular convergence，其實已在眾數）；
-#   否則 Hessian 正定時走最多 3 步 Newton（步長減半直到 fn 下降），再算一次 ν。
+#   否則 Hessian 正定時走最多 3 步 Newton（步長減半直到 fn 下降，NR 第 9.7 節的回溯），再算一次 ν。
+# Hessian 用 AD 或對 AD 梯度差分，不用 nlminb 內部的擬牛頓矩陣：BFGS 最後的矩陣不一定接近真的 Hessian
+# （NR 第 9.7 節；doc1 §7.4）
 # 回傳 list(par, objective, nu, accepted, newton_steps)
 newton_check <- function(obj, par, objective, free, max_steps = 3) {
   out <- list(par = par, objective = objective, nu = NA_real_, accepted = FALSE, newton_steps = 0L)
@@ -64,7 +70,8 @@ newton_check <- function(obj, par, objective, free, max_steps = 3) {
   out
 }
 
-# 共變異 H⁻¹ 的因子 A（A Aᵀ = H⁻¹），用 chol(H) 一次加上 backsolve，不先求逆（E43）。
+# 共變異 H⁻¹ 的因子 A（A Aᵀ = H⁻¹），用 chol(H) 一次加上 backsolve，不先求逆（E43；NR 第 2.9 節：
+# Cholesky 比 LU 穩定，失敗本身就是「不正定」的檢驗，交給 hess_classify() 說明是哪個方向）。
 # u = 眾數 + A z 是 N(眾數, H⁻¹) 的抽樣；A 是上三角，log|det A| = sum(log(diag(A)))。
 # H 不正定時回傳 NULL
 cov_factor <- function(h) {
@@ -73,13 +80,19 @@ cov_factor <- function(h) {
   backsolve(r, diag(nrow(r)))
 }
 
-# 眾數的 Hessian 不正定時分三類（E32；讀書筆記 doc1 §7.4）。h 是 -log 後驗的 Hessian（u 尺度），
+# 眾數的 Hessian 不正定時分三類（E32；讀書筆記 doc1 §7.5，依 NR 第 2.6、2.9 節：Cholesky 失敗時用特徵分解
+# 說出是哪個方向）。h 是 -log 後驗的 Hessian（u 尺度），
 # fn 是 log 後驗。先縮放成對角線為 1（和參數單位無關），對每個不大於 delta 的特徵值，沿它的特徵方向
 # 往兩邊各走一個縮放單位（約一個 SE）：
 #   鞍點：有一邊的 log 後驗上升，這裡不是眾數 → 回傳 status = "saddle" 與上升那一邊的點，讓呼叫者從那裡重找；
 #   平坦：兩邊幾乎不變（曲率 < flat_tol），資料與先驗都決定不了這個方向 → 報錯並列出方向上的參數；
 #   雜訊：兩邊都下降、曲率是正的，只是 Hessian（數值差分或 AD 的捨入）算壞了 →
 #         這個特徵值換成量到的曲率，status = "noise"，n_fixed 記錄換了幾個。
+# 為什麼換成量到的曲率，而不是 doc1 §7.5 寫的截斷 max(λ, δ) 或平移 H + τI：這個 H 是拿來積分的
+# （AGHQ 格點、IS 與 MH 的提議），每個方向的尺度都要對。平移讓所有方向一起變寬；截斷到 δ 讓壞方向寬到
+# 1/sqrt(δ) 個 SE，格點與提議都放到沒有質量的地方。量到的曲率就是那個方向真正的尺度。
+# flat_tol = 1e-4：縮放後的曲率 c 表示這個方向的後驗 SD 是邊際尺度的 1/sqrt(c) 倍，c < 1e-4 就是
+# 100 倍以上，等於資料與先驗只決定得了其他方向（這是判斷用的選擇，不是定理）。
 # 正定時（chol 成功）原樣回傳，status = "pd"
 hess_classify <- function(h, fn, mode, labels = NULL, caller = "jaba_elgm", delta = 1e-8, flat_tol = 1e-4) {
   if (!is.null(tryCatch(chol(h), error = function(e) NULL))) return(list(h = h, status = "pd", n_fixed = 0L))
