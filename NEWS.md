@@ -37,11 +37,35 @@
   - Grid-integrated latent variables (`sr`, including adaptive quadrature)
     are drawn from their prior, like the Laplace ones. For an adaptive fit,
     `simulate()` uses the Laplace-taped objective (`$laplace_obj`).
-  - Coverage: of the 288 models the test suite builds, 232 simulate.
-    - 23 sum out a discrete latent variable (`marginalize`).
-    - The rest: `dcat` data, grouped multivariate normal rows, a CFA with the
-      data inside matrix algebra, discrete parameters (Gibbs) and `dloglik`.
-    - `bench/golden/simulate_coverage.R` lists them.
+- `simulate(engine = )`: jaba's own forward sampling over the IR (`"ir"`)
+  next to RTMB's `obj$simulate()` (`"rtmb"`).
+  - The IR engine works through the declarations in computation order. It
+    draws observed variables (missing elements too) and latent variables
+    (Laplace, grid and summed-out discrete). Every other parameter stays at the
+    estimate, including the reparameterized ones such as the default ordinal
+    cut points. Rows of one declaration that do not depend on each other are
+    drawn in one vectorized call.
+  - It covers what RTMB cannot draw: latent classes and mixtures
+    (`marginalize`), `dcat` data, grouped multivariate normal rows, matrix
+    algebra in CFA models, Gibbs discrete parameters and truncation (`T()`,
+    `lower =`).
+  - `"auto"` (the default) uses RTMB and falls back to IR. It goes straight to
+    IR when RTMB would draw wrongly:
+    - Summed-out classes: the class densities overwrite each other's draw, so
+      only the last class is kept.
+    - Truncated variables: RTMB draws without the bounds.
+  - Fixed: the RTMB engine drew at `last.par.best`, the estimate of an earlier
+    fit of the same object, instead of the parameters asked for. It now uses
+    `last.par`.
+  - When RTMB does not draw an observed variable it leaves it out of its
+    result without an error (a registered density that only reads `x`). This
+    is now caught.
+  - Coverage (`bench/golden/simulate_coverage.R`): of 296 suite models, the
+    IR engine simulates 293 and RTMB 224. The 3 left are `loglik()`
+    outcomes. On the 224 that both simulate, the script compares the two
+    engines' draws: overall mean, SD and per-element means. Nothing is left
+    flagged once checked with 400 draws (heavy tails such as HPV make SDs
+    noisy, so they were checked by quantiles).
 - `bench/golden/golden.R` sets a fixed seed at the start of every test. Some
   tests draw data without a seed, so a new test earlier in the suite changed
   their data. Each step of the rewrite is checked against `golden.csv`: 282

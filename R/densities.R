@@ -300,17 +300,18 @@ sim_fill <- function(x, draws) {
   rep(0, length(x))
 }
 
-# 有限個類別 1..K：每個 k 用密度本身算 log P(x = k)，逐列抽一個類別
-sim_discrete <- function(x, n_cat, logp) {
-  n <- length(x)
+# 有限個類別 1..K：每個 k 用密度本身算 log P(x = k)，逐列抽一個類別（n 個）
+draw_discrete <- function(n, n_cat, logp) {
   lp <- vapply(seq_len(n_cat), \(k) rep_len(as.numeric(logp(rep(k, n))), n), numeric(n))
   lp <- matrix(lp, n, n_cat)
   p <- exp(lp - apply(lp, 1, max))
   p <- p / rowSums(p)
   cum <- matrix(t(apply(p, 1, cumsum)), n, n_cat)
   u <- stats::runif(n)
-  sim_fill(x, pmin(1 + rowSums(u > cum), n_cat))
+  pmin(1 + rowSums(u > cum), n_cat)
 }
+
+sim_discrete <- function(x, n_cat, logp) sim_fill(x, draw_discrete(length(x), n_cat, logp))
 
 # 每個離散密度的類別數（由參數決定）
 sim_n_cat <- list(

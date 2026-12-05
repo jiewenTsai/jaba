@@ -4,7 +4,14 @@
 \alias{simulate.jaba_fit}
 \title{Simulate data from a fitted model}
 \usage{
-\method{simulate}{jaba_fit}(object, nsim = 1, seed = NULL, random = FALSE, ...)
+\method{simulate}{jaba_fit}(
+  object,
+  nsim = 1,
+  seed = NULL,
+  random = FALSE,
+  engine = c("auto", "rtmb", "ir"),
+  ...
+)
 }
 \arguments{
 \item{object}{A \code{jaba_fit}.}
@@ -13,30 +20,40 @@
 
 \item{seed}{Optional seed; the random number state is restored afterwards.}
 
-\item{random}{Also return the drawn random effects.}
+\item{random}{Also return the drawn latent variables.}
+
+\item{engine}{\code{"auto"}, \code{"rtmb"} or \code{"ir"} (see Details).}
 
 \item{...}{Unused.}
 }
 \value{
 A list of \code{nsim} data sets. Each is a named list of the observed
-variables in the shape of the data (and of the random effects with
-\code{random = TRUE}).
+variables in the shape of the data (and of the latent variables with
+\code{random = TRUE}). The attribute \code{engine} says which engine drew them.
 }
 \description{
-Draws new data sets from the model at the estimate. Random effects
-(Laplace-integrated latent variables) are drawn again from their
-distribution for every data set; outer parameters stay at the estimate
-(the posterior mode for Bayesian fits). This uses RTMB's simulation
-(\code{obj$simulate()}): the observed variables are marked with \code{RTMB::OBS()}
-in the generated objective, so \code{RTMB::checkConsistency(fit$model$obj)}
-also works, a check of the Laplace approximation.
+Draws new data sets from the model at the estimate. Outer parameters stay
+at the estimate (the posterior mode for Bayesian fits); every latent
+variable is drawn again from its distribution for every data set:
+Laplace and grid-integrated (\code{sr}) effects, and discrete latent variables
+that are summed out (\code{marginalize}, e.g. latent classes).
 }
 \details{
-Latent variables integrated on a grid (\code{sr}, also with adaptive
-quadrature) are drawn from their prior like the Laplace ones. Outcomes can
-have any RTMB density and jaba's own ordinal, partial-credit, category,
-SHASH, asymmetric Laplace, inverse gamma and zero-inflated Poisson
-densities. Not simulated (an error): discrete latent variables that are
-summed out (\code{marginalize}), \code{dcat} data, \code{loglik()} outcomes, and
-multivariate normal data grouped by rows.
+Two engines draw the same thing:
+\itemize{
+\item \code{"rtmb"}: RTMB's \code{obj$simulate()}. The observed variables are marked
+with \code{RTMB::OBS()} in the generated objective, so
+\code{RTMB::checkConsistency(fit$model$obj)} also works (a check of the
+Laplace approximation). It does not draw summed-out discrete latent
+variables or truncated variables correctly, so these models use \code{"ir"};
+it also cannot draw \code{dcat} data or multivariate normal data grouped by
+rows.
+\item \code{"ir"}: jaba's own forward sampling over the model's declarations in
+computation order. It covers those models too.
+\item \code{"auto"} (default) uses \code{"rtmb"} and falls back to \code{"ir"} when RTMB
+cannot simulate the model.
+}
+
+\code{loglik()} outcomes, flat priors on latent variables and registered
+densities without a sampler cannot be simulated (an error).
 }

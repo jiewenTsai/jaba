@@ -774,7 +774,11 @@ check_start_objective <- function(model, par, caller, stop_on_fail = TRUE) {
 #' @param fit A `jaba_fit`.
 #' @return A named list of arrays.
 #' @export
-jaba_values <- function(fit) {
+jaba_values <- function(fit) fit_values(fit)
+
+# jaba_values() 的本體。internal = TRUE 也回傳 jaba 自己加的輔助變數（jaba_c1_cut、jaba_gap_cut 等）：
+# IR 的順向抽樣要從它們算出 cut 這類決定性變數
+fit_values <- function(fit, internal = FALSE) {
   if (!inherits(fit, "jaba_fit")) {
     stop("jaba_values: needs a jaba_fit from jaba_ml(); for jaba_elgm()/jaba_mcmc() results use $summary or coef()",
       call. = FALSE)
@@ -830,6 +834,7 @@ jaba_values <- function(fit) {
     out[keep] <- values[keep]
   }
   # jaba 自己加的輔助變數（jaba_c1_cut 等）不列出
+  if (internal) return(out)
   out[!startsWith(names(out), "jaba_")]
 }
 
