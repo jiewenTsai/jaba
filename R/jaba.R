@@ -157,6 +157,10 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one,
     sr_adaptive = sr_adaptive, latent = latent)
   source_info <- list(type = "bugs")
+  # |> cut()：模組化估計，內部分兩步（cut.R；讀書筆記 doc3 §4）
+  if (inherits(code, "jaba_dsl") && dsl_has_cut(code)) {
+    return(jaba_cut(code, data, constants, inits, method, est_args, silent))
+  }
   # R 內嵌語法（dsl.R）：先翻成 BUGS；integrate() 指定的積分方式當作 latent
   if (inherits(code, "jaba_dsl")) {
     tr <- dsl_translate(code, c(constants, data))

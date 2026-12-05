@@ -212,6 +212,14 @@
 "test-l4-casewise.R","sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid",4,5,993.813279939783,992.056043032195
 "test-l4-censored.R","dinterval censoring (left, interval, right) matches survreg",1,3,454.197521491557,448.259508369122
 "test-l4-cox.R","Cox regression as a counting-process Poisson model equals coxph (Breslow ties)",1,32,238.875183130015,239.126897581341
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",1,7,2118.90963857486,2118.9699886082
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",2,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",3,10,2428.81313039841,2430.68692493786
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",4,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",1,18,5743.06563404637,5668.69327338364
+"test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",2,3,2557.91823823249,2560.34949621361
+"test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",3,21,5108.43260533752,5054.16157113356
+"test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",4,3,2557.91823823249,2560.34949621361
 "test-l4-dsl-counts-survival.R","negative_binomial matches glm.nb and glmmTMB nbinom2",1,3,803.357582268974,799.970249495169
 "test-l4-dsl-counts-survival.R","negative_binomial matches glm.nb and glmmTMB nbinom2",2,4,842.443330992303,840.853291111595
 "test-l4-dsl-counts-survival.R","zero_inflated_poisson matches glmmTMB with ziformula = ~1",1,3,1032.27054309432,1030.77027171975

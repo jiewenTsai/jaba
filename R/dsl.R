@@ -15,6 +15,8 @@
 # - x ~ 分配(..., dim = n)：隨機變數。x 在 data 裡是觀測值，否則是未知數（同 BUGS、Stan、Turing）；
 #   dim 省略是一個，單變量分配可給 dim = c(n, k)
 # - x ~ 分配(...) |> quadrature(points =)／grid(nodes =)／laplace()／enumerate()／vi()：未知數，並指定怎麼積掉
+# - x ~ 分配(...) |> cut(se =)：模組化估計（cut.R）。x 只由測量模組決定，內部分兩步：先估 x，再固定 x 估其餘參數；
+#   se = "corrected"（預設，兩步修正 SE）或 "naive"。目前只配 method = "ml"
 # - x <- 式子：決定性
 # 不能寫 for 迴圈：每個敘述是向量化的。n 列的敘述翻成 for (i in 1:n)，
 # 式子裡長度 n 的名稱加上 [i]（a[item] 變成 a[item[i]]、lambda[item, 2] 變成 lambda[item[i], 2]），長度 1 的不動
