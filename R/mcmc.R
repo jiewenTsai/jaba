@@ -127,6 +127,9 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   tr <- outer$transform
   log_post <- safe_log_post(outer$ff$fn)
   st <- outer_start(model, start, control)
+  # 軌跡上的每一步都呼叫 fn()：結束時把 obj 的狀態還原成起點時的樣子（E3）
+  state <- eng_state_save(model$obj)
+  on.exit(eng_state_restore(model$obj, state), add = TRUE)
   u <- tr$to_u(st$par)
   chol_prop <- proposal_chol(outer$ff, u)
   d <- length(u)

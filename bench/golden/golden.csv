@@ -22,6 +22,12 @@
 "test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",4,3,258.116940442742,248.149241748945
 "test-l1-dsl.R","statement order, design matrices, unused data and badly scaled data (stress-test findings)",5,3,1363.35778507988,1360.73992784261
 "test-l1-dsl.R","min() and max() with two arguments are elementwise; pow() outside a reducer is indexed (review findings)",1,3,561.901853177103,550.90226632687
+"test-l1-engine-tmb.R","parameter list, random index, map and full parameter vector",1,2,33.6960411531498,33.7101869955664
+"test-l1-engine-tmb.R","inner mode, inner Hessian and joint density agree with each other",1,2,33.6960411531498,33.7101869955664
+"test-l1-engine-tmb.R","the inner start is used and then restored",1,2,33.6960411531498,33.7101869955664
+"test-l1-engine-tmb.R","state save and restore undo what fn() changes",1,2,33.6960411531498,33.7101869955664
+"test-l1-engine-tmb.R","jaba_elgm() leaves the objective in its state at the posterior mode",1,2,39.2201498723426,39.2342962147592
+"test-l1-engine-tmb.R","resetting the inner start sets the random effects to zero",1,2,33.6960411531498,33.7101869955664
 "test-l1-frontend.R","regression without inits or layers equals lm()",1,3,279.998230402249,275.259151300694
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",1,1010,3465.73590279996,3465.73590279996
 "test-l1-frontend.R","a per-person unknown with a known prior warns unless named in latent",2,10,3174.30745187202,3178.47265503702

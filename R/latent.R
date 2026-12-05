@@ -53,6 +53,9 @@ jaba_latent <- function(fit, q = 7, max_draws = 200, cores = 1L, max_points = 20
   }
   nodes <- latent_nodes(fit, max_draws)
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
+  # 每個外層節點都呼叫 fn()：結束時還原 obj 的狀態（E3）
+  state <- eng_state_save(model$obj)
+  on.exit(eng_state_restore(model$obj, state), add = TRUE)
   mode_x <- fit[["mode"]]
   if (is.null(mode_x)) mode_x <- colMeans(nodes$x)
   names(mode_x) <- names(model$obj$par)
@@ -65,8 +68,8 @@ jaba_latent <- function(fit, q = 7, max_draws = 200, cores = 1L, max_points = 20
     names(x) <- names(model$obj$par)
     res <- tryCatch({
       lap$fn(x)
-      mode <- lap$env$last.par[lap$env$random]
-      hess <- lap$env$spHess(lap$env$last.par, random = TRUE)
+      mode <- eng_last_par(lap)[eng_random_index(lap)]
+      hess <- eng_inner_hessian(lap, eng_last_par(lap))
       uq <- unit_quadrature(mode, hess, g0$ul$elem_unit, g0$n_unit, q)
       g <- utils::modifyList(g0, uq[c("u_mat", "log_c", "ref", "log_det", "n_t", "n_fallback")])
       pt <- unit_post(g, x, vals = ll_tape(c(x, as.vector(g$u_mat))))

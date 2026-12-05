@@ -250,7 +250,7 @@ simulate_rtmb <- function(object, nsim, obs_vars = character()) {
   on.exit(obj$fn(object$par))
   # last.par 是剛剛 fn(object$par) 的完整向量（隨機效果在內層眾數）；last.par.best 只在 fn 變好時更新，
   # 同一個 obj 估計過以後它會停在估計值，不是 object$par
-  full <- obj$env$last.par
+  full <- eng_last_par(obj)
   sims <- lapply(seq_len(nsim), \(r) obj$simulate(full))
   data_vals <- model$ir$values
   same_as_data <- function(sim, v) {

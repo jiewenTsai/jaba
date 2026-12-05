@@ -100,7 +100,7 @@ unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   n_unit <- ul$n_unit
   f_unit <- model$make_unit_f(ul$unit_gid, n_unit)
   k_lat <- length(ul$elem_unit)
-  if (k_lat != sum(lengths(obj$env$parList(par)[latent]))) {
+  if (k_lat != sum(lengths(eng_par_list(obj, par)[latent]))) {
     stop(caller, ": latent variables with `map` are not supported", call. = FALSE)
   }
 
@@ -110,8 +110,8 @@ unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   if (k_lat > 0) {
     if (is.null(lap)) lap <- unit_laplace(model, par)
     lap$fn(par)
-    mode <- lap$env$last.par[lap$env$random]
-    hess <- lap$env$spHess(lap$env$last.par, random = TRUE)
+    mode <- eng_last_par(lap)[eng_random_index(lap)]
+    hess <- eng_inner_hessian(lap, eng_last_par(lap))
   }
   gh <- gh_rule(q)
   dims <- tabulate(ul$elem_unit, n_unit)
@@ -136,9 +136,9 @@ unit_laplace <- function(model, par) {
   obj <- model$obj
   latent <- c(model$layers$random, model$layers$sr)
   # sr 變數已被積掉，parList() 給 NA：從 0 開始找眾數
-  start <- obj$env$parList(par)
+  start <- eng_par_list(obj, par)
   for (v in latent) start[[v]][is.na(start[[v]])] <- 0
-  RTMB::MakeADFun(model$f, start, random = latent, map = obj$env$map, silent = TRUE)
+  RTMB::MakeADFun(model$f, start, random = latent, map = eng_map(obj), silent = TRUE)
 }
 
 # 單位內的尺度矩陣 L（L L' = H^{-1}，下三角）。H 不正定（單位的內層眾數沒收斂）時退回對角：
@@ -463,8 +463,8 @@ unit_labels <- function(ir, latent, marginalize, idx) {
 # 由外層參數 th（可以是 AD）與潛在值 u 組出目標函數的參數清單；有 map 時照因子水準展開
 casewise_par_builder <- function(fit, latent) {
   obj <- fit$model$obj
-  base <- obj$env$parList(fit$par)
-  map <- obj$env$map
+  base <- eng_par_list(obj, fit$par)
+  map <- eng_map(obj)
   par_names <- names(fit$par)
   lat_len <- vapply(latent, \(v) length(base[[v]]), integer(1))
   lat_off <- cumsum(c(0, lat_len))
@@ -532,10 +532,10 @@ adaptive_obj <- function(model, par, q) {
   lay <- model$layers
   sr <- lay$sr
   lap$fn(par)
-  lp <- lap$env$last.par
-  rnd <- lap$env$random
-  hess <- lap$env$spHess(lp, random = TRUE)
-  start <- lap$env$parList(par)
+  lp <- eng_last_par(lap)
+  rnd <- eng_random_index(lap)
+  hess <- eng_inner_hessian(lap, lp)
+  start <- eng_par_list(lap, par)
   k_sr <- sum(lengths(start[sr]))
   # 隨機效果在 last.par 裡依參數清單的順序排（不一定是 random 在前、sr 在後）：照名稱取 sr 的位置，依 sr 的順序
   rnd_names <- names(lp)[rnd]
@@ -564,7 +564,7 @@ adaptive_obj <- function(model, par, q) {
     class = "SR")
   for (v in sr) start[[v]][] <- 0
   obj <- RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
-    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE)
+    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = eng_map(lap), silent = TRUE)
   obj$n_fallback <- n_fallback
   obj
 }
@@ -689,7 +689,7 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
     pl
   }
   # 目前的外層值與 random 的眾數
-  cur <- lap$env$parList(par, lp)
+  cur <- eng_par_list(lap, par, lp)
   v_other <- unlist(lapply(nm_other, \(k) as.vector(cur[[k]])), use.names = FALSE)
   tape <- RTMB::MakeTape(function(v) f_unit(unpack(v)), c(v_other, u_mat[, 1]))
   # a_ref：目前值下每個單位在中心點那一項的值，只是避免 exp 溢位的常數
@@ -712,7 +712,7 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
   }
   start_other <- start[nm_other]
   for (k in intersect(lay$random, nm_other)) start_other[[k]][] <- cur[[k]]
-  map <- lap$env$map
+  map <- eng_map(lap)
   map <- map[setdiff(names(map), sr)]
   random <- intersect(lay$random, nm_other)
   obj <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
@@ -756,7 +756,7 @@ atomic_ok <- function(model) {
   if (length(lay$marginalize) > 0) return(list(ok = FALSE, why = "it has `marginalize` variables"))
   if (isTRUE(model$bayes)) return(list(ok = FALSE, why = "it was built with bayes = TRUE"))
   if (is.null(model$make_unit_f)) return(list(ok = FALSE, why = "it was not built from BUGS code"))
-  if (any(lay$sr %in% names(model$obj$env$map))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
+  if (any(lay$sr %in% names(eng_map(model$obj)))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
   # 有 Laplace 層時不用：TMB 把 atomic 當成稠密的，內層 Newton 每一步都要穿過整個模式。
   # 實測（2 維 dordlogit、300 人、30 校的 Laplace）每次 fn + gr 41.9 秒（展開 0.85 秒），記憶體也沒有比較少
   if (length(lay$random) > 0) {

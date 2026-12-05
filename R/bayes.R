@@ -229,6 +229,12 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
       opt$message, grad_mode), call. = FALSE)
   }
   hess <- prep$ff$he(opt$par)
+  # 格點節點與重要性抽樣會在眾數以外呼叫 fn()，改寫 obj 的 last.par.best 等狀態（見 engine_tmb.R）。
+  # 先把最佳點設在眾數（找眾數時它可能停在別處），結束時還原成這個狀態，
+  # 之後的 sdreport() 與內層起點才不會落在某個節點上（E3）
+  tryCatch(eng_set_best(model$obj, tr$to_x(opt$par)), error = function(e) NULL)
+  state <- eng_state_save(model$obj)
+  on.exit(eng_state_restore(model$obj, state), add = TRUE)
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
   if (quantiles == "marginal" && is.null(basegrid) && k > 1) {
     # aghq 的一維邊際：每一維在其餘 d − 1 維再建一次格點，成本約 (d + 1) 倍
@@ -446,7 +452,7 @@ outer_labels <- function(model) {
   for (v in unique(nm)) {
     sel <- which(nm == v)
     elem <- v
-    if (length(sel) > 1 || !is.null(model$obj$env$map[[v]])) {
+    if (length(sel) > 1 || !is.null(eng_map(model$obj)[[v]])) {
       # 估計元素的名稱（依參數向量的順序）
       nodes <- if (is.null(ir) || is.null(ir$vars[[v]])) character() else ir_elem_names(ir, v, model$idx[[v]])
       pos <- free_positions(model$obj, v)
@@ -610,13 +616,13 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   obj <- model$obj
   lower <- model$lower
   upper <- model$upper
-  n_random <- length(obj$env$random)
-  rnd <- obj$env$random
-  outer_pos <- if (n_random > 0) setdiff(seq_along(obj$env$par), rnd) else seq_along(obj$par)
+  n_random <- length(eng_random_index(obj))
+  rnd <- eng_random_index(obj)
+  outer_pos <- if (n_random > 0) setdiff(seq_along(eng_full_par(obj)), rnd) else seq_along(obj$par)
   # 外層參數不一定排在前面（jaba_rtmb() 的參數清單可以先列 random）：界限依位置放
   if (!laplace && n_random > 0) {
-    lower_full <- rep(-Inf, length(obj$env$par))
-    upper_full <- rep(Inf, length(obj$env$par))
+    lower_full <- rep(-Inf, length(eng_full_par(obj)))
+    upper_full <- rep(Inf, length(eng_full_par(obj)))
     lower_full[outer_pos] <- lower
     upper_full[outer_pos] <- upper
     lower <- lower_full
@@ -624,7 +630,7 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   }
   # init = "par"：laplace = TRUE 時只有外層參數，否則外層加 random；每條鏈同一個起點
   if (identical(init, "par")) {
-    init_vec <- if (laplace) obj$par else obj$env$par
+    init_vec <- if (laplace) obj$par else eng_full_par(obj)
     init <- rep(list(unname(init_vec)), chains)
     # tmbstan 把起始值轉成純量時，Stan 要的是長度 1 的向量，只有一個參數會失敗
     # （"no more scalars to read"）；這時改用 Stan 的隨機起點
@@ -684,6 +690,9 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
   }
   method <- match.arg(method)
   local_seed(seed)
+  # SIR 在每個提案點呼叫 fn()：結束時還原 obj 的狀態（E3）
+  state <- eng_state_save(x$model$obj)
+  on.exit(eng_state_restore(x$model$obj, state), add = TRUE)
   if (method == "auto") method <- if (x$k == 1) "gaussian" else "sir"
   use_sir <- method == "sir"
 

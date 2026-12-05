@@ -394,7 +394,7 @@ run_method <- function(model, method, args) {
 # 同一個因子水準共用一個參數，取該水準的第一個位置；被 map 成 NA 的元素不在 obj$par 裡
 free_positions <- function(obj, v) {
   n_free <- sum(names(obj$par) == v)
-  f <- obj$env$map[[v]]
+  f <- eng_map(obj)[[v]]
   if (is.null(f)) return(seq_len(n_free))
   code <- as.integer(f)
   lev <- sort(unique(code[!is.na(code)]))
@@ -754,9 +754,7 @@ check_start_objective <- function(model, par, caller, stop_on_fail = TRUE) {
   obj <- model$obj
   val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
   # 內層（Laplace）從上一次的隨機效果值開始找眾數；那裡不好時會回 NaN。歸零再試一次
-  if (!is.finite(val) && length(obj$env$random) > 0) {
-    obj$env$last.par.best[obj$env$random] <- 0
-    obj$env$last.par[obj$env$random] <- 0
+  if (!is.finite(val) && eng_reset_inner(obj)) {
     val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
   }
   if (is.finite(val) || !stop_on_fail) return(invisible(val))
@@ -791,7 +789,7 @@ fit_values <- function(fit, internal = FALSE) {
   ir <- model$ir
   # 自由參數換回模式裡的值：和目標函數同一組變換（transform.R）。
   # 用 parList()：有 map 時 fit$par 少了固定住的元素，parList() 把它們補回來
-  par_list <- model$obj$env$parList(fit$par)
+  par_list <- eng_par_list(model$obj, fit$par)
   p_full <- unlist(lapply(names(par_list), \(v) setNames(as.vector(par_list[[v]]), rep(v, length(par_list[[v]])))))
   tv <- transform_values(ir, p_full)
   out <- tv$values[model$layers$fixed]
@@ -1342,7 +1340,7 @@ post_class <- function(fit) {
   if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")
   obj <- fit$model$obj
   obj$fn(par)
-  pc <- obj$report(obj$env$last.par)$post_class
+  pc <- obj$report(eng_last_par(obj))$post_class
   if (anyNA(pc) && length(fit$model$layers$sr) > 0) {
     stop("post_class: the classes depend on an `sr` variable (", paste(fit$model$layers$sr, collapse = ", "),
       "); their posterior needs a sum over the sr grid, which is not implemented yet", call. = FALSE)

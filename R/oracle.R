@@ -12,7 +12,7 @@ oracle_skip_reason <- function(model) {
   dists <- vapply(ir$decls, `[[`, character(1), "dist")
   if (any(dists %in% "dinterval", na.rm = TRUE)) return("dinterval")
   if (any(vapply(ir$decls, \(d) isTRUE(d$truncated), logical(1)))) return("T()")
-  if (length(model$obj$env$map) > 0) return("map")
+  if (length(eng_map(model$obj)) > 0) return("map")
   if (isTRUE(model$input$dcat_sum_one)) return("dcat_sum_one")
   NULL
 }
@@ -64,7 +64,7 @@ oracle_logdens <- function(ir, rows, values) {
 
 # 聯合目標函數（所有參數都在外層，不積分）
 oracle_joint_obj <- function(model) {
-  pars <- model$obj$env$parameters
+  pars <- eng_parameters(model$obj)
   RTMB::MakeADFun(model$f, pars, silent = TRUE)
 }
 
