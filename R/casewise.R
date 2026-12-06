@@ -115,27 +115,9 @@ eap_outer_var <- function(fit, g, a_ref) {
     }
     num / s[eu]
   }
-  # V₂_e = |R δ_e|²，R = Cov^{1/2}（特徵分解，負特徵值截成 0）。δ 是 k_lat × p 的 Jacobian，直接取要 k_lat 次反向
-  # 掃描（每次掃整條磁帶，成本隨人數平方成長；2PL 1000 人 14 秒）。改用兩次反向：
-  #   G(w) = ∇_ψ Σ_e w_e EAP_e(ψ) = δ' w 對 w 是線性的，所以 R G(w) 對 w 的 Jacobian 就是 R δ'，
-  # 只要 p 次掃描（G 的磁帶約為原來的 3 倍）
-  ev <- eigen(cov[ok, ok, drop = FALSE], symmetric = TRUE)
-  r_half <- ev$vectors %*% (sqrt(pmax(ev$values, 0)) * t(ev$vectors))
-  n_par <- length(fit$par)
-  # 輸入順序 (w, ψ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
-  tape_w <- RTMB::MakeTape(function(z) {
-    w <- z[seq_len(k_lat)]
-    th <- z[k_lat + seq_len(n_par)]
-    sum(w * eap_fun(th))
-  }, c(rep(0, k_lat), fit$par))
-  grad_w <- tape_w$jacfun()
-  par0 <- fit$par
-  tape_rd <- RTMB::MakeTape(function(w) {
-    gr <- grad_w(c(w, par0))
-    as.vector(r_half %*% gr[k_lat + ok])
-  }, rep(0, k_lat))
-  rd <- tape_rd$jacobian(rep(0, k_lat))
-  colSums(rd^2)
+  # δ 是 k_lat × p；wide_jacobian() 用兩次反向，p 次掃描（2PL 1000 人：14 秒 → 3 秒）
+  delta <- wide_jacobian(eap_fun, fit$par, k_lat)[, ok, drop = FALSE]
+  pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
 }
 
 # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
@@ -165,7 +147,7 @@ nested_casewise <- function(fit, model, q, ns, max_points) {
   note_fallback(g$n_fallback, "jaba_casewise")
   nt <- nested_tape(g, fit$par)
   n_unit <- g$n_top
-  sc <- nt$tape$jacobian(fit$par)
+  sc <- wide_jacobian(nt$tape, fit$par)
   labels <- outer_labels(fit$model)
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
@@ -374,22 +356,26 @@ unit_ll_tape <- function(g, par) {
 # 回傳 (單位數 + 1) × 外層參數，最後一列是不屬於任何單位的部分
 unit_scores <- function(g, par, post) {
   w_all <- rbind(post, c(1, rep(0, g$n_t - 1)))
-  acc_fun <- function(th) {
+  wide_jacobian(function(th) {
     acc <- 0
     for (t in seq_len(g$n_t)) acc <- acc + w_all[, t] * g$f_unit(g$build_pars(th, g$u_mat[, t]))
     acc
-  }
-  n_out <- g$n_unit + 1
-  n_par <- length(par)
-  if (n_out <= n_par) return(RTMB::MakeTape(acc_fun, par)$jacobian(par))
-  # 單位多於參數時用兩次反向（同 eap_outer_var()）：G(v) = ∇_θ Σ_b v_b acc_b(θ) 對 v 線性，
-  # 它對 v 的 Jacobian 就是 score 矩陣的轉置；p 次掃描，而不是每個單位掃一次整條磁帶
-  tape_v <- RTMB::MakeTape(function(z) {
-    v <- z[seq_len(n_out)]
-    sum(v * acc_fun(z[n_out + seq_len(n_par)]))
-  }, c(rep(0, n_out), par))
-  grad_v <- tape_v$jacfun()
+  }, par)
+}
+
+# f: R^p -> R^m 在 par 的 Jacobian（m × p）。磁帶的 $jacobian() 每個輸出做一次反向掃描、每次掃整條磁帶，
+# 逐單位的輸出（m = 單位數）時成本隨單位數平方成長。m > p 時改用兩次反向：
+#   G(v) = ∇_θ Σ_i v_i f_i(θ) = J' v 對 v 是線性的，所以 G 對 v 的 Jacobian 就是 J'，只要 p 次掃描
+#   （G 的磁帶約為 f 的 3 倍）。2PL 1000 人：score 12.7 秒 → 1.6 秒，差 1e-15
+# f 可以是 R 函數或磁帶（MakeTape 的結果可以在另一個 MakeTape 裡呼叫）
+wide_jacobian <- function(f, par, n_out = NULL) {
   par0 <- as.numeric(par)
+  n_par <- length(par0)
+  if (is.null(n_out)) n_out <- length(f(par0))
+  if (n_out <= n_par) return(RTMB::MakeTape(function(th) f(th), par0)$jacobian(par0))
+  # 輸入順序 (v, θ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
+  tape_v <- RTMB::MakeTape(function(z) sum(z[seq_len(n_out)] * f(z[n_out + seq_len(n_par)])), c(rep(0, n_out), par0))
+  grad_v <- tape_v$jacfun()
   tape_t <- RTMB::MakeTape(function(v) grad_v(c(v, par0))[n_out + seq_len(n_par)], rep(0, n_out))
   t(tape_t$jacobian(rep(0, n_out)))
 }
@@ -483,7 +469,7 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
     other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
   } else {
     nt <- nested_tape(g, par)
-    sc <- nt$tape$jacobian(par)[seq_len(g$n_unit), , drop = FALSE]
+    sc <- wide_jacobian(nt$tape, par)[seq_len(g$n_unit), , drop = FALSE]
     other_tape <- nested_weighted_tape(g, par, numeric(g$n_unit))
   }
   h_other <- other_tape$jacfun()$jacobian(par)
@@ -1143,11 +1129,11 @@ unit_score_hessian <- function(model, par, group = NULL, rows = NULL, q = 7, max
   n_out <- if (identical(tape, ut$tape)) n_unit + 1 else n_group
   p <- length(par)
   if (is.null(rows)) rows <- seq_len(p)
-  scores <- tape$jacobian(par)
+  scores <- wide_jacobian(tape, par, n_out)
   # jacfun() 的輸出是 Jacobian 依欄展開：第 (i, j) 元素在 i + (j - 1) * n_out；只對要的元素再微分一次
   jf <- tape$jacfun()
   keep <- as.vector(outer(seq_len(n_group), (rows - 1) * n_out, "+"))
-  j2 <- RTMB::MakeTape(function(th) jf(th)[keep], par)$jacobian(par)
+  j2 <- wide_jacobian(function(th) jf(th)[keep], par, length(keep))
   hess <- array(NA_real_, c(p, p, n_group))
   for (k in seq_along(rows)) hess[rows[k], , ] <- -t(j2[(k - 1) * n_group + seq_len(n_group), , drop = FALSE])
   list(scores = scores[seq_len(n_group), , drop = FALSE], hess = hess, n_unit = n_group)
