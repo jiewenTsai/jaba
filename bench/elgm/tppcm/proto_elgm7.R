@@ -772,47 +772,321 @@ if (length(asym_specs)) {
     }
   }
 }
-# 外層重要性抽樣（E22）：提議分配沿特徵方向是二段 Student-t（尺度 σ± 乘 OIS_INFL，自由度 OIS_DF），
-# 由 E20 的探測得到 σ±（Berild et al. 2022 的 IS-INLA 想法；診斷用 PSIS 的 Pareto k，Vehtari et al. 2024）
-n_ois <- as.integer(Sys.getenv("OIS", "0"))
-if (n_ois > 0 && exists("sig_p")) {
-  nu <- as.numeric(Sys.getenv("OIS_DF", "4"))
-  infl <- as.numeric(Sys.getenv("OIS_INFL", "1.2"))
-  sp <- sig_p * infl
-  sm <- sig_m * infl
-  set.seed(as.integer(Sys.getenv("OIS_SEED", "11")))
-  side_neg <- matrix(runif(n_ois * n_h) < rep(sm / (sp + sm), each = n_ois), n_ois)
-  tt <- abs(matrix(rt(n_ois * n_h, nu), n_ois))
-  sc <- ifelse(side_neg, rep(sm, each = n_ois), rep(sp, each = n_ois))
-  z <- ifelse(side_neg, -1, 1) * tt * sc
-  # 二段 t 的密度：2 / (σ+ + σ−) · t_ν(z / σ±)
-  log_q <- rowSums(log(2) - log(rep(sp + sm, each = n_ois)) + dt(z / sc, nu, log = TRUE))
+# 拆塊（E27，Gibbs 式的分工）：偏態方向（skewish，見上面的探測）放密的格點，其他方向用高斯處理。
+# 在特徵座標 z 裡，高斯近似下各方向彼此獨立；容易的方向取條件平均 z_E = 0（一點），它的變異數 1 用解析式加回。
+# 難的方向沿軸探索：步長 SPLIT_STEP × σ±，直到 log 密度降超過 SPLIT_DROP，再取等距格點（梯形，每維 SPLIT 點）
+n_split <- as.integer(Sys.getenv("SPLIT", "0"))
+if (n_split > 0 && exists("sig_p") && any(skewish)) {
+  drop_max <- as.numeric(Sys.getenv("SPLIT_DROP", "12"))
+  step_k <- as.numeric(Sys.getenv("SPLIT_STEP", "0.75"))
+  hard <- which(skewish)
+  t0 <- tic()
+  # 沿每個難方向的兩側探索（各最多 16 步），找出 log 密度降到 drop_max 的範圍
+  rng <- sapply(hard, \(j) {
+    ends <- c(-1, 1)
+    sapply(ends, \(sgn) {
+      sg <- if (sgn > 0) sig_p[j] else sig_m[j]
+      steps <- seq_len(16) * step_k * sg
+      fz <- unlist(parallel::mclapply(steps, \(s) {
+        z <- numeric(n_h)
+        z[j] <- sgn * s
+        tryCatch(fn_recentred(h_mode + as.vector(a_mat %*% z))[1], error = function(e) NA_real_)
+      }, mc.cores = cores))
+      dr <- fz - f_mode
+      hit <- which(!is.finite(dr) | dr > drop_max)
+      last <- if (length(hit)) max(1, hit[1] - 1) else length(steps)
+      sgn * steps[min(length(steps), last + 1)]
+    })
+  })
+  sec_probe <- tic() - t0
+  axes <- lapply(seq_along(hard), \(m) seq(rng[1, m], rng[2, m], length.out = n_split))
+  zh <- as.matrix(expand.grid(axes))
+  z <- matrix(0, nrow(zh), n_h)
+  z[, hard] <- zh
   nodes <- sweep(z %*% t(a_mat), 2, h_mode, "+")
   t0 <- tic()
-  vals <- parallel::mclapply(seq_len(n_ois), \(r) {
+  vals <- parallel::mclapply(seq_len(nrow(nodes)), \(r) {
+    tryCatch(fn_node(nodes[r, ]), error = function(e) c(NA_real_, NA_real_, NA_real_))
+  }, mc.cores = cores, mc.preschedule = TRUE)
+  sec <- tic() - t0
+  vm <- do.call(rbind, vals)
+  easy <- setdiff(seq_len(n_h), hard)
+  a_e <- a_mat[, easy, drop = FALSE]
+  var_easy <- a_e %*% t(a_e)
+  # E27b：容易方向的條件 Laplace。粗格點（每個難方向 SPLIT_COARSE 點）上，每個容易方向 j 在 z_j = 0、±1 各算一次，
+  # 得斜率 g_j 與曲率 c_j（彼此獨立的二次近似）。g、log c 對 z_H 配二次多項式，套到細格點：
+  # log ∫ exp(−f) dz_E ≈ −f(z_H, 0) + Σ_j [g_j² / (2 c_j) + ½ log(2π / c_j)]，z_E | z_H ~ N(−g / c, 1 / c)
+  n_coarse <- as.integer(Sys.getenv("SPLIT_COARSE", "0"))
+  cond <- NULL
+  if (n_coarse > 0) {
+    t1 <- tic()
+    axes_c <- lapply(seq_along(hard), \(m) seq(rng[1, m], rng[2, m], length.out = n_coarse))
+    zc <- as.matrix(expand.grid(axes_c))
+    pts <- do.call(rbind, lapply(seq_len(nrow(zc)), \(r) {
+      base <- numeric(n_h)
+      base[hard] <- zc[r, ]
+      rows <- list(base)
+      for (j in easy) {
+        e <- numeric(n_h)
+        e[j] <- 1
+        rows <- c(rows, list(base + e, base - e))
+      }
+      do.call(rbind, rows)
+    }))
+    fc <- unlist(parallel::mclapply(seq_len(nrow(pts)), \(r) {
+      tryCatch(fn_node(h_mode + as.vector(a_mat %*% pts[r, ]))[1], error = function(e) NA_real_)
+    }, mc.cores = cores, mc.preschedule = TRUE))
+    per <- 1 + 2 * length(easy)
+    fm <- matrix(fc, per)
+    g_c <- sapply(seq_along(easy), \(m) (fm[2 * m, ] - fm[2 * m + 1, ]) / 2)
+    c_c <- sapply(seq_along(easy), \(m) fm[2 * m, ] - 2 * fm[1, ] + fm[2 * m + 1, ])
+    g_c <- matrix(g_c, nrow(zc))
+    c_c <- matrix(pmax(c_c, 0.05), nrow(zc))
+    design <- function(zz) cbind(1, zz, zz^2, if (ncol(zz) > 1) zz[, 1] * zz[, 2])
+    ok_c <- is.finite(rowSums(g_c)) & is.finite(rowSums(c_c))
+    xc <- design(zc[ok_c, , drop = FALSE])
+    coef_g <- qr.solve(xc, g_c[ok_c, , drop = FALSE])
+    coef_c <- qr.solve(xc, log(c_c[ok_c, , drop = FALSE]))
+    xf <- design(zh)
+    g_f <- xf %*% coef_g
+    c_f <- exp(xf %*% coef_c)
+    cond <- list(g = g_f, c = c_f, sec = tic() - t1, n = nrow(pts))
+    say("split conditional fit: %d coarse evaluations, %.1f s; curvature range %s", nrow(pts), cond$sec,
+      paste(sprintf("%.2f-%.2f", apply(c_c, 2, min), apply(c_c, 2, max)), collapse = " "))
+  }
+  for (variant in if (do_is_grid) c("laplace", "is") else "laplace") {
+    logpost <- -vm[, 1] + if (variant == "is") vm[, 2] else 0
+    if (!is.null(cond)) {
+      logpost <- logpost + rowSums(cond$g^2 / (2 * cond$c) + 0.5 * log(1 / cond$c))
+    }
+    ok <- is.finite(logpost)
+    top <- max(logpost[ok])
+    p <- exp(logpost[ok] - top)
+    cell <- prod(sapply(axes, \(a) diff(a[1:2])))
+    log_ml <- top + log(sum(p) * cell) + length(easy) / 2 * log(2 * pi) + log_det_a
+    p <- p / sum(p)
+    hh <- nodes[ok, , drop = FALSE]
+    if (!is.null(cond)) {
+      # 條件平均 z_E = −g / c 移動節點；條件變異 1 / c 逐點加回
+      ze <- -cond$g[ok, , drop = FALSE] / cond$c[ok, , drop = FALSE]
+      hh <- hh + ze %*% t(a_e)
+      var_e <- Reduce(`+`, lapply(seq_along(easy), \(m) sum(p / cond$c[ok, m]) * tcrossprod(a_e[, m])))
+    } else {
+      var_e <- var_easy
+    }
+    mu <- colSums(p * hh)
+    cov_hard <- crossprod(sqrt(p) * sweep(hh, 2, mu))
+    sdv <- sqrt(diag(cov_hard + var_e))
+    edge <- c(sum(p[zh[ok, 1] == rng[1, 1] | zh[ok, 1] == rng[2, 1]]))
+    results[["split laplace"]] <- list(n = nrow(nodes), sec = sec + sec_probe, mean = mu, sd = sdv, log_ml = log_ml,
+      vm = vm, nodes = nodes, rng = rng, hard = hard)
+    say("split [%s] (hard directions %s, %d points each): %d nodes, probe %.1f s, grid %.1f s, log p(y) %.4f, non-finite %d, edge mass %.2g",
+      variant, paste(hard, collapse = ","), n_split, nrow(nodes), sec_probe, sec, log_ml, sum(!ok), edge)
+    say("  range (z) %s", paste(sprintf("[%.2f, %.2f]", rng[1, ], rng[2, ]), collapse = " "))
+    say("  mean %s", paste(sprintf("%.5f", mu), collapse = " "))
+    say("  sd   %s", paste(sprintf("%.5f", sdv), collapse = " "))
+  }
+}
+# 拆塊，原座標版（E27c）：難的一塊是 log σ（is_sd_h），放密的乘積格點（梯形）；容易的一塊（平均）給定 σ 用條件高斯：
+# 條件平均 m_E + Σ_EH Σ_HH⁻¹ (h_H − m_H)，條件共變異 S_E = (Q_EE)⁻¹（Q = 眾數的 Hessian）。每個格點一次求值。
+# SPLITO_COARSE > 0 時，沿 S_E 的特徵方向在粗格點上量 ±1 的曲率與斜率，修正容易方向的條件平均與變異（截在 0.25 到 4）
+n_splito <- as.integer(Sys.getenv("SPLITO", "0"))
+if (n_splito > 0) {
+  drop_max <- as.numeric(Sys.getenv("SPLIT_DROP", "12"))
+  hard <- which(is_sd_h)
+  easy <- which(!is_sd_h)
+  reg <- cov_h[easy, hard, drop = FALSE] %*% solve(cov_h[hard, hard, drop = FALSE])
+  s_e <- solve(hess[easy, easy, drop = FALSE])
+  eg_e <- eigen(s_e, symmetric = TRUE)
+  b_e <- eg_e$vectors %*% diag(sqrt(eg_e$values), length(easy))
+  log_det_e <- 0.5 * sum(log(eg_e$values))
+  node_of <- function(dh, ze = NULL) {
+    h <- h_mode
+    h[hard] <- h_mode[hard] + dh
+    h[easy] <- h_mode[easy] + as.vector(reg %*% dh) + if (is.null(ze)) 0 else as.vector(b_e %*% ze)
+    h
+  }
+  t0 <- tic()
+  rng <- sapply(seq_along(hard), \(m) {
+    sapply(c(-1, 1), \(sgn) {
+      steps <- seq_len(16) * 0.75 * sd_h[hard[m]]
+      fz <- unlist(parallel::mclapply(steps, \(s) {
+        dh <- numeric(length(hard))
+        dh[m] <- sgn * s
+        tryCatch(fn_recentred(node_of(dh))[1], error = function(e) NA_real_)
+      }, mc.cores = cores))
+      dr <- fz - f_mode
+      hit <- which(!is.finite(dr) | dr > drop_max)
+      last <- if (length(hit)) max(1, hit[1] - 1) else length(steps)
+      sgn * steps[min(length(steps), last + 1)]
+    })
+  })
+  sec_probe <- tic() - t0
+  axes <- lapply(seq_along(hard), \(m) seq(rng[1, m], rng[2, m], length.out = n_splito))
+  dh_grid <- as.matrix(expand.grid(axes))
+  n_coarse <- as.integer(Sys.getenv("SPLITO_COARSE", "0"))
+  cond <- NULL
+  if (n_coarse > 0) {
+    t1 <- tic()
+    axes_c <- lapply(seq_along(hard), \(m) seq(rng[1, m], rng[2, m], length.out = n_coarse))
+    dc <- as.matrix(expand.grid(axes_c))
+    ne <- length(easy)
+    pts <- do.call(rbind, lapply(seq_len(nrow(dc)), \(r) {
+      rows <- list(node_of(dc[r, ]))
+      for (j in seq_len(ne)) {
+        e <- numeric(ne)
+        e[j] <- 1
+        rows <- c(rows, list(node_of(dc[r, ], e), node_of(dc[r, ], -e)))
+      }
+      do.call(rbind, rows)
+    }))
+    fc <- unlist(parallel::mclapply(seq_len(nrow(pts)), \(r) {
+      tryCatch(fn_node(pts[r, ])[1], error = function(e) NA_real_)
+    }, mc.cores = cores, mc.preschedule = TRUE))
+    fm <- matrix(fc, 1 + 2 * ne)
+    g_c <- matrix(sapply(seq_len(ne), \(j) (fm[2 * j, ] - fm[2 * j + 1, ]) / 2), nrow(dc))
+    c_c <- matrix(sapply(seq_len(ne), \(j) fm[2 * j, ] - 2 * fm[1, ] + fm[2 * j + 1, ]), nrow(dc))
+    c_c <- pmin(pmax(c_c, 0.25), 4)
+    design <- function(zz) cbind(1, zz, zz^2, if (ncol(zz) > 1) zz[, 1] * zz[, 2])
+    ok_c <- is.finite(rowSums(g_c)) & is.finite(rowSums(c_c))
+    xc <- design(dc[ok_c, , drop = FALSE])
+    coef_g <- qr.solve(xc, g_c[ok_c, , drop = FALSE])
+    coef_c <- qr.solve(xc, log(c_c[ok_c, , drop = FALSE]))
+    xf <- design(dh_grid)
+    cond <- list(g = xf %*% coef_g, c = pmin(pmax(exp(xf %*% coef_c), 0.25), 4))
+    say("splito conditional fit: %d evaluations, %.1f s; curvature range %s", nrow(pts), tic() - t1,
+      paste(sprintf("%.2f-%.2f", apply(c_c, 2, min), apply(c_c, 2, max)), collapse = " "))
+  }
+  nodes <- t(apply(dh_grid, 1, \(dh) node_of(dh)))
+  if (!is.null(cond)) {
+    # 先把容易方向移到條件眾數，再求值（f 在那裡的值已含二次修正的主要部分）
+    ze_shift <- -cond$g / cond$c
+    nodes <- t(sapply(seq_len(nrow(dh_grid)), \(r) node_of(dh_grid[r, ], ze_shift[r, ])))
+  }
+  t0 <- tic()
+  vals <- parallel::mclapply(seq_len(nrow(nodes)), \(r) {
     tryCatch(fn_node(nodes[r, ]), error = function(e) c(NA_real_, NA_real_, NA_real_))
   }, mc.cores = cores, mc.preschedule = TRUE)
   sec <- tic() - t0
   vm <- do.call(rbind, vals)
   for (variant in if (do_is_grid) c("laplace", "is") else "laplace") {
     logpost <- -vm[, 1] + if (variant == "is") vm[, 2] else 0
-    lr <- logpost - log_q
-    ok <- is.finite(lr)
-    ps <- loo::psis(lr[ok], r_eff = 1)
-    wts <- as.vector(exp(ps$log_weights - max(ps$log_weights)))
-    wts <- wts / sum(wts)
+    if (!is.null(cond)) logpost <- logpost + rowSums(0.5 * log(1 / cond$c))
+    ok <- is.finite(logpost)
+    top <- max(logpost[ok])
+    p <- exp(logpost[ok] - top)
+    cell <- prod(sapply(axes, \(a) diff(a[1:2])))
+    log_ml <- top + log(sum(p) * cell) + length(easy) / 2 * log(2 * pi) + log_det_e
+    p <- p / sum(p)
     hh <- nodes[ok, , drop = FALSE]
-    mu <- colSums(wts * hh)
-    sdv <- sqrt(colSums(wts * sweep(hh, 2, mu)^2))
-    wr <- exp(lr[ok] - max(lr[ok]))
-    ess <- sum(wr)^2 / sum(wr^2)
-    log_ml <- max(lr[ok]) + log(mean(wr)) + log_det_a
-    results[[paste("ois", variant)]] <- list(n = n_ois, sec = sec, mean = mu, sd = sdv, khat = ps$diagnostics$pareto_k,
-      ess = ess, log_ml = log_ml, vm = vm, nodes = nodes, log_q = log_q)
-    say("outer IS [%s] (two-piece t, df %g, inflate %.2f): %d draws, %.1f s wall, ESS %.0f, Pareto k %.3f, log p(y) %.4f",
-      variant, nu, infl, n_ois, sec, ess, ps$diagnostics$pareto_k, log_ml)
+    mu <- colSums(p * hh)
+    cov_g <- crossprod(sqrt(p) * sweep(hh, 2, mu))
+    var_e <- matrix(0, n_h, n_h)
+    if (is.null(cond)) {
+      var_e[easy, easy] <- s_e
+    } else {
+      for (j in seq_along(easy)) {
+        bj <- numeric(n_h)
+        bj[easy] <- b_e[, j]
+        var_e <- var_e + sum(p / cond$c[ok, j]) * tcrossprod(bj)
+      }
+    }
+    sdv <- sqrt(diag(cov_g + var_e))
+    edge_rows <- dh_grid[ok, 1] %in% range(axes[[1]]) | dh_grid[ok, ncol(dh_grid)] %in% range(axes[[ncol(dh_grid)]])
+    results[[paste("splito", variant)]] <- list(n = nrow(nodes), sec = sec + sec_probe, mean = mu, sd = sdv,
+      log_ml = log_ml, vm = vm, nodes = nodes, rng = rng)
+    say("splito [%s] (log sigma on a %d x %d grid): probe %.1f s, grid %.1f s, log p(y) %.4f, non-finite %d, edge mass %.2g",
+      variant, n_splito, n_splito, sec_probe, sec, log_ml, sum(!ok), sum(p[edge_rows]))
+    say("  range (h - mode) %s", paste(sprintf("[%.2f, %.2f]", rng[1, ], rng[2, ]), collapse = " "))
     say("  mean %s", paste(sprintf("%.5f", mu), collapse = " "))
     say("  sd   %s", paste(sprintf("%.5f", sdv), collapse = " "))
+  }
+}
+# 外層重要性抽樣（E22）：提議分配沿特徵方向是二段 Student-t（尺度 σ± 乘 OIS_INFL，自由度 OIS_DF），
+# 由 E20 的探測得到 σ±（Berild et al. 2022 的 IS-INLA 想法；診斷用 PSIS 的 Pareto k，Vehtari et al. 2024）
+n_ois <- as.integer(Sys.getenv("OIS", "0"))
+if (n_ois > 0 && exists("sig_p")) {
+  # 多輪時照 AMIS（Cornuet et al. 2012；Berild et al. 2022 的 AMIS-INLA）：每輪用到目前為止的加權抽樣，
+  # 沿每個特徵方向重估兩側的尺度（加權的單側均方根），再抽一輪。
+  # 所有抽樣的權重都用混合密度 Σ_r (n_r / N) q_r（deterministic mixture），所以前幾輪的抽樣也一起用
+  nu <- as.numeric(Sys.getenv("OIS_DF", "4"))
+  infl <- as.numeric(Sys.getenv("OIS_INFL", "1.2"))
+  n_round <- as.integer(Sys.getenv("OIS_ROUNDS", "1"))
+  ainfl <- as.numeric(Sys.getenv("OIS_AINFL", "1"))
+  set.seed(as.integer(Sys.getenv("OIS_SEED", "11")))
+  draw_tp <- function(m, sp, sm) {
+    side_neg <- matrix(runif(m * n_h) < rep(sm / (sp + sm), each = m), m)
+    tt <- abs(matrix(rt(m * n_h, nu), m))
+    sc <- ifelse(side_neg, rep(sm, each = m), rep(sp, each = m))
+    ifelse(side_neg, -1, 1) * tt * sc
+  }
+  # 二段 t 的密度：2 / (σ+ + σ−) · t_ν(z / σ±)
+  log_tp <- function(z, sp, sm) {
+    m <- nrow(z)
+    sc <- ifelse(z < 0, rep(sm, each = m), rep(sp, each = m))
+    rowSums(log(2) - log(rep(sp + sm, each = m)) + dt(z / sc, nu, log = TRUE))
+  }
+  props <- list(list(sp = sig_p * infl, sm = sig_m * infl))
+  z_all <- NULL
+  vm <- NULL
+  sec <- 0
+  variants <- if (do_is_grid) c("laplace", "is") else "laplace"
+  for (rnd in seq_len(n_round)) {
+    pr <- props[[rnd]]
+    z_new <- draw_tp(n_ois, pr$sp, pr$sm)
+    nodes_new <- sweep(z_new %*% t(a_mat), 2, h_mode, "+")
+    t0 <- tic()
+    vals <- parallel::mclapply(seq_len(n_ois), \(r) {
+      tryCatch(fn_node(nodes_new[r, ]), error = function(e) c(NA_real_, NA_real_, NA_real_))
+    }, mc.cores = cores, mc.preschedule = TRUE)
+    sec <- sec + tic() - t0
+    z_all <- rbind(z_all, z_new)
+    vm <- rbind(vm, do.call(rbind, vals))
+    nodes <- sweep(z_all %*% t(a_mat), 2, h_mode, "+")
+    lq_each <- sapply(props, \(pp) log_tp(z_all, pp$sp, pp$sm))
+    lq_each <- matrix(lq_each, nrow(z_all))
+    mx_q <- apply(lq_each, 1, max)
+    log_q <- mx_q + log(rowMeans(exp(lq_each - mx_q)))
+    for (variant in variants) {
+      logpost <- -vm[, 1] + if (variant == "is") vm[, 2] else 0
+      lr <- logpost - log_q
+      ok <- is.finite(lr)
+      ps <- loo::psis(lr[ok], r_eff = 1)
+      wts <- as.vector(exp(ps$log_weights - max(ps$log_weights)))
+      wts <- wts / sum(wts)
+      hh <- nodes[ok, , drop = FALSE]
+      mu <- colSums(wts * hh)
+      sdv <- sqrt(colSums(wts * sweep(hh, 2, mu)^2))
+      wr <- exp(lr[ok] - max(lr[ok]))
+      ess <- sum(wr)^2 / sum(wr^2)
+      log_ml <- max(lr[ok]) + log(mean(wr)) + log_det_a
+      results[[paste("ois", variant)]] <- list(n = nrow(z_all), sec = sec, mean = mu, sd = sdv,
+        khat = ps$diagnostics$pareto_k, ess = ess, log_ml = log_ml, vm = vm, nodes = nodes, log_q = log_q,
+        props = props, n_bad = sum(!ok))
+      say("outer IS [%s] round %d (two-piece t, df %g): %d draws, %.1f s wall, ESS %.0f, Pareto k %.3f, log p(y) %.4f, non-finite %d",
+        variant, rnd, nu, nrow(z_all), sec, ess, ps$diagnostics$pareto_k, log_ml, sum(!ok))
+      say("  mean %s", paste(sprintf("%.5f", mu), collapse = " "))
+      say("  sd   %s", paste(sprintf("%.5f", sdv), collapse = " "))
+    }
+    if (rnd < n_round) {
+      # 下一輪的尺度：用 Laplace 版的平滑權重，沿每個方向算兩側的加權均方根
+      lr <- -vm[, 1] - log_q
+      ok <- is.finite(lr)
+      lw_l <- as.vector(loo::psis(lr[ok], r_eff = 1)$log_weights)
+      w_l <- exp(lw_l - max(lw_l))
+      zz <- z_all[ok, , drop = FALSE]
+      side_rms <- function(pos) {
+        sapply(seq_len(n_h), \(j) {
+          s <- if (pos) zz[, j] > 0 else zz[, j] < 0
+          sqrt(sum(w_l[s] * zz[s, j]^2) / sum(w_l[s]))
+        })
+      }
+      new_sp <- side_rms(TRUE) * ainfl
+      new_sm <- side_rms(FALSE) * ainfl
+      props[[rnd + 1]] <- list(sp = new_sp, sm = new_sm)
+      say("  AMIS next scales  sigma+ %s", paste(sprintf("%.3f", new_sp), collapse = " "))
+      say("                    sigma- %s", paste(sprintf("%.3f", new_sm), collapse = " "))
+    }
   }
 }
 t_total <- tic() - t_start
