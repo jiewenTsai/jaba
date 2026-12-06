@@ -433,6 +433,8 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       integrate = integ, map = map, silent = silent),
     error = function(e) message("jaba: taping failed; generated code:\n", paste(code_text, collapse = "\n")))
   sec_tape <- proc.time()[["elapsed"]] - t1
+  # sr 單位的最大維度：3 維以上時 ad_hessian() 不呼叫 obj$he()（見那裡的說明）
+  if (length(sr) > 0 && !is.null(integ)) obj$jaba_sr_dim <- sr_max_unit_dim(ir, sr, idx)
   # NA 的常數（例如沒建模的共變數）會讓目標函數變 NA：指出是哪個
   if (!is.finite(obj$fn(obj$par))) {
     na_const <- names(constants)[vapply(constants, \(x) is.numeric(x) && anyNA(x), logical(1))]

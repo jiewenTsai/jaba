@@ -186,6 +186,7 @@
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",13,3,31.5862826159537,31.33584950371
 "test-l3-mcmc.R","MH matches the closed-form Poisson-gamma posterior",1,1,17.2575433987853,17.2845169670181
 "test-l3-quadrature-rules.R","options(jaba.inner_rule = ""stroud7"") beats the product rule with 3 points per dimension in 4 dimensions",1,16,409.405777796106,409.379240804755
+"test-l3-quadrature-rules.R","summary() does not build the AD Hessian of a grid sum over 3-dimensional units",1,12,79.5858972643742,79.5430189588805
 "test-l3-recentre.R","ELGM and MH on HPV match the brute-force posterior",1,2,157.886134969018,157.898601058776
 "test-l3-recentre.R","one Newton step from the extrapolated mode matches the exact inner solve; grid points in parallel",1,2,3344.98284453101,3394.14444826697
 "test-l3-recentre.R","Seeds: the re-centred objective equals integrate() over each plate",1,5,81.8771628028678,82.0520319000311

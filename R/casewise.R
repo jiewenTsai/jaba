@@ -72,7 +72,9 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
 
-  ipc <- ipc_of(fit, scores, labels)
+  # 外層共變異只算一次（sr 單位 3 維以上時是梯度差分，很貴），IPC 與 V₂ 共用
+  cov_fit <- casewise_cov(fit)
+  ipc <- ipc_of(fit, scores, labels, cov_fit)
 
   post <- pt$post
   u_mat <- g$u_mat
@@ -81,7 +83,7 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
   names(eap) <- names(post_sd) <- g$ul$elem_name
   lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
-  v2 <- eap_outer_var(fit, g, pt$a_ref)
+  v2 <- eap_outer_var(fit, g, pt$a_ref, cov_fit)
   names(v2) <- g$ul$elem_name
   list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
     loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
@@ -94,9 +96,7 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
 # 格點凍結在 ψ̂（節點與 log_c 不動），EAP_e(ψ) = Σ_t π_bt(ψ) u_et 是 ψ 的光滑函數，δ 由 AD 一次取得。
 # 凍結格點只忽略「格點跟著 ψ 移動」的效果；求積準時，那是求積誤差的量級。
 # Cov(ψ̂) 用 ipc_of() 的同一個矩陣；沒有 SE 的參數當成固定（那一欄不算）
-eap_outer_var <- function(fit, g, a_ref) {
-  cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
-  cov <- unname(cov)
+eap_outer_var <- function(fit, g, a_ref, cov = casewise_cov(fit)) {
   ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
   k_lat <- nrow(g$u_mat)
   if (length(ok) == 0 || k_lat == 0) return(rep(0, k_lat))
@@ -120,12 +120,15 @@ eap_outer_var <- function(fit, g, a_ref) {
   pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
 }
 
+# IPC 與 V₂ 用的外層共變異（加權配適用模式本身的 H^{-1}）
+casewise_cov <- function(fit) {
+  unname(if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov)
+}
+
 # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
 # 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
-ipc_of <- function(fit, scores, labels) {
+ipc_of <- function(fit, scores, labels, cov = casewise_cov(fit)) {
   n_unit <- nrow(scores)
-  cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
-  cov <- unname(cov)
   ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
   ipc <- matrix(NA_real_, nrow(scores), length(fit$par))
   if (length(ok) > 0) {
@@ -607,6 +610,14 @@ stroud7_rule <- function(d) {
   list(x = unname(x), w = w)
 }
 
+# sr 變數連成的單位中最大的維度（ad_hessian() 用）；算不出來時 NA
+sr_max_unit_dim <- function(ir, sr, idx) {
+  tryCatch({
+    ul <- unit_labels(ir, sr, character(), idx)
+    max(tabulate(ul$elem_unit, ul$n_unit))
+  }, error = function(e) NA_integer_)
+}
+
 # 一個 d 維單位的格點數
 rule_points <- function(d, q) {
   if (identical(inner_rule(), "stroud7") && d %in% 3:6) 2^d + 2 * d^2 + 1 else q^d
@@ -779,6 +790,7 @@ adaptive_obj <- function(model, par, q) {
     integrate = eng_sr_integrate(stats::setNames(rep(list(srq), length(sr)), sr), lengths(start[sr])),
     map = eng_map(lap), silent = TRUE)
   obj$n_fallback <- n_fallback
+  obj$jaba_sr_dim <- max(lengths(sr_unit_info(model)$units))
   obj
 }
 

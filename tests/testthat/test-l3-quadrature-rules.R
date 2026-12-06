@@ -55,3 +55,27 @@ test_that("options(jaba.inner_rule = \"stroud7\") beats the product rule with 3 
   expect_lt(abs(s7[["ll"]] - ref), abs(p3[["ll"]] - ref))
   expect_lt(abs(s7[["ll"]] - ref), 0.1)
 })
+
+test_that("summary() does not build the AD Hessian of a grid sum over 3-dimensional units", {
+  # obj$he() 的梯度磁帶在 3 維 sr 單位時爆增（3 人 54 倍，30 人在 16 GB 下 bad_alloc）：改用梯度差分
+  set.seed(12)
+  d <- 3
+  n <- 10
+  n_item <- 4 * d
+  lmat <- matrix(0, n_item, d)
+  for (j in seq_len(n_item)) lmat[j, c((j - 1) %% d + 1, j %% d + 1)] <- c(1, 0.7)
+  th <- matrix(rnorm(n * d), n, d)
+  eta <- th %*% t(lmat) - rep(rep(seq(-1, 1, length.out = 4), d), each = n)
+  y_wide <- matrix(rbinom(n * n_item, 1, plogis(eta)), n)
+  dat <- list(y = as.vector(y_wide), person = rep(seq_len(n), n_item), item = rep(seq_len(n_item), each = n),
+    lmat = lmat, n = n, n_item = n_item, d = d)
+  m <- jaba_model({
+    b ~ normal(0, 5, dim = n_item)
+    theta ~ normal(0, 1, dim = c(n, d)) |> quadrature()
+    y ~ bernoulli(logit = inprod(lmat[item, ], theta[person, ]) - b[item])
+  })
+  fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
+  expect_equal(fit$model$obj$jaba_sr_dim, 3)
+  expect_null(ad_hessian(fit$model$obj, fit$par))
+  expect_true(all(is.finite(sqrt(diag(vcov(fit))))))
+})

@@ -1294,7 +1294,11 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
 # AD 的精確外層 Hessian；做不到時回傳 NULL。
 # 沒有 random，或 random 全部用 sr 積分時（TMB 把 SR 錄成一般的帶子），obj$he() 可用。
 # 有 Laplace 時 TMB 不提供（Laplace 近似的 Hessian 要用到聯合目標的三、四階導數），會報錯
+# sr 單位 3 維以上時不用：TMB 對 SR 積分錄的梯度磁帶（obj$he() 要先建它）隨格點爆增。2026-12-06 實測
+# （每人 d 個相關 theta 的二元因素模式）：d = 2 時梯度磁帶是目標函數磁帶的 2.2 倍；d = 3 時 3 人就是 54 倍
+# （1,560 萬個運算），30 人在 16 GB 上限下 bad_alloc，200 人時程序被系統終止。改用梯度的差分（scaled_hessian()）
 ad_hessian <- function(obj, par) {
+  if (isTRUE(obj$jaba_sr_dim >= 3)) return(NULL)
   h <- tryCatch(obj$he(par), error = function(e) NULL)
   if (is.null(h) || !all(is.finite(h))) return(NULL)
   h <- real_matrix(h)
