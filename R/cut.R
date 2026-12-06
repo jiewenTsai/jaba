@@ -497,6 +497,15 @@ print.jaba_cut <- function(x, ...) {
     cat(sprintf("  added by jaba for the scale set in stage 1: %s\n", paste(md$added, collapse = ", ")))
     cut_marker_note(md$added)
   }
+  if (md$se == "md" && !is.null(md$sandwich$md$leverage)) {
+    # 槓桿 h = A⁻¹A_b 的最大特徵值；MD 的修正約 1/(1 - h)。門檻 0.75 是 Fay & Graubard (2001) 修正的上限 b
+    # （saws 套件 bound = .75）。V6b：10 校時 h 0.50–0.93，MD 修正過頭（doc3 §3.2b）
+    h <- max(md$sandwich$md$leverage)
+    if (h > 0.75) {
+      cat(sprintf(paste0("  largest unit leverage %.2f (above 0.75): the Mancl-DeRouen correction is about 1 / (1 - h) ",
+        "and can be far too large; compare $modular$sandwich$cov and jaba_pbmi()\n"), h))
+    }
+  }
   if (!is.null(md$sandwich) && md$se == "sandwich") {
     # 群集少時外積估的 B 偏小（多層 Rasch 30 校：三明治 0.066 對修正 0.084，doc3 §6 風險 6）
     sw <- md$sandwich

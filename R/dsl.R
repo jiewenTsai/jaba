@@ -71,7 +71,12 @@
 #'   ones 4 to 11% too large, while the sandwich was within 4% (with 200 or 500
 #'   persons; with few independent units the sandwich tends to be too small,
 #'   which `"md"` corrects: with 30 schools, sandwich 0.066, `"md"` 0.075,
-#'   [jaba_pbmi()] 0.074; it takes about twice as long as `"sandwich"`).
+#'   [jaba_pbmi()] 0.074; it takes about twice as long as `"sandwich"`). In a
+#'   simulation with 20 or 40 schools `"md"` gave 95% intervals close to
+#'   nominal, but with 10 schools it was far too large: print() reports the
+#'   largest unit leverage when it is above 0.75. Choice: many independent
+#'   units, `"sandwich"`; about 20 to 40 clusters, `"md"`; about 10, the
+#'   default `"corrected"` or [jaba_pbmi()].
 #'   The measurement part gives each latent variable its own scale: with all
 #'   loadings free, a standard normal for its marginal distribution, so a
 #'   regression slope on it is in those units (a true slope of 0.4 between two

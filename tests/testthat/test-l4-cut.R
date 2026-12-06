@@ -334,6 +334,12 @@ test_that("cut(se = \"sandwich\") matches the bootstrap of the two-step estimato
   out <- paste(capture.output(print(fit_md)), collapse = "\n")
   expect_match(out, "Mancl-DeRouen")
   expect_match(out, "marker indicator")
+  # 301 人時槓桿小，不提示；槓桿 > 0.75（Fay & Graubard 的上限 b）才提示
+  expect_lt(max(md$leverage), 0.75)
+  expect_no_match(out, "largest unit leverage")
+  fit_hi <- fit_md
+  fit_hi$modular$sandwich$md$leverage <- c(0.2, 0.9)
+  expect_match(paste(capture.output(print(fit_hi)), collapse = "\n"), "largest unit leverage 0.90")
   # 對人重抽 2000 次、用 lavaan::sam(sam.method = "global") 重算 beta：SD 0.0848（MC 誤差 0.0013；
   # tmp/q4/c_boot_lavaan.R，2026-12-06）。jaba 的三明治 0.0863；修正 SE 0.0875；不修正 0.0720
   expect_equal(se[["beta"]], 0.0848, tolerance = 0.04)
