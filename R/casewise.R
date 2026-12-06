@@ -227,7 +227,7 @@ unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   }
   gh <- gh_rule(q)
   dims <- tabulate(ul$elem_unit, n_unit)
-  if (q^max(dims) > max_points) {
+  if (rule_points(max(dims), q) > max_points) {
     hint <- if (caller == "jaba_ml") {
       paste0("With `weights` each unit is integrated by its own grid over all its latent variables, so units with ",
         "many latent variables (such as schools with many students) are not supported")
@@ -268,9 +268,15 @@ unit_quadrature <- function(mode, hess, elem_unit, n_unit, q) {
   gh <- gh_rule(q)
   k_lat <- length(elem_unit)
   dims <- tabulate(elem_unit, n_unit)
+  use_s7 <- identical(inner_rule(), "stroud7")
   grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
     d <- as.integer(d)
     if (d == 0) return(list(x = matrix(0, 1, 0), lc = 0, ref = 1L))
+    if (use_s7 && d %in% 3:6) {
+      # log_c = log w − log φ(x)：和乘積規則同一種權重（對 N(0, I) 的規則換成對 dx）；第一點是中心
+      sr7 <- stroud7_rule(d)
+      return(list(x = sr7$x, lc = log(sr7$w) - rowSums(stats::dnorm(sr7$x, log = TRUE)), ref = 1L))
+    }
     x <- as.matrix(expand.grid(rep(list(gh$nodes), d)))
     lw <- rowSums(matrix(log(gh$weights)[as.matrix(expand.grid(rep(list(seq_len(q)), d)))], ncol = d))
     lc <- lw - rowSums(stats::dnorm(x, log = TRUE))
@@ -553,6 +559,68 @@ gh_rule <- function(q) {
   e <- base::eigen(jm, symmetric = TRUE)
   ord <- order(e$values)
   list(nodes = e$values[ord], weights = e$vectors[1, ord]^2)
+}
+
+# 7 次完全對稱求積規則，權重函數 N(0, I_d)，d = 3–6（doc2 E61、E62；doc1 §3.6）。
+# 軌道 {0}、{±r e_i}、{±s e_i ± s e_j}、{(±t, ..., ±t)}，共 2^d + 2d² + 1 點（d = 3／4／5／6：27／49／83／137），
+# 這是 Stroud (1971) E_n^{r²} 7-1 的軌道結構。和乘積 q = 4 一樣對 7 次多項式精確，所以在 Bilodeau et al. 的
+# 速率類 r = 2，但點數少很多（乘積 q = 4：64／256／1,024／4,096）。
+# 半徑與權重由動差方程解出（R = r²、S = s²、T = t²，W1 = 2 w1，W3 = 2^d w3）：
+#   x1²x2²x3²：W3 T³ = 1；x1⁴x2²：4 w2 S³ = 2；x1²x2²：4 w2 S² + W3 T² = 1，所以 S = 2T / (T − 1)；
+#   x1²、x1⁴、x1⁶：W1 R^k + 4(d − 1) w2 S^k + W3 T^k = 1、3、15，消去 W1、R 後剩 T 的一條方程。
+# 每個 d 有兩個根，取 T 最小的那個（最大半徑較小；d = 3 時 4.4 對 7.1）。d = 3–6 時所有權重為正；
+# d = 7 中心權重為負，d ≥ 8 沒有解（W1 R³ = 16 − 2d ≤ 0），所以只用到 d = 6。
+# 回傳 x（點 × d）與 w（和為 1）；單項式精確度見 tests/testthat/test-l3-quadrature-rules.R
+stroud7_rule <- function(d) {
+  if (!d %in% 3:6) stop("stroud7_rule: d must be 3 to 6", call. = FALSE)
+  parts <- function(tt) {
+    c(1 - (d - 1) * (tt - 1)^2 / (2 * tt^2) - 1 / tt^2, 3 - (d - 1) * (tt - 1) / tt - 1 / tt, 16 - 2 * d)
+  }
+  f <- function(tt) {
+    p <- parts(tt)
+    p[2]^2 - p[1] * p[3]
+  }
+  grid <- seq(1.0001, 50, length.out = 5000)
+  fv <- vapply(grid, f, numeric(1))
+  i <- which(diff(sign(fv)) != 0)[1]
+  tt <- stats::uniroot(f, grid[c(i, i + 1)], tol = 1e-15)$root
+  p <- parts(tt)
+  rr <- p[3] / p[2]
+  ss <- 2 * tt / (tt - 1)
+  w1 <- p[1] / rr / 2
+  w2 <- 1 / (2 * ss^3)
+  w3 <- 1 / tt^3 / 2^d
+  w0 <- 1 - 2 * d * w1 - 2 * d * (d - 1) * w2 - 2^d * w3
+  ax <- do.call(rbind, lapply(seq_len(d), \(i) {
+    e <- matrix(0, 2, d)
+    e[, i] <- c(-1, 1) * sqrt(rr)
+    e
+  }))
+  pr <- do.call(rbind, lapply(utils::combn(d, 2, simplify = FALSE), \(ij) {
+    e <- matrix(0, 4, d)
+    e[, ij] <- as.matrix(expand.grid(c(-1, 1), c(-1, 1))) * sqrt(ss)
+    e
+  }))
+  cube <- as.matrix(expand.grid(rep(list(c(-1, 1)), d))) * sqrt(tt)
+  x <- rbind(numeric(d), ax, pr, unname(cube))
+  w <- c(w0, rep(w1, nrow(ax)), rep(w2, nrow(pr)), rep(w3, nrow(cube)))
+  list(x = unname(x), w = w)
+}
+
+# 一個 d 維單位的格點數
+rule_points <- function(d, q) {
+  if (identical(inner_rule(), "stroud7") && d %in% 3:6) 2^d + 2 * d^2 + 1 else q^d
+}
+
+# 內層多維單位的規則：options(jaba.inner_rule = "product"（預設，每維 q 點的乘積）或 "stroud7"
+# （3–6 維的單位改用 7 次球面規則，q 只用在其他維度）)
+inner_rule <- function() {
+  opt <- getOption("jaba.inner_rule", "product")
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("product", "stroud7")) {
+    warning("jaba: options(jaba.inner_rule) must be \"product\" or \"stroud7\"; using \"product\"", call. = FALSE)
+    opt <- "product"
+  }
+  opt
 }
 
 # 單位標記：潛在節點經由確定性節點與資料連起來的群組（union-find）。
