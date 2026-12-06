@@ -33,7 +33,15 @@
 #'   * `ipc`: individual parameter contributions,
 #'     `par + n * H^{-1} score_i`, with H the Hessian of the negative
 #'     log-likelihood and n the number of units;
-#'   * `eap`, `post_sd`: posterior means and SDs of the latent elements;
+#'   * `eap`, `post_sd`: posterior means and SDs of the latent elements given
+#'     the estimates (the outer parameters treated as known);
+#'   * `post_sd_total`, `outer_share`: the posterior SD with the uncertainty of
+#'     the estimates added (Kass & Steffey, 1989, eq. 3.8:
+#'     `post_sd^2 + d' V d`, with `d` the derivative of the EAP with respect
+#'     to the outer parameters and `V = vcov(fit)`), and the share of that
+#'     variance due to the estimates. With few units per parameter the share
+#'     is large and an ELGM fit ([jaba_elgm()], [jaba_latent()]) integrates
+#'     the outer parameters instead of this first-order correction;
 #'   * `latent_moments`: for each latent variable with a `dnorm(m, s)` prior
 #'     whose `m` and `s` are the same for all elements, `mean_eap` =
 #'     (mean EAP − m) / s and `total_var` = (mean posterior variance +
@@ -73,9 +81,61 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
   names(eap) <- names(post_sd) <- g$ul$elem_name
   lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
+  v2 <- eap_outer_var(fit, g, pt$a_ref)
+  names(v2) <- g$ul$elem_name
   list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
     loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
-    post_sd = post_sd, latent_moments = lm, units = unit_table(g$ul), q = q)
+    post_sd = post_sd, post_sd_total = sqrt(post_sd^2 + v2), outer_share = v2 / (post_sd^2 + v2),
+    latent_moments = lm, units = unit_table(g$ul), q = q)
+}
+
+# Kass & Steffey (1989) 式 (3.8) 的第二項（doc2 E8 做法 A）：
+#   Var(θ_e | y) ≈ E[Var(θ_e | y, ψ)] + Var(E[θ_e | y, ψ]) ≈ post_sd² + δ_e' Cov(ψ̂) δ_e，δ_e = ∂EAP_e/∂ψ。
+# 格點凍結在 ψ̂（節點與 log_c 不動），EAP_e(ψ) = Σ_t π_bt(ψ) u_et 是 ψ 的光滑函數，δ 由 AD 一次取得。
+# 凍結格點只忽略「格點跟著 ψ 移動」的效果；求積準時，那是求積誤差的量級。
+# Cov(ψ̂) 用 ipc_of() 的同一個矩陣；沒有 SE 的參數當成固定（那一欄不算）
+eap_outer_var <- function(fit, g, a_ref) {
+  cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
+  cov <- unname(cov)
+  ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
+  k_lat <- nrow(g$u_mat)
+  if (length(ok) == 0 || k_lat == 0) return(rep(0, k_lat))
+  n_unit <- g$n_unit
+  eu <- g$ul$elem_unit
+  inc <- is.finite(g$log_c)
+  lc0 <- ifelse(inc, g$log_c, 0)
+  eap_fun <- function(th) {
+    s <- 0
+    num <- 0
+    for (t in seq_len(g$n_t)) {
+      ll_t <- g$f_unit(g$build_pars(th, g$u_mat[, t]))
+      w_t <- inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
+      s <- s + w_t
+      num <- num + w_t[eu] * g$u_mat[, t]
+    }
+    num / s[eu]
+  }
+  # V₂_e = |R δ_e|²，R = Cov^{1/2}（特徵分解，負特徵值截成 0）。δ 是 k_lat × p 的 Jacobian，直接取要 k_lat 次反向
+  # 掃描（每次掃整條磁帶，成本隨人數平方成長；2PL 1000 人 14 秒）。改用兩次反向：
+  #   G(w) = ∇_ψ Σ_e w_e EAP_e(ψ) = δ' w 對 w 是線性的，所以 R G(w) 對 w 的 Jacobian 就是 R δ'，
+  # 只要 p 次掃描（G 的磁帶約為原來的 3 倍）
+  ev <- eigen(cov[ok, ok, drop = FALSE], symmetric = TRUE)
+  r_half <- ev$vectors %*% (sqrt(pmax(ev$values, 0)) * t(ev$vectors))
+  n_par <- length(fit$par)
+  # 輸入順序 (w, ψ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
+  tape_w <- RTMB::MakeTape(function(z) {
+    w <- z[seq_len(k_lat)]
+    th <- z[k_lat + seq_len(n_par)]
+    sum(w * eap_fun(th))
+  }, c(rep(0, k_lat), fit$par))
+  grad_w <- tape_w$jacfun()
+  par0 <- fit$par
+  tape_rd <- RTMB::MakeTape(function(w) {
+    gr <- grad_w(c(w, par0))
+    as.vector(r_half %*% gr[k_lat + ok])
+  }, rep(0, k_lat))
+  rd <- tape_rd$jacobian(rep(0, k_lat))
+  colSums(rd^2)
 }
 
 # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
@@ -111,7 +171,7 @@ nested_casewise <- function(fit, model, q, ns, max_points) {
   colnames(scores) <- labels
   ll <- nt$ll
   list(loglik = ll[seq_len(n_unit)], loglik_other = ll[n_unit + 1], loglik_total = sum(ll), loglik_fit = -fit$nll,
-    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels), eap = NULL, post_sd = NULL,
+    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels), eap = NULL, post_sd = NULL, post_sd_total = NULL, outer_share = NULL,
     latent_moments = NULL, units = unit_table(ns$ul_top), q = q, nested = TRUE,
     sub_units = data.frame(node = ns$ul_sub$elem_name, sub_unit = ns$ul_sub$elem_unit,
       unit = ns$sub_top[ns$ul_sub$elem_unit]))
@@ -314,12 +374,24 @@ unit_ll_tape <- function(g, par) {
 # 回傳 (單位數 + 1) × 外層參數，最後一列是不屬於任何單位的部分
 unit_scores <- function(g, par, post) {
   w_all <- rbind(post, c(1, rep(0, g$n_t - 1)))
-  score_tape <- RTMB::MakeTape(function(th) {
+  acc_fun <- function(th) {
     acc <- 0
     for (t in seq_len(g$n_t)) acc <- acc + w_all[, t] * g$f_unit(g$build_pars(th, g$u_mat[, t]))
     acc
-  }, par)
-  score_tape$jacobian(par)
+  }
+  n_out <- g$n_unit + 1
+  n_par <- length(par)
+  if (n_out <= n_par) return(RTMB::MakeTape(acc_fun, par)$jacobian(par))
+  # 單位多於參數時用兩次反向（同 eap_outer_var()）：G(v) = ∇_θ Σ_b v_b acc_b(θ) 對 v 線性，
+  # 它對 v 的 Jacobian 就是 score 矩陣的轉置；p 次掃描，而不是每個單位掃一次整條磁帶
+  tape_v <- RTMB::MakeTape(function(z) {
+    v <- z[seq_len(n_out)]
+    sum(v * acc_fun(z[n_out + seq_len(n_par)]))
+  }, c(rep(0, n_out), par))
+  grad_v <- tape_v$jacfun()
+  par0 <- as.numeric(par)
+  tape_t <- RTMB::MakeTape(function(v) grad_v(c(v, par0))[n_out + seq_len(n_par)], rep(0, n_out))
+  t(tape_t$jacobian(rep(0, n_out)))
 }
 
 # 加權的負對數擬概似：-Σ_b w_b log ∫ p(y_b, u | θ) du - (不屬於任何單位的部分)。

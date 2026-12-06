@@ -210,6 +210,8 @@
 "test-l3-wald-check.R","an exactly quadratic -logLik gives ratio 1 and no flag",1,2,21.428631199228,21.117181199228
 "test-l4-casewise.R","2PL (sr): case-wise scores and EAP equal mirt",1,10,1014.56203780609,1014.70602009231
 "test-l4-casewise.R","IPCR finds a group difference in one item's intercept",1,10,2680.81821559634,2680.22732086297
+"test-l4-casewise.R","jaba_casewise() adds the Kass-Steffey term for the uncertainty of the estimates",1,3,290.857677031155,289.863742566424
+"test-l4-casewise.R","jaba_casewise() adds the Kass-Steffey term for the uncertainty of the estimates",2,3,297.811163187511,296.819471373181
 "test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923
 "test-l4-casewise.R","nested latent variables: the units are the upper level",1,4,171.840953252816,172.65941191683
 "test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024

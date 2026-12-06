@@ -26,7 +26,15 @@ A list with
 \item \code{ipc}: individual parameter contributions,
 \verb{par + n * H^\{-1\} score_i}, with H the Hessian of the negative
 log-likelihood and n the number of units;
-\item \code{eap}, \code{post_sd}: posterior means and SDs of the latent elements;
+\item \code{eap}, \code{post_sd}: posterior means and SDs of the latent elements given
+the estimates (the outer parameters treated as known);
+\item \code{post_sd_total}, \code{outer_share}: the posterior SD with the uncertainty of
+the estimates added (Kass & Steffey, 1989, eq. 3.8:
+\verb{post_sd^2 + d' V d}, with \code{d} the derivative of the EAP with respect
+to the outer parameters and \code{V = vcov(fit)}), and the share of that
+variance due to the estimates. With few units per parameter the share
+is large and an ELGM fit (\code{\link[=jaba_elgm]{jaba_elgm()}}, \code{\link[=jaba_latent]{jaba_latent()}}) integrates
+the outer parameters instead of this first-order correction;
 \item \code{latent_moments}: for each latent variable with a \code{dnorm(m, s)} prior
 whose \code{m} and \code{s} are the same for all elements, \code{mean_eap} =
 (mean EAP − m) / s and \code{total_var} = (mean posterior variance +
