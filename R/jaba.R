@@ -1086,7 +1086,7 @@ fit_cov <- function(object) {
   h <- NULL
   sdr <- NULL
   # Hessian 先算：log_edge() 只探測曲率小的參數（見那裡）
-  if (length(at_b) == 0) h <- outer_hessian(model$obj, object$par)
+  if (length(at_b) == 0) h <- fit_outer_hessian(object)
   # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
   edge <- setdiff(log_edge(model, object$par, h = h), at_b)
   if (length(edge) > 0) h <- NULL
@@ -1263,8 +1263,13 @@ ridge_is_flat <- function(obj, par, free, dir, h, rise = 2, min_ratio = 0.25) {
 # 實測：GLMM 的 x 乘 1e5，beta1 = 1.45e-5，numDeriv 的 SE 少 6%，sdreport 的 SE 多 6 倍。
 # 做法：從 1e-3 * max(|x|, 1) 開始，步長每次除以 10，直到相鄰兩次的曲率差不到 1%，用較小的那個步長。
 # 曲率對步長不一定單調（同一例在 100、10、1 個 SE 的步長上先升後降），所以看的是「穩定了沒」。
-# 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡
-scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) {
+# 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡。
+# 起始步長已經不到條件 SE（1 / sqrt(曲率)）的 1/10 時不再縮小：中心差分的截斷誤差相對於曲率約是
+# (步長 / 曲率變化的尺度)² / 6（NR 第 5.7 節）；概似接近常態時曲率在一個 SE 之內變化不大，所以誤差不到 0.2%。
+# 步長遠大於 SE 時差分低估曲率、高估 SE，但高估後的 SE 通常仍比步長小很多（E44 的 GLMM：高估 6 倍），照樣會縮小。
+# 這樣多數參數只要 2 次梯度，不是 4 次（有 Laplace 層時每次梯度都是一次內層最佳化：TPPCM 題目參數
+# Laplace、34 個外層參數時一個 Hessian 要幾分鐘）
+scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01, se_frac = 0.1) {
   n <- length(x)
   # 一個步長的中心差分：整條梯度差（Hessian 的第 k 欄）與第 k 個元素的曲率。
   # 選定步長後直接用存下的那一欄，不再多算兩次梯度（有 Laplace 時每次梯度都是一次內層最佳化）
@@ -1280,6 +1285,10 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
   for (k in seq_len(n)) {
     s <- start * max(abs(x[k]), 1)
     first <- diff_col(k, s)
+    if (is.finite(first$curv) && first$curv > 0 && s <= se_frac / sqrt(first$curv)) {
+      h[, k] <- first$col
+      next
+    }
     # 第一步就跨出定義域（例如 SD 是 5e-5 而步長 1e-3）：先縮小到有限為止
     tries <- 0
     while (!is.finite(first$curv) && tries < max_shrink) {
@@ -1311,13 +1320,28 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
 # sr 單位 3 維以上時不用：TMB 對 SR 積分錄的梯度磁帶（obj$he() 要先建它）隨格點爆增。2026-12-06 實測
 # （每人 d 個相關 theta 的二元因素模式）：d = 2 時梯度磁帶是目標函數磁帶的 2.2 倍；d = 3 時 3 人就是 54 倍
 # （1,560 萬個運算），30 人在 16 GB 上限下 bad_alloc，200 人時程序被系統終止。改用梯度的差分（scaled_hessian()）
+# 有 Laplace 層（obj$jaba_laplace）時也不呼叫：一定失敗，而且失敗前會先做一大段工作、留下
+# 「restarting interrupted promise evaluation」的警告（TPPCM 題目參數 Laplace、500 人 10 題：SE 49–55 秒）
 ad_hessian <- function(obj, par) {
-  if (isTRUE(obj$jaba_sr_dim >= 3)) return(NULL)
+  if (isTRUE(obj$jaba_sr_dim >= 3) || isTRUE(obj$jaba_laplace)) return(NULL)
   h <- tryCatch(obj$he(par), error = function(e) NULL)
   if (is.null(h) || !all(is.finite(h))) return(NULL)
   h <- real_matrix(h)
   if (!all(is.finite(h))) return(NULL)
   (h + t(h)) / 2
+}
+
+# 配適結果的外層 Hessian（全部參數）。求積點數的檢查（adaptive_ml()）已經在估計值、用同一個目標函數算過
+# 全部參數的 Hessian 時直接重用（fit$outer_hess）：有 Laplace 層時每次梯度都是一次內層最佳化，
+# 差分的 Hessian 很貴（TPPCM 題目參數 Laplace、500 人 10 題、34 個外層參數：一次約 40 秒，壓縮的 Hessian
+# 磁帶上約 10 分鐘）
+fit_outer_hessian <- function(object) {
+  oh <- object$outer_hess
+  n_par <- length(object$par)
+  reuse <- !is.null(oh) && identical(oh$par, object$par) && identical(oh$obj_env, object$model$obj$env) &&
+    length(oh$free) == n_par
+  if (reuse) return(oh$h)
+  outer_hessian(object$model$obj, object$par)
 }
 
 # 外層參數的 Hessian（只取 free 這些參數）：能用 AD 就用 AD，否則對 AD 梯度做 scaled_hessian。

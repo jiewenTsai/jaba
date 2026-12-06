@@ -801,6 +801,9 @@ adaptive_obj <- function(model, par, q) {
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
+  if (identical(model$quad_tape, "lse")) {
+    return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode, inline = TRUE))
+  }
   sc <- unit_scale(h_sr, sr_unit_info(model))
   trip <- sc$trip
   n_fallback <- sc$n_fallback
@@ -824,6 +827,7 @@ adaptive_obj <- function(model, par, q) {
     map = eng_map(lap), silent = TRUE)
   obj$n_fallback <- n_fallback
   obj$jaba_sr_dim <- max(lengths(sr_unit_info(model)$units))
+  obj$jaba_laplace <- length(lay$random) > 0
   obj
 }
 
@@ -975,7 +979,12 @@ memory_limit_gb <- function(avail = available_memory_gb()) {
 # 記憶體因此和點數幾乎無關（代價：每筆資料在單位的完整 q^d 格點上計算，沒有依資料排序省下的部分）。
 # sr 值在每一輪固定（中心 + L x_t 是常數），所以 sr 不再是參數；random 仍用 Laplace。
 # TMB 把 atomic 當成稠密的：有 random（Laplace）時太慢，只在沒有 Laplace 層時使用（atomic_ok()）
-adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) {
+# inline = TRUE（"lse"）：同一個格點與權重，但每個節點直接呼叫逐單位的函數，不包成 atomic。
+# 有 Laplace 層時用：TMB 的 integrate = SR 疊在 Laplace 下面時，記憶體與時間爆增（TPPCM 題目參數 Laplace、
+# 500 人 10 題：146 秒、10 GB）；把求積寫成明的 log-sum-exp、只把 random 交給 TMB 的 Laplace，
+# 是同一個近似（2026-12-06 原型：3.3 秒、0.86 GB，-logLik 差 3e-3 來自格點不同）。
+# atomic 則讓 TMB 把它當成稠密的，Laplace 每一步都要穿過整個模式（慢約 9–50 倍）
+adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode, inline = FALSE) {
   lay <- model$layers
   sr <- lay$sr
   ul <- sr_unit_info(model)$ul
@@ -1018,15 +1027,20 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
   ll_now <- vapply(seq_len(n_t), \(t) tape(c(v_other, u_mat[, t]))[seq_len(n_unit)], numeric(n_unit))
   a_now <- log_c + matrix(ll_now, n_unit, n_t)
   a_ref <- a_now[cbind(seq_len(n_unit), ref)]
-  at <- tape$atomic()
+  at <- if (inline) NULL else tape$atomic()
   inc <- is.finite(log_c)
   lc0 <- ifelse(inc, log_c, 0)
+  # inline：sr 變數放上第 t 個節點的值（常數），其餘參數照原樣
+  at_inline <- function(pars, u) {
+    for (j in seq_along(sr)) pars[[sr[j]]] <- u[sr_off[j] + seq_len(sr_len[j])]
+    f_unit(pars)
+  }
   f_atomic <- function(pars) {
-    v <- do.call(c, lapply(nm_other, \(k) as.vector(pars[[k]])))
+    v <- if (inline) NULL else do.call(c, lapply(nm_other, \(k) as.vector(pars[[k]])))
     acc <- 0
     other <- 0
     for (t in seq_len(n_t)) {
-      ll_t <- at(c(v, u_mat[, t]))
+      ll_t <- if (inline) at_inline(pars, u_mat[, t]) else at(c(v, u_mat[, t]))
       acc <- acc + inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
       if (t == 1) other <- ll_t[n_unit + 1]
     }
@@ -1037,8 +1051,17 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
   map <- eng_map(lap)
   map <- map[setdiff(names(map), sr)]
   random <- intersect(lay$random, nm_other)
-  obj <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
-    silent = TRUE)
+  make <- function() {
+    o <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
+      silent = TRUE)
+    o$fn(o$par)
+    o
+  }
+  # 稠密的 Laplace 區塊：用壓縮的 Hessian 磁帶（見 eng_with_hess_compress()）
+  dense <- inline && length(random) > 0 && eng_dense_block(hess, setdiff(seq_len(nrow(hess)), pos), pos)
+  obj <- if (dense) eng_with_hess_compress(make) else make()
+  obj$jaba_hess_compress <- dense
+  obj$jaba_laplace <- length(random) > 0
   obj$n_fallback <- uq$n_fallback
   obj
 }
@@ -1048,10 +1071,20 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
 # 而且模式適合 atomic（沒有 marginalize、沒有 Laplace 層）時才用 atomic
 quad_tape_choice <- function(model, q) {
   opt <- getOption("jaba.quad_tape", "auto")
-  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic")) {
-    warning("jaba_ml: options(jaba.quad_tape) must be \"auto\", \"expand\" or \"atomic\"; using \"auto\"",
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic", "lse")) {
+    warning("jaba_ml: options(jaba.quad_tape) must be \"auto\", \"expand\", \"atomic\" or \"lse\"; using \"auto\"",
       call. = FALSE)
     opt <- "auto"
+  }
+  # 有 Laplace 層：預設把求積寫成明的 log-sum-exp（見 adaptive_obj_atomic(inline = TRUE)）
+  lse_ok <- lse_available(model)
+  if (identical(opt, "lse") && !lse_ok$ok) {
+    warning("jaba_ml: options(jaba.quad_tape = \"lse\") is not available for this model (", lse_ok$why,
+      "); using \"auto\"", call. = FALSE)
+    opt <- "auto"
+  }
+  if (identical(opt, "lse") || (identical(opt, "auto") && lse_ok$ok && length(model$layers$random) > 0)) {
+    return(list(tape = "lse", gb = NA_real_))
   }
   ok <- atomic_ok(model)
   if (identical(opt, "atomic")) {
@@ -1071,6 +1104,16 @@ quad_tape_choice <- function(model, q) {
     return(list(tape = "atomic", gb = est$gb))
   }
   list(tape = "expand", gb = quad_memory_check(model, q, est))
+}
+
+# 明的 log-sum-exp 需要的條件：同 atomic_ok()，但可以有 Laplace 層
+lse_available <- function(model) {
+  lay <- model$layers
+  if (length(lay$marginalize) > 0) return(list(ok = FALSE, why = "it has `marginalize` variables"))
+  if (isTRUE(model$bayes)) return(list(ok = FALSE, why = "it was built with bayes = TRUE"))
+  if (is.null(model$make_unit_f)) return(list(ok = FALSE, why = "it was not built from BUGS code"))
+  if (any(lay$sr %in% names(eng_map(model$obj)))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
+  list(ok = TRUE, why = "")
 }
 
 atomic_ok <- function(model) {
@@ -1204,6 +1247,10 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     # q/2 與 q 差 Δ 時 q 本身的誤差約 Δ²（doc1 §7.1），所以二維時比 q/2 是保守的
     free_q <- !at_bound(fit$par, model$lower, model$upper, tol = 1e-4)
     h_q <- tryCatch(outer_hessian(fit$model$obj, fit$par, which(free_q)), error = function(e) NULL)
+    # summary()／vcov() 重用（fit_outer_hessian()）；obj_env 確認目標函數還是同一個
+    if (!is.null(h_q)) {
+      fit$outer_hess <- list(par = fit$par, free = which(free_q), h = h_q, obj_env = fit$model$obj$env)
+    }
     shift_se <- function(obj_other) {
       if (is.null(h_q) || is.null(obj_other)) return(NA_real_)
       g <- tryCatch(as.numeric(obj_other$gr(fit$par))[free_q], error = function(e) NULL)

@@ -34,6 +34,32 @@ eng_inner_mode <- function(obj, psi) {
 # 回傳的矩陣帶著 TMB 快取的因式分解（@factors，可能屬於別的值），要解方程式前先清掉（見 recentre.R）
 eng_inner_hessian <- function(obj, full) obj$env$spHess(full, random = TRUE)
 
+# 用 TMB 的壓縮 Hessian 磁帶建目標函數：build() 要建好 obj 並算一次 fn（TMB 在第一次內層 Newton 才錄
+# Hessian 的磁帶，設定要在那時有效）。之後還原設定：之後的計算照常，不受壓縮的影響。
+# 稠密的 Laplace 區塊（每個單位都連到全部的 random 元素，例如題目參數放 Laplace）用：TMB 的稀疏 Hessian
+# 磁帶對每個非零元素各錄一段計算圖，稠密時隨元素數的平方長大。2026-12-06 實測（TPPCM 1000 人 30 題、
+# 90 個 Laplace 元素）：7.9 GB → 0.88 GB，配適時間相同（45 秒）；設定一直開著時，之後每次計算都慢好幾倍
+eng_with_hess_compress <- function(build) {
+  old <- TMB::config(DLL = "RTMB")$tmbad.sparse_hessian_compress
+  invisible(TMB::config(tmbad.sparse_hessian_compress = 1, DLL = "RTMB"))
+  on.exit(invisible(TMB::config(tmbad.sparse_hessian_compress = old, DLL = "RTMB")), add = TRUE)
+  build()
+}
+
+# 積掉求積變數（sr，位置 pos）之後，Laplace 區塊（idx）是否稠密：元素至少 10 個、非零比例超過一半。
+# 給定 sr 時 Laplace 元素多半幾乎獨立（TPPCM：只有同一題的三個 b 相連），積掉 sr 後經由共同的單位連起來，
+# 所以看 Schur 補數的結構：H_bb 加上 crossprod(H_sb)（兩個元素連到同一個 sr 元素就相連）
+eng_dense_block <- function(hess, idx, pos) {
+  k <- length(idx)
+  if (k < 10) return(FALSE)
+  h <- methods::as(hess, "generalMatrix")
+  h <- (h + Matrix::t(h)) != 0
+  h_bb <- h[idx, idx, drop = FALSE]
+  h_sb <- h[pos, idx, drop = FALSE]
+  coupled <- (h_bb + Matrix::crossprod(h_sb)) != 0
+  Matrix::nnzero(coupled) / k^2 > 0.5
+}
+
 # 聯合負對數密度（不積分）在完整參數向量的值（order = 0）或梯度（order = 1）。內部：obj$env$f
 eng_joint <- function(obj, full, order = 0) obj$env$f(full, order = order)
 
