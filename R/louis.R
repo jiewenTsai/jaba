@@ -260,6 +260,19 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     le$u <- u_mat[, t]
     for (tp in c(list(tp_l, tp_j, tp_h), gt$tp_t2)) tp$force.update()
   }
+  # 函數值與內層 Newton 只要每個區塊的 Σ_r π_rt S_r：純量 Σ_r w_r ℓ_r（權重 w 用 DataEval 換）對 x_L 的 Hessian
+  # 是區塊對角，稀疏 Hessian 用著色，掃描次數約等於區塊大小，不取回逐列的 Hessian（原型 E08 的做法；
+  # 區塊共用 z 時加權和會混在一起，所以這裡的輸入是 x_L 本身）。列只讀 x_L，其餘元素用常數即可
+  le$w <- numeric(n_lse)
+  f_w <- function(y) {
+    "[<-" <- RTMB::ADoverload("[<-")
+    x <- RTMB::AD(x_now)
+    x[xl] <- y
+    u <- RTMB::DataEval(function(d) le$u, y[1])
+    w <- RTMB::DataEval(function(d) le$w, y[1])
+    sum(w * f_rows(unpack(x, u))[seq_len(n_lse)])
+  }
+  tp_wh <- RTMB::MakeTape(f_w, x_now[xl])$jacfun()$jacfun(sparse = TRUE)
 
   inc <- is.finite(log_c)
   lc0 <- ifelse(inc, log_c, -Inf)
@@ -295,10 +308,18 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     list(x = x, a = a, m_p = m_p, pi_m = pi_m, pi_v = pi_v, d_mat = d_mat, dc = dc, s_list = s_list, j = j_val,
       g = g_x, o_g = o_g)
   }
-  # x_L × x_L 的 Hessian（Louis），加上 o 的 Hessian
+  # x_L × x_L 的 Hessian（Louis），加上 o 的 Hessian。逐列 Hessian 沒算時用加權和的稀疏 Hessian 磁帶
   hess_xl <- function(ev) {
     h_bd <- matrix(0, n_xl, n_xl)
-    for (t in seq_len(n_t)) {
+    if (is.null(ev$s_list)) {
+      for (t in seq_len(n_t)) {
+        le$u <- u_mat[, t]
+        le$w <- ev$pi_m[cbind(ru_p, t)]
+        tp_wh$force.update()
+        h_bd <- h_bd + as.matrix(tp_wh(ev$x[xl]))
+      }
+    }
+    for (t in seq_along(ev$s_list)) {
       w_r <- ev$pi_m[cbind(ru_p, t)]
       sw <- rowsum(w_r * ev$s_list[[t]], ifelse(is.na(ru_b), 0L, ru_b), reorder = TRUE)
       blk_ids <- as.integer(rownames(sw))
@@ -333,7 +354,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     if (!is.null(memo$key) && identical(memo$key, key)) return(memo$st)
     x <- x_of(p)
     x[psi_x] <- memo$psi
-    ev <- eval_x(x)
+    ev <- eval_x(x, need_s = FALSE)
     ok <- is.finite(ev$j)
     hh <- if (ok) hess_xl(ev)
     fresh <- TRUE
@@ -349,7 +370,6 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       }
       if (g_max < inner_tol) break
       if (!fresh && g_max > 0.1 * g_prev) {
-        ev <- eval_x(ev$x)
         hh <- hess_xl(ev)
         fresh <- TRUE
       }
@@ -372,7 +392,6 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       }
       if (!improved) {
         if (fresh) break
-        ev <- eval_x(ev$x)
         hh <- hess_xl(ev)
         fresh <- TRUE
         next
@@ -381,10 +400,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       ev <- ev_new
       fresh <- FALSE
     }
-    if (ok && !fresh) {
-      ev <- eval_x(ev$x)
-      hh <- hess_xl(ev)
-    }
+    if (ok && !fresh) hh <- hess_xl(ev)
     st <- if (ok) list(ok = TRUE, ev = ev, h = hh$h, o_h = hh$o_h, iters = it) else list(ok = FALSE)
     if (ok) memo$psi <- ev$x[psi_x]
     memo$key <- key
@@ -402,6 +418,11 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   gr <- function(p = obj$par) {
     st <- inner(p)
     if (!st$ok) return(matrix(NaN, 1, length(p)))
+    # 梯度要逐列的 Hessian：在內層眾數補算一次（同一點，π 與 D 不變）
+    if (is.null(st$ev$s_list)) {
+      st$ev <- eval_x(st$ev$x)
+      memo$st <- st
+    }
     ev <- st$ev
     x <- ev$x
     if (is.null(gt$tp_t2)) build_grad_tapes()
