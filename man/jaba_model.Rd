@@ -32,7 +32,11 @@ outer layer (ML or ELGM).
 from the measurement part only, then fixed while the rest is estimated.
 With \code{method = "ml"}, \code{cut(se =)} is \code{"corrected"} (default, two-step
 corrected SEs), \code{"sandwich"} (stacked sandwich) or \code{"naive"}; see also
-\code{\link[=jaba_pbmi]{jaba_pbmi()}}. With \code{method = "bayes"}, the cut posterior, with
+\code{\link[=jaba_pbmi]{jaba_pbmi()}}. Both steps use the same data, so the errors of the two
+steps can partly cancel: in a two-factor SEM simulation (\code{bench/modular}
+in the source) the corrected SEs were 11 to 24\% too large and the naive
+ones 4 to 11\% too large, while the sandwich was within 4\% (with 200 or 500
+persons; with few independent units the sandwich tends to be too small). With \code{method = "bayes"}, the cut posterior, with
 \code{cut(draws =, feedback =, seed =)}.
 \item \code{x <- expression}: deterministic.
 }

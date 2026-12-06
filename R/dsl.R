@@ -64,7 +64,11 @@
 #'   from the measurement part only, then fixed while the rest is estimated.
 #'   With `method = "ml"`, `cut(se =)` is `"corrected"` (default, two-step
 #'   corrected SEs), `"sandwich"` (stacked sandwich) or `"naive"`; see also
-#'   [jaba_pbmi()]. With `method = "bayes"`, the cut posterior, with
+#'   [jaba_pbmi()]. Both steps use the same data, so the errors of the two
+#'   steps can partly cancel: in a two-factor SEM simulation (`bench/modular`
+#'   in the source) the corrected SEs were 11 to 24% too large and the naive
+#'   ones 4 to 11% too large, while the sandwich was within 4% (with 200 or 500
+#'   persons; with few independent units the sandwich tends to be too small). With `method = "bayes"`, the cut posterior, with
 #'   `cut(draws =, feedback =, seed =)`.
 #' * `x <- expression`: deterministic.
 #'
