@@ -20,7 +20,15 @@
 #' (Fisher's identity with the quadrature weights).
 #'
 #' @param fit A `jaba_fit` from [jaba_ml()].
-#' @param q Gauss–Hermite points per latent dimension of a unit.
+#' @param q Gauss–Hermite points per latent dimension of a unit. `NULL`
+#'   (default) uses the points of the fit when the latent variables were
+#'   integrated by adaptive quadrature (`quadrature()`), so the case-wise
+#'   terms add up to the fitted log-likelihood and the scores sum to zero at
+#'   the estimates (and the IPCs average to the estimates); otherwise 7.
+#'   With 7 points against a 10-point fit the score sums were 3e-3 to 7e-3
+#'   in a 1-dimensional 2PL and Rasch model. For fits by Laplace or a fixed
+#'   grid the case-wise terms use a different integration than the fit, so
+#'   the scores do not sum exactly to zero (`q = 1` gives the Laplace terms).
 #' @param max_points Largest grid per unit (`q^d`); larger grids stop with an
 #'   error.
 #' @return A list with
@@ -53,10 +61,12 @@
 #'     variable qualifies;
 #'   * `units`: the latent nodes of each unit.
 #' @export
-jaba_casewise <- function(fit, q = 7, max_points = 2000) {
+jaba_casewise <- function(fit, q = NULL, max_points = 2000) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_casewise: needs a jaba_fit from jaba_ml()", call. = FALSE)
   if (is.null(fit$model$ir)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
   model <- fit$model
+  # 預設用配適的點數：逐單位的項才會加回配適的對數概似，score 在估計值的和才是 0（2026-12-06 稽核）
+  if (is.null(q)) q <- if (is.numeric(model$sr_adaptive)) model$sr_adaptive else 7
   # adaptive 的配適：格點用建模時的 Laplace 目標函數（atomic 版的目標函數裡沒有 sr 參數）
   model_lap <- model
   if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
@@ -120,6 +130,20 @@ eap_outer_var <- function(fit, g, a_ref, cov = casewise_cov(fit)) {
   pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
 }
 
+# eap_outer_var() 的巢狀版：EAP(ψ) 是凍結的巢狀格點上 nested_moments() 的平均，δ = ∂EAP/∂ψ 由 AD
+nested_outer_var <- function(fit, g, consts, cov = casewise_cov(fit)) {
+  ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
+  k_lat <- g$ns$k_h + g$ns$k_sub
+  if (length(ok) == 0 || k_lat == 0) return(rep(0, k_lat))
+  eap_fun <- function(th) {
+    node <- function(t, r) g$f_sub(g$build_pars(th, g$u_arr[, t, r]))
+    top <- function(t) g$f_top(g$build_pars(th, g$u_arr[, t, 1]))
+    nested_moments(g, node, top, consts)$m1
+  }
+  delta <- wide_jacobian(eap_fun, fit$par, k_lat)[, ok, drop = FALSE]
+  pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
+}
+
 # IPC 與 V₂ 用的外層共變異（加權配適用模式本身的 H^{-1}）
 casewise_cov <- function(fit) {
   unname(if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov)
@@ -144,7 +168,7 @@ ipc_of <- function(fit, scores, labels, cov = casewise_cov(fit)) {
 }
 
 # jaba_casewise() 的巢狀版：單位是學校，對數概似與 score 來自巢狀求積（nested.R）。
-# EAP 與潛在動差不在這裡算（eap、post_sd、latent_moments 是 NULL）
+# EAP、後驗 SD 由 nested_moments() 在同一組格點上算；Kass–Steffey 第二項同 eap_outer_var()（格點凍結，δ 由 AD）
 nested_casewise <- function(fit, model, q, ns, max_points) {
   g <- nested_grid(model, fit$par, q, ns, max_points)
   note_fallback(g$n_fallback, "jaba_casewise")
@@ -155,9 +179,18 @@ nested_casewise <- function(fit, model, q, ns, max_points) {
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
   ll <- nt$ll
+  cov_fit <- casewise_cov(fit)
+  mom <- nested_moments(g, nt$readers$node, nt$readers$top, nt$consts)
+  eap <- mom$m1
+  post_sd <- sqrt(pmax(mom$m2 - eap^2, 0))
+  names(eap) <- names(post_sd) <- ns$ul_top$elem_name
+  v2 <- nested_outer_var(fit, g, nt$consts, cov_fit)
+  names(v2) <- ns$ul_top$elem_name
+  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
   list(loglik = ll[seq_len(n_unit)], loglik_other = ll[n_unit + 1], loglik_total = sum(ll), loglik_fit = -fit$nll,
-    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels), eap = NULL, post_sd = NULL, post_sd_total = NULL, outer_share = NULL,
-    latent_moments = NULL, units = unit_table(ns$ul_top), q = q, nested = TRUE,
+    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels, cov_fit), eap = eap,
+    post_sd = post_sd, post_sd_total = sqrt(post_sd^2 + v2), outer_share = v2 / (post_sd^2 + v2),
+    latent_moments = lm, units = unit_table(ns$ul_top), q = q, nested = TRUE,
     sub_units = data.frame(node = ns$ul_sub$elem_name, sub_unit = ns$ul_sub$elem_unit,
       unit = ns$sub_top[ns$ul_sub$elem_unit]))
 }
@@ -794,6 +827,70 @@ adaptive_obj <- function(model, par, q) {
   obj
 }
 
+# 固定格點的目標函數：sr 變數直接放在格點 grid 上（不置中、不縮放），同建模時的 sr_grid（TMB::SR）
+fixed_grid_obj <- function(model, par, grid = seq(-7, 7, 0.2)) {
+  lap <- model$obj
+  lay <- model$layers
+  sr <- lay$sr
+  start <- eng_par_list(lap, par)
+  for (v in sr) start[[v]][] <- 0
+  obj <- RTMB::MakeADFun(model$f, start, random = c(lay$random, sr),
+    integrate = eng_sr_integrate(stats::setNames(rep(list(TMB::SR(grid)), length(sr)), sr), lengths(start[sr])),
+    map = eng_map(lap), silent = TRUE)
+  obj$jaba_sr_dim <- max(lengths(sr_unit_info(model)$units))
+  obj
+}
+
+# 適應性求積的中心發散時（adaptive_ml()）：找出一直在動的參數，單位 1–2 維時用固定格點估一次，
+# 兩個估計值都用 2q 點、各自置中的適應性求積重算 -logLik，取較好的。回傳固定格點的配適，或 NULL（保留原結果）。
+# 都會發警告
+grid_fallback <- function(model, base, fit, start0, par_path, ll_path, control) {
+  q <- model$sr_adaptive
+  labels <- outer_labels(model)
+  n_r <- length(par_path)
+  moved <- abs(par_path[[n_r]] - start0)
+  moving <- labels[order(-moved)][seq_len(sum(moved > 3))]
+  moving_txt <- if (length(moving) > 0) {
+    sprintf("%s moved by more than 3 from the starting values (", paste(utils::head(moving, 5), collapse = ", "))
+  } else {
+    "no parameter moved by more than 3 from the starting values ("
+  }
+  head_txt <- sprintf(paste0("jaba_ml: the quadrature centers did not settle in %d rounds, and -logLik grew from %.4f ",
+    "(round %d) to %.4f; %sestimation scale), as when an estimate runs to infinity (for example the slope of an ",
+    "item that splits the persons almost perfectly, a Heywood case). "), length(ll_path), -max(ll_path[-1]),
+    which.max(ll_path[-1]) + 1, -utils::tail(ll_path, 1), moving_txt)
+  advice <- "Priors (jaba_elgm(), or jaba(..., bayes = TRUE)) or bounds (`upper`) keep such estimates finite."
+  ul <- model$sr_units$ul
+  dim_u <- max(tabulate(ul$elem_unit))
+  if (dim_u > 2 || 70^dim_u * ul$n_unit > 4e6) {
+    warning(head_txt, "A fixed-grid check is too large for these units; keeping the last round. ", advice, call. = FALSE)
+    return(NULL)
+  }
+  m_g <- base
+  m_g$obj <- tryCatch(fixed_grid_obj(model, fit$par), error = function(e) NULL)
+  fit_g <- if (is.null(m_g$obj)) NULL else tryCatch(suppressWarnings(jaba_ml(m_g, start = start0, control = control)),
+    error = function(e) NULL)
+  ev <- function(p) tryCatch(as.numeric(adaptive_obj(model, p, 2 * q)$fn(p)), error = function(e) NA_real_)
+  nll_a <- ev(fit$par)
+  nll_g <- if (is.null(fit_g)) NA_real_ else ev(fit_g$par)
+  if (!is.finite(nll_g) || (is.finite(nll_a) && nll_a <= nll_g)) {
+    warning(head_txt, sprintf(paste0("A fixed-grid fit was not better (-logLik %.4f against %.4f, both with %d points ",
+      "centered at each estimate); keeping the last round. "), nll_g, nll_a, 2 * q), advice, call. = FALSE)
+    return(NULL)
+  }
+  warning(head_txt, sprintf(paste0("A fixed grid (`grid()`, nodes -7 to 7 by 0.2) fits better: -logLik %.4f against ",
+    "%.4f (both with %d points centered at each estimate); returning the fixed-grid fit. "), nll_g, nll_a, 2 * q),
+    advice, call. = FALSE)
+  fit_g$model$sr_adaptive <- NULL
+  fit_g$model$skip_grid_check <- NULL
+  fit_g$model$laplace_obj <- model$obj
+  fit_g$model$sr_units <- model$sr_units
+  fit_g$grid_fallback <- c(nll_adaptive = nll_a, nll_grid = nll_g, q_check = 2 * q)
+  fit_g$adaptive_path <- ll_path
+  fit_g$rounds_settled <- FALSE
+  fit_g
+}
+
 # 適應性求積的磁帶有多大（粗估）：資料節點在格點上的計算次數。
 # L 是下三角，單位內依資料筆數排序後，只依賴排第 k 個元素的資料要在 q^k 個點上計算；
 # 這裡假設 L 是滿的（第 2 輪以後通常如此），所以是上界。資料筆數逐元素算（缺失的作答不算）
@@ -1005,6 +1102,8 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
   fit <- list(par = if (is.null(start)) base$obj$par else start)
+  start0 <- fit$par
+  par_path <- list()
 
   # 每個單位一個點、中心在一輪內固定時，估計的是聯合眾數的固定點，不是 Laplace 的 MLE
   # （150 群的 logistic 模式實測 tau 12.3，glmer 的 Laplace 1.80）：q = 1 直接用 Laplace
@@ -1057,6 +1156,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       if (grepl("cannot be negative", conditionMessage(w))) invokeRestart("muffleWarning")
     })
     ll_path[paste0("round", r)] <- -fit$nll
+    par_path[[r]] <- fit$par
     if (abs(-fit$nll - prev) < max(tol, 1e-9 * abs(fit$nll))) {
       rounds_done <- TRUE
       break
@@ -1077,6 +1177,17 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   }
   warn_negative_nll(model, fit$nll)
   unsettled <- !rounds_done && length(ll_path) == max_rounds
+  # 固定點迭代正常時，第 2 輪起概似會上升或持平。輪數用完而概似反而一路下降（> 0.5）：中心跟著發散的估計值跑，
+  # 例如某題的斜率跑向無限大（2PL 4 題、150 人：log a 到 8.9、b 到 −2035，−logLik 從 381 變 462）。
+  # 改用不依賴中心的固定格點估一次，兩個估計值都用 2q 點、各自置中重算，取較好的（grid_fallback()）
+  if (unsettled && length(ll_path) >= 3 && max(ll_path[-1]) - utils::tail(ll_path, 1) > 0.5) {
+    fb <- grid_fallback(model, base, fit, start0, par_path, ll_path, control)
+    if (!is.null(fb)) {
+      fb$sec_fit <- proc.time()[["elapsed"]] - t0
+      return(fb)
+    }
+    unsettled <- FALSE
+  }
   # 求積點夠不夠：在估計值用兩倍點數重算一次。差超過 0.01 時（每單位資料少、變異大，例如每人 4 個二元反應、
   # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
   if (check_q && is.finite(fit$nll)) {

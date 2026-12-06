@@ -4,12 +4,20 @@
 \alias{jaba_casewise}
 \title{Case-wise log-likelihoods, scores and individual parameter contributions}
 \usage{
-jaba_casewise(fit, q = 7, max_points = 2000)
+jaba_casewise(fit, q = NULL, max_points = 2000)
 }
 \arguments{
 \item{fit}{A \code{jaba_fit} from \code{\link[=jaba_ml]{jaba_ml()}}.}
 
-\item{q}{Gauss–Hermite points per latent dimension of a unit.}
+\item{q}{Gauss–Hermite points per latent dimension of a unit. \code{NULL}
+(default) uses the points of the fit when the latent variables were
+integrated by adaptive quadrature (\code{quadrature()}), so the case-wise
+terms add up to the fitted log-likelihood and the scores sum to zero at
+the estimates (and the IPCs average to the estimates); otherwise 7.
+With 7 points against a 10-point fit the score sums were 3e-3 to 7e-3
+in a 1-dimensional 2PL and Rasch model. For fits by Laplace or a fixed
+grid the case-wise terms use a different integration than the fit, so
+the scores do not sum exactly to zero (\code{q = 1} gives the Laplace terms).}
 
 \item{max_points}{Largest grid per unit (\code{q^d}); larger grids stop with an
 error.}

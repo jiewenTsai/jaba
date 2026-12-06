@@ -128,6 +128,7 @@
 "test-l2-densities.R","univariate densities match nimble's calculate()",13,1,12.2480975817677,12.2629697120035
 "test-l2-derivative.R","AD gradient matches numerical gradient (2PL, SR layer)",1,10,3162.44587143323,3166.38693419297
 "test-l2-derivative.R","AD gradient matches numerical gradient (LCA, marginalized index)",1,14,789.264357142341,789.534967380445
+"test-l2-log-edge.R","log_edge() still finds an SD whose MLE is 0 after the curvature prescreen",1,3,137.510247177453,137.474937417702
 "test-l2-mcse.R","jaba_mcmc() reports MCSE, tau and the log-posterior check",1,1,17.2575433987853,17.2845169670181
 "test-l2-mcse.R","tmbstan chains start apart (chain 1 at the mode)",1,2,18.17648193199,18.175343720362
 "test-l2-shash-ald.R","dald: ML location equals quantreg::rq, and the density integrates to 1",1,3,1255.90560258962,1249.68572155359
@@ -156,6 +157,7 @@
 "test-l3-extensions.R","SIR draws from jaba_elgm reproduce a skewed conjugate posterior",1,1,6.69314718055995,6.69344818306496
 "test-l3-grid-fixes.R","two SR layers integrate together whatever their order",1,3,85.8809034298948,86.018196596521
 "test-l3-grid-fixes.R","two SR layers integrate together whatever their order",2,3,85.8809034298948,86.018196596521
+"test-l3-heywood.R","diverging adaptive rounds fall back to the fixed grid and name the running parameters",1,8,394.264014097233,394.820010255751
 "test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",1,7,306.289106836852,304.325484290781
 "test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",2,7,306.289106836852,304.325484290781
 "test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",1,12,282.564403355256,282.224872317704
@@ -185,6 +187,8 @@
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",12,2,32.813693893714,32.5298950667333
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",13,3,31.5862826159537,31.33584950371
 "test-l3-mcmc.R","MH matches the closed-form Poisson-gamma posterior",1,1,17.2575433987853,17.2845169670181
+"test-l3-nested-moments.R","jaba_latent() uses nested quadrature for an ELGM fit of a three-layer model",1,8,219.414095257406,219.609155468173
+"test-l3-nested-moments.R","nested jaba_casewise() gives the EAP, posterior SD and Kass-Steffey term of the product grid",1,8,181.124420629828,181.130399907706
 "test-l3-quadrature-rules.R","options(jaba.inner_rule = ""stroud7"") beats the product rule with 3 points per dimension in 4 dimensions",1,16,387.199111230041,387.203224304636
 "test-l3-quadrature-rules.R","summary() does not build the AD Hessian of a grid sum over 3-dimensional units",1,12,79.5858972643742,79.5430189588805
 "test-l3-quadrature-rules.R","summary() does not build the AD Hessian of a grid sum over 3-dimensional units",2,12,67.7267021997029,67.7283509303827
@@ -215,6 +219,7 @@
 "test-l4-casewise.R","IPCR finds a group difference in one item's intercept",1,10,2680.81821559634,2680.22732086297
 "test-l4-casewise.R","jaba_casewise() adds the Kass-Steffey term for the uncertainty of the estimates",1,3,290.857677031155,289.863742566424
 "test-l4-casewise.R","jaba_casewise() adds the Kass-Steffey term for the uncertainty of the estimates",2,3,297.811163187511,296.819471373181
+"test-l4-casewise.R","jaba_casewise() uses the points of an adaptive fit by default, so the scores sum to zero",1,5,374.975682079314,374.985415346687
 "test-l4-casewise.R","latent classes (marginalize): per-person log-likelihoods and scores equal the closed form",1,9,1038.21350827805,1037.90937091923
 "test-l4-casewise.R","nested latent variables: the units are the upper level",1,4,171.840953252816,172.65941191683
 "test-l4-casewise.R","random intercept (random): per-cluster log-likelihoods and scores equal the closed form",1,3,218.173742801898,217.440049623024

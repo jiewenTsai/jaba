@@ -40,13 +40,14 @@ use_nested <- function(model, q, max_points) {
 }
 
 # 巢狀格點：在外層參數 par 下取聯合 Laplace 的眾數與 Hessian，放好每個 (u 節點 t, θ 節點 r) 的潛在值
-nested_grid <- function(model, par, q, ns, max_points = 2000) {
+# lap：已建好的 Laplace 物件（jaba_latent() 在很多外層節點重用）
+nested_grid <- function(model, par, q, ns, max_points = 2000, lap = NULL) {
   obj <- model$obj
   latent <- ns$latent
   if (ns$k_h + ns$k_sub != sum(lengths(eng_par_list(obj, par)[latent]))) {
     stop("jaba: latent variables with `map` are not supported by nested quadrature", call. = FALSE)
   }
-  lap <- unit_laplace(model, par)
+  if (is.null(lap)) lap <- unit_laplace(model, par)
   lap$fn(par)
   last <- eng_last_par(lap)
   nm <- names(last)
@@ -186,30 +187,100 @@ nested_ll <- function(g, node, top, consts = NULL) {
   list(ll = c(ll, other), consts = consts)
 }
 
+# 巢狀格點上被積函數值的讀取函數：vals 是 nested_raw() 的輸出（每個學校節點一塊：每個學生節點的逐學生值，
+# 再接逐學校總和）
+nested_readers <- function(g, vals) {
+  n_sub <- g$n_sub
+  n_top <- g$n_top
+  block <- g$n_r * (n_sub + 1) + n_top + 1
+  list(node = function(t, r) vals[(t - 1) * block + (r - 1) * (n_sub + 1) + seq_len(n_sub + 1)],
+    top = function(t) vals[(t - 1) * block + g$n_r * (n_sub + 1) + seq_len(n_top + 1)])
+}
+
+# 被積函數值（外層參數 th、格點上的潛在值 u_arr）
+nested_raw <- function(g, th, u_arr = g$u_arr) {
+  out <- lapply(seq_len(g$n_t), \(t) {
+    fs <- lapply(seq_len(g$n_r), \(r) g$f_sub(g$build_pars(th, u_arr[, t, r])))
+    c(do.call(c, fs), g$f_top(g$build_pars(th, u_arr[, t, 1])))
+  })
+  do.call(c, out)
+}
+
+# 巢狀求積下每個潛在元素的後驗平均與二階動差（同 nested_ll() 的遞迴）：
+#   學校節點 t 的權重 π_st ∝ c_t exp(a_st)（a_st 同 nested_ll() 的 rest）；
+#   給定 t，學生節點 r 的權重 ρ_ir|t ∝ c_r p(y_i, θ_ir | u_t)。
+#   E[u] = Σ_t π_t u_t；E[θ_i] = Σ_t π_t Σ_r ρ_r|t θ_irt（二階動差同理，全變異公式）
+# node、top 可以是數值或 AD（consts 用數值版 nested_ll() 的參考常數），所以 Kass–Steffey 的 δ 可以由 AD 取得
+nested_moments <- function(g, node, top, consts) {
+  ns <- g$ns
+  n_top <- g$n_top
+  n_sub <- g$n_sub
+  k_h <- ns$k_h
+  k_sub <- ns$k_sub
+  sub_of_elem <- ns$ul_sub$elem_unit
+  top_of_sub_elem <- g$sub_top[sub_of_elem]
+  top_of_top_elem <- ns$ul_top$elem_unit[seq_len(k_h)]
+  inc_sub <- is.finite(g$lc_sub)
+  lc_sub0 <- ifelse(inc_sub, g$lc_sub, 0)
+  inc_top <- is.finite(g$lc_top)
+  lc_top0 <- ifelse(inc_top, g$lc_top, 0)
+  sub_idx <- split(seq_len(n_sub), factor(g$sub_top, levels = seq_len(n_top)))
+  w_sum <- 0
+  m1_top <- 0
+  m2_top <- 0
+  m1_sub <- 0
+  m2_sub <- 0
+  for (t in seq_len(g$n_t)) {
+    fs <- lapply(seq_len(g$n_r), \(r) node(t, r)[seq_len(n_sub)])
+    acc <- 0
+    s1 <- 0
+    s2 <- 0
+    for (r in seq_len(g$n_r)) {
+      w_r <- inc_sub[, r] * exp(lc_sub0[, r] + fs[[r]] - consts$c_sub[, t])
+      acc <- acc + w_r
+      u_r <- g$u_arr[k_h + seq_len(k_sub), t, r]
+      s1 <- s1 + w_r[sub_of_elem] * u_r
+      s2 <- s2 + w_r[sub_of_elem] * u_r^2
+    }
+    l_sub <- g$log_det_sub + consts$c_sub[, t] + log(acc)
+    ft <- top(t)
+    rest <- do.call(c, lapply(seq_len(n_top), \(s) {
+      ix <- sub_idx[[s]]
+      if (length(ix) == 0) return(ft[s])
+      ft[s] - sum(fs[[1]][ix]) + sum(l_sub[ix])
+    }))
+    w_t <- inc_top[, t] * exp(lc_top0[, t] + rest - consts$c_top)
+    w_sum <- w_sum + w_t
+    if (k_h > 0) {
+      u_t <- g$u_arr[seq_len(k_h), t, 1]
+      m1_top <- m1_top + w_t[top_of_top_elem] * u_t
+      m2_top <- m2_top + w_t[top_of_top_elem] * u_t^2
+    }
+    m1_sub <- m1_sub + w_t[top_of_sub_elem] * s1 / acc[sub_of_elem]
+    m2_sub <- m2_sub + w_t[top_of_sub_elem] * s2 / acc[sub_of_elem]
+  }
+  den_sub <- w_sum[top_of_sub_elem]
+  if (k_h > 0) {
+    den_top <- w_sum[top_of_top_elem]
+    return(list(m1 = c(m1_top / den_top, m1_sub / den_sub), m2 = c(m2_top / den_top, m2_sub / den_sub)))
+  }
+  list(m1 = m1_sub / den_sub, m2 = m2_sub / den_sub)
+}
+
 # 逐學校對數概似的磁帶（輸入外層參數）。先錄一次只輸出被積函數值的磁帶，在 par 求值、算參考常數，
 # 再錄 AD 版的 nested_ll
 nested_tape <- function(g, par, vector = TRUE) {
-  n_sub <- g$n_sub
-  n_top <- g$n_top
-  raw <- RTMB::MakeTape(function(th) {
-    out <- lapply(seq_len(g$n_t), \(t) {
-      fs <- lapply(seq_len(g$n_r), \(r) g$f_sub(g$build_pars(th, g$u_arr[, t, r])))
-      c(do.call(c, fs), g$f_top(g$build_pars(th, g$u_arr[, t, 1])))
-    })
-    do.call(c, out)
-  }, par)
-  vals <- as.numeric(raw(par))
-  block <- g$n_r * (n_sub + 1) + n_top + 1
-  node_num <- function(t, r) vals[(t - 1) * block + (r - 1) * (n_sub + 1) + seq_len(n_sub + 1)]
-  top_num <- function(t) vals[(t - 1) * block + g$n_r * (n_sub + 1) + seq_len(n_top + 1)]
-  num <- nested_ll(g, node_num, top_num)
-  if (!vector) return(list(tape = NULL, ll = num$ll, consts = num$consts))
+  raw <- RTMB::MakeTape(function(th) nested_raw(g, th), par)
+  rd <- nested_readers(g, as.numeric(raw(par)))
+  num <- nested_ll(g, rd$node, rd$top)
+  num$readers <- rd
+  if (!vector) return(list(tape = NULL, ll = num$ll, consts = num$consts, readers = rd))
   tp <- RTMB::MakeTape(function(th) {
     node <- function(t, r) g$f_sub(g$build_pars(th, g$u_arr[, t, r]))
     top <- function(t) g$f_top(g$build_pars(th, g$u_arr[, t, 1]))
     nested_ll(g, node, top, num$consts)$ll
   }, par)
-  list(tape = tp, ll = num$ll, consts = num$consts)
+  list(tape = tp, ll = num$ll, consts = num$consts, readers = rd)
 }
 
 # 加權的負對數擬概似 -Σ_s w_s ℓ_s − (不屬於任何學校的部分)，純量磁帶（jaba_ml(weights = )）

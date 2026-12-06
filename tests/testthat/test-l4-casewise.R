@@ -208,3 +208,27 @@ test_that("jaba_casewise() adds the Kass-Steffey term for the uncertainty of the
   expect_equal(mean(cw$post_sd / lat$sd), 0.93, tolerance = 0.02)
   expect_equal(mean(cw$post_sd_total / lat$sd), 0.98, tolerance = 0.02)
 })
+
+test_that("jaba_casewise() uses the points of an adaptive fit by default, so the scores sum to zero", {
+  # 預設點數 7 對 10 點的配適時，1 維 Rasch 的 score 和是 7e-3（2026-12-06 稽核）
+  set.seed(21)
+  n <- 150
+  n_item <- 4
+  th <- rnorm(n)
+  y_wide <- matrix(rbinom(n * n_item, 1, plogis(outer(th, seq(-1, 1, length.out = n_item), `-`))), n)
+  dat <- list(y = as.vector(y_wide), person = rep(seq_len(n), n_item), item = rep(seq_len(n_item), each = n),
+    n = n, n_item = n_item)
+  m <- jaba_model({
+    b ~ normal(0, 5, dim = n_item)
+    sigma ~ half_normal(3)
+    theta ~ normal(0, sigma, dim = n) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
+  expect_equal(fit$model$sr_adaptive, 10)
+  cw <- jaba_casewise(fit)
+  cw7 <- jaba_casewise(fit, q = 7)
+  expect_lt(max(abs(colSums(cw$scores))), 1e-3)
+  expect_gt(max(abs(colSums(cw7$scores))), max(abs(colSums(cw$scores))))
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-6)
+})
