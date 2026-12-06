@@ -5,7 +5,7 @@
 # 跑法（重，給使用者自己跑；共用機器，ncores 不超過 2）：
 #   R CMD INSTALL .
 #   OPENBLAS_NUM_THREADS=1 Rscript bench/modular/v6_v7_coverage.R
-#   環境變數：REPS（預設 500）、NCORES（預設 2）、N_BOOT（PBMI 的抽樣數，預設 0 = 不跑 PBMI）、NS、OUT_DIR
+#   環境變數：REPS（預設 500）、NCORES（預設 2）、N_BOOT（PBMI 的抽樣數，預設 0 = 不跑 PBMI）、NS、MIS、OUT_DIR
 # 時間（2026-12-06 實測，單執行緒）：一次擬合 n = 200 約 4 秒、n = 500 約 12 秒；PBMI 每個抽樣約等於一次擬合。
 #   V6（N_BOOT = 0，REPS = 500）：約 6 × 500 × 8 秒 / 2 核 ≈ 7 小時
 #   V7 含 PBMI（建議 REPS = 200、N_BOOT = 50）：約 6 × 200 × 51 × 8 秒 / 2 核 ≈ 3 天；可以先只跑 n = 200
@@ -20,12 +20,15 @@
 #             crossload：指標 4（屬 eta2）也載在 eta1 上（0.4），量測部分沒寫這一條。兩步估計的目標是
 #             偽真值（pseudo-true），所以覆蓋率以估計值在所有重複的平均數為中心另算一欄（cover_mean）
 # 評估：beta 的平均估計、實際 SD、各方法平均 SE / 實際 SD、95% 覆蓋率（以真值 0.4，以及以估計平均為中心）
+# 注意：第一步 eta2 ~ N(0, 1)，但 eta2 的真實邊際變異是 1 + 0.4^2，所以第二步的 beta 落在第一步的尺度上，
+# 目標值是 0.4 / sqrt(1.16) = 0.371，不是 0.4（doc3 §5）。cut() 在第二步自動放開 eta2 的位置與尺度
 
 library(SimDesign)
 
 # NS：要跑的 n（逗號分隔），例如 NS=200 只跑 n = 200
+# MIS：要跑的誤設條件（逗號分隔）
 design <- createDesign(n = as.numeric(strsplit(Sys.getenv("NS", "200,500"), ",")[[1]]),
-  mis = c("none", "heavy", "crossload"))
+  mis = strsplit(Sys.getenv("MIS", "none,heavy,crossload"), ",")[[1]])
 
 fixed <- list(beta = 0.4, lambda = c(1, 0.8, 0.7, 1, 0.8, 0.7), sigma = 0.6, cross = 0.4,
   n_boot = as.numeric(Sys.getenv("N_BOOT", "0")))
