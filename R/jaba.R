@@ -507,6 +507,25 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   memory-saving tape (one model evaluation recorded once and called at every
 #'   point) is used instead; `options(jaba.quad_tape = "expand")` or
 #'   `"atomic"` chooses it yourself (default `"auto"`).
+#'
+#'   With adaptive quadrature and a Laplace layer, `control` also takes two
+#'   settings of jaba's own (they are not passed to `nlminb()`):
+#'   `laplace_engine` is `"auto"` (default), `"tmb"` or `"louis"`, and
+#'   `louis_max_block` (default 12). `"louis"` integrates the Laplace layer
+#'   with a structured Laplace approximation: the Hessian of the Laplace
+#'   variables, after the quadrature variables are integrated out, comes from
+#'   Louis' (1982) identity applied to the quadrature mixture, and the gradient
+#'   from the adjoint method (Margossian et al., 2020), using per-row first,
+#'   second and third derivatives on blocks of at most `louis_max_block`
+#'   elements. It gives the same objective and gradient as TMB to rounding,
+#'   without TMB's Hessian tape, which grows with the square of the number of
+#'   Laplace elements when every quadrature unit reaches all of them (item
+#'   parameters as random effects, for example). It needs every data row to
+#'   read one block of the Laplace variables, outer parameters inside those
+#'   rows to belong to one block, and no `map` on the Laplace variables.
+#'   `"auto"` uses it when the Laplace layer has at least 20 elements, is
+#'   dense after the quadrature variables are integrated out, and meets these
+#'   conditions; otherwise TMB. `jaba_mcmc(method = "stan")` always uses TMB.
 #' @return An object of class `jaba_fit`, a list with, among others: `par`
 #'   (estimates on the estimation scale; `coef()` labels them), `nll`
 #'   (-logLik at the estimate), `convergence` (0 when `nlminb()` reported
@@ -520,10 +539,19 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   `adaptive_path` (log-likelihood per round), `rounds_settled`,
 #'   `quad_check` (the -logLik with other numbers of points, and `shift_se`:
 #'   how many joint standard errors the estimate would move with them; above
-#'   0.1 a one-dimensional fit is redone with twice the points) and
-#'   `quad_tape`;
+#'   0.1 a one-dimensional fit is redone with twice the points),
+#'   `quad_tape` and `laplace_engine` (`"louis"` or `"tmb"`, see below);
 #'   for weights `cov` (sandwich) and `cov_model`; with `n_starts` the table
 #'   `starts`.
+#' @references
+#' Louis, T. A. (1982). Finding the observed information matrix when using the
+#' EM algorithm. *Journal of the Royal Statistical Society: Series B*, 44,
+#' 226--233. \doi{10.1111/j.2517-6161.1982.tb01203.x}
+#'
+#' Margossian, C. C., Vehtari, A., Simpson, D., & Agrawal, R. (2020).
+#' Hamiltonian Monte Carlo using an adjoint-differentiated Laplace
+#' approximation: Bayesian inference for latent Gaussian models and beyond.
+#' arXiv:2004.12550.
 #' @export
 jaba_ml <- function(model, data = NULL, ..., start = NULL, control = list(), check_grid = NULL, weights = NULL,
                     n_starts = 1) {
@@ -586,7 +614,8 @@ multi_start_ml <- function(model, start, control, check_grid, weights, n_starts,
 # 這不代表結果有問題（PoliticalDemocracy SEM 照樣和 lavaan 一致到 1e-8），所以不轉給使用者，
 # 只記次數（n_nan_eval）；結果可不可靠看最後的收斂碼與梯度。jaba_ml() 與加權估計共用
 outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = TRUE, caller = "jaba_ml") {
-  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), control)
+  # jaba 自己的選項（laplace_engine 等，見 R/louis.R）不傳給 nlminb
+  ctrl <- utils::modifyList(list(eval.max = 2000, iter.max = 1000, rel.tol = 1e-10), strip_jaba_control(control))
   n_nan_eval <- 0
   quiet_nan <- function(expr) {
     withCallingHandlers(expr, warning = function(w) {
@@ -1521,6 +1550,11 @@ print.jaba_fit <- function(x, ...) {
   cat(sprintf("%s %.6f, convergence %d, max |gradient| %.2g, %.2f s\n", label, x$nll, x$convergence,
     x$max_grad, x$sec_fit))
   describe_layers(x$model)
+  if (identical(x$laplace_engine, "louis")) {
+    li <- x$model$obj$jaba_louis
+    cat(sprintf(paste0("  Laplace layer: structured (Louis Hessian, adjoint gradient), %d blocks of up to %d ",
+      "elements; control = list(laplace_engine = \"tmb\") uses TMB\n"), li$n_block, li$block_size))
+  }
   if (is.finite(x$max_grad) && x$max_grad > 1e-3) {
     cat("  note: the gradient is not near 0, so this may not be the maximum. Common causes: a probability\n",
       "  estimated at 0 or 1, or a parameter running off to infinity. Check summary() and jaba_values().\n", sep = "")

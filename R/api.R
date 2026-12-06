@@ -70,7 +70,12 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
     lap_model <- model
     lap_model$sr_units <- frozen$sr_units
     lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
-    frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    # 結構化 Laplace 的物件：換求積中心就好，不另錄 TMB 磁帶（稠密的 Laplace 層錄起來很貴）
+    frozen$recentred <- if (is_louis(frozen$obj)) {
+      louis_recentred(lap_model, frozen$obj)
+    } else {
+      tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    }
     frozen$quad_tape <- lap_model$quad_tape
   }
   list(model = frozen, start = fit$par)
@@ -88,7 +93,11 @@ refreeze_adaptive <- function(model, par) {
   if (is.null(new_obj) || !is.finite(as.numeric(new_obj$fn(par)))) return(NULL)
   model$obj <- new_obj
   if (!is.null(model$recentred)) {
-    rc <- tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    rc <- if (is_louis(new_obj)) {
+      louis_recentred(lap_model, new_obj)
+    } else {
+      tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    }
     if (is.null(rc)) return(NULL)
     model$recentred <- rc
   }
@@ -397,6 +406,12 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
+    # tmbstan 要 TMB 的磁帶：Laplace 層一律用 TMB（R/louis.R 的物件不能給 tmbstan）
+    if (identical(control$laplace_engine, "louis")) {
+      stop("jaba_mcmc: method = \"stan\" needs TMB's tape; laplace_engine = \"louis\" cannot be used with it",
+        call. = FALSE)
+    }
+    control$laplace_engine <- "tmb"
     fz <- freeze_adaptive(model, control = control)
     model <- fz$model
     # 格點固定在 u 尺度的眾數（tmbstan 在無界尺度上抽樣），不是原尺度的眾數

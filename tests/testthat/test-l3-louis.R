@@ -1,0 +1,133 @@
+# 結構化 Laplace（R/louis.R）：函數值與梯度和 TMB 的 lse 物件相同，分派與 control 選項
+louis_2pl <- function(n = 80, n_item = 6, slope = c("item", "common"), seed = 11) {
+  slope <- match.arg(slope)
+  set.seed(seed)
+  a0 <- exp(rnorm(n_item, 0, 0.3))
+  b0 <- rnorm(n_item)
+  th <- rnorm(n)
+  person <- rep(seq_len(n), n_item)
+  item <- rep(seq_len(n_item), each = n)
+  y <- rbinom(n * n_item, 1, plogis(a0[item] * (th[person] - b0[item])))
+  dat <- list(y = y, person = person, item = item, n = n, n_item = n_item, N = length(y))
+  code <- if (slope == "item") {
+    quote({
+      for (r in 1:N) {
+        y[r] ~ dbern(ilogit(a[item[r]] * (theta[person[r]] - b[item[r]])))
+      }
+      for (p in 1:n) {
+        theta[p] ~ dnorm(0, sd = 1)
+      }
+      for (i in 1:n_item) {
+        a[i] ~ dlnorm(0, sdlog = 1)
+        b[i] ~ dnorm(mu_b, sd = sigma_b)
+      }
+      mu_b ~ dnorm(0, sd = 3)
+      sigma_b ~ dunif(0, 5)
+    })
+  } else {
+    quote({
+      for (r in 1:N) {
+        y[r] ~ dbern(ilogit(a * (theta[person[r]] - b[item[r]])))
+      }
+      for (p in 1:n) {
+        theta[p] ~ dnorm(0, sd = 1)
+      }
+      a ~ dlnorm(0, sdlog = 1)
+      for (i in 1:n_item) {
+        b[i] ~ dnorm(mu_b, sd = sigma_b)
+      }
+      mu_b ~ dnorm(0, sd = 3)
+      sigma_b ~ dunif(0, 5)
+    })
+  }
+  inits <- list(a = if (slope == "item") rep(1, n_item) else 1, b = rep(0, n_item), mu_b = 0, sigma_b = 1)
+  m <- jaba(code, data = dat, inits = inits, latent = list(quadrature = "theta", laplace = "b"))
+  m$sr_adaptive <- 8
+  m$sr_units <- sr_unit_info(m)
+  m
+}
+
+# adaptive_obj() 前半：Laplace 磁帶的眾數與 Hessian，θ 的位置
+louis_parts <- function(m, par = m$obj$par) {
+  lap <- m$obj
+  lap$fn(par)
+  lp <- eng_last_par(lap)
+  rnd <- eng_random_index(lap)
+  pos <- unlist(lapply(m$layers$sr, \(v) which(names(lp)[rnd] == v)))
+  list(m = m, par = par, q = m$sr_adaptive, lap = lap, lp = lp, hess = eng_inner_hessian(lap, lp),
+    start = eng_par_list(lap, par), pos = pos, mode = lp[rnd][pos])
+}
+
+test_that("louis gives TMB's objective and gradient (item slopes inside the blocks)", {
+  m <- louis_2pl()
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_tmb <- with(pp, adaptive_obj_atomic(m, par, q, lap, lp, hess, start, pos, mode, inline = TRUE))
+  o_lo <- with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode))
+  expect_identical(names(o_lo$par), names(o_tmb$par))
+  expect_equal(o_lo$jaba_louis$n_block, 6)
+  expect_equal(o_lo$jaba_louis$n_outer_in_blocks, 6)
+  set.seed(2)
+  for (p in list(pp$par, pp$par + rnorm(length(pp$par), 0, 0.15))) {
+    expect_equal(o_lo$fn(p), o_tmb$fn(p), tolerance = 1e-9, ignore_attr = TRUE)
+    expect_equal(as.vector(o_lo$gr(p)), as.vector(o_tmb$gr(p)), tolerance = 1e-7)
+  }
+  # parList：外層值與那裡的內層眾數
+  pl_lo <- o_lo$env$parList(pp$par)
+  o_tmb$fn(pp$par)
+  pl_tmb <- o_tmb$env$parList(pp$par, o_tmb$env$last.par)
+  expect_equal(as.vector(pl_lo$b), as.vector(pl_tmb$b), tolerance = 1e-6)
+  expect_equal(as.vector(pl_lo$a), as.vector(pl_tmb$a))
+})
+
+test_that("louis changes the quadrature centre without retaping", {
+  m <- louis_2pl()
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_lo <- with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode))
+  p2 <- pp$par + 0.2
+  pp2 <- louis_parts(m, p2)
+  o_new <- with(pp2, louis_obj(m, par, q, lap, lp, hess, start, pos, mode))
+  f_ref <- o_new$fn(p2)
+  f_old <- o_lo$fn(p2)
+  rc <- louis_recentred(m, o_lo)
+  expect_equal(rc$fn(p2), f_ref, tolerance = 1e-9)
+  # 換回原來的中心
+  expect_equal(o_lo$fn(p2), f_old, tolerance = 1e-12)
+})
+
+test_that("a slope shared by all blocks is not supported by louis", {
+  m <- louis_2pl(slope = "common")
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  expect_error(with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode)), "more than one Laplace block")
+  pp$m$laplace_engine <- "louis"
+  expect_error(with(pp, louis_dispatch(m, par, q, lap, lp, hess, start, pos, mode)), "cannot be used here")
+  pp$m$laplace_engine <- "auto"
+  expect_null(with(pp, louis_dispatch(m, par, q, lap, lp, hess, start, pos, mode)))
+})
+
+test_that("control checks laplace_engine and louis_max_block and keeps them from nlminb", {
+  expect_error(louis_control(list(laplace_engine = "stan")), "laplace_engine")
+  expect_error(louis_control(list(louis_max_block = 0)), "louis_max_block")
+  expect_equal(louis_control(list())$engine, "auto")
+  expect_equal(names(strip_jaba_control(list(rel.tol = 1e-8, laplace_engine = "tmb", louis_max_block = 3))), "rel.tol")
+  m <- louis_2pl()
+  m$quad_tape <- "lse"
+  m$louis_max_block <- 1L
+  pp <- louis_parts(m)
+  # 區塊只有 b[i] 一個元素，上限 1 仍然合格；a[i] 是外層，不算在上限裡
+  expect_true(louis_plan(m, pp$start, pp$lap, 1L)$ok)
+})
+
+test_that("jaba_ml gives the same fit with louis and TMB", {
+  m <- louis_2pl(n = 150)
+  fit_lo <- suppressWarnings(jaba_ml(m, control = list(laplace_engine = "louis")))
+  fit_tmb <- suppressWarnings(jaba_ml(m, control = list(laplace_engine = "tmb")))
+  expect_equal(fit_lo$laplace_engine, "louis")
+  expect_equal(fit_tmb$laplace_engine, "tmb")
+  expect_equal(fit_lo$nll, fit_tmb$nll, tolerance = 1e-8)
+  expect_equal(fit_lo$par, fit_tmb$par, tolerance = 1e-5)
+  expect_equal(sqrt(diag(vcov(fit_lo))), sqrt(diag(vcov(fit_tmb))), tolerance = 1e-5)
+  expect_output(print(fit_lo), "structured")
+})

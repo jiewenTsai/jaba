@@ -798,6 +798,9 @@ adaptive_obj <- function(model, par, q) {
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
   mode <- lp[rnd][pos]
   h_sr <- hess[pos, pos]
+  # 結構化 Laplace（R/louis.R）：control$laplace_engine 與 louis_max_block，見 louis_dispatch()
+  lo <- louis_dispatch(model, par, q, lap, lp, hess, start, pos, mode)
+  if (!is.null(lo)) return(lo)
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
@@ -1137,6 +1140,10 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從 adaptive 的配適結果重新開始（jaba_ml(fit$model, start = fit$par)）：fit$model$obj 是求積的目標函數，
   # 換回建模時的 Laplace 目標函數（每輪的中心要用它的眾數與曲率）
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
+  # Laplace 層的引擎（R/louis.R）：control 有給就換，沒給沿用模式上記的（從 fit$model 重新估計時）
+  lc <- louis_control(control)
+  if (!is.null(control$laplace_engine) || is.null(model$laplace_engine)) model$laplace_engine <- lc$engine
+  if (!is.null(control$louis_max_block) || is.null(model$louis_max_block)) model$louis_max_block <- lc$max_block
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查
@@ -1313,6 +1320,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   fit$adaptive_path <- ll_path
   fit$quad_memory_gb <- mem_gb
   fit$quad_tape <- model$quad_tape
+  fit$laplace_engine <- if (length(model$layers$random) == 0) NULL else if (is_louis(fit$model$obj)) "louis" else "tmb"
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
 }
