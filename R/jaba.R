@@ -263,10 +263,18 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
         stop(paste0("jaba: a list `latent` must be named by method: list(quadrature = ..., grid = ..., ",
           "laplace = ..., sum = ...) (or sr = fixed grid, random = Laplace, marginalize = sum)"), call. = FALSE)
       }
-      auto <- auto_layers(ir, names(data), unlist(latent, use.names = FALSE), bayes)
       user_all <- unlist(latent, use.names = FALSE)
+      auto <- auto_layers(ir, names(data), user_all, bayes, assigned = user_all)
       auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
-      if (!want_quad) auto$sr_adaptive <- NULL
+      if (!want_quad) {
+        auto$sr_adaptive <- NULL
+      } else {
+        # quadrature() 一律是適應性求積。以前自動分層把 3 維以上的單位交給 Laplace、沒給點數，使用者指定的
+        # quadrature() 就落到固定格點：格點展開進磁帶，summary() 在 3 維時耗盡記憶體（2026-12-06）
+        idx_sr <- lapply(stats::setNames(auto$sr, auto$sr), \(v) ir_est_elems(ir, v))
+        ul <- unit_labels(ir, auto$sr, auto$marginalize, idx_sr)
+        auto$sr_adaptive <- default_quad_points(max(tabulate(ul$elem_unit)))
+      }
     } else {
       auto <- auto_layers(ir, names(data), as.character(latent), bayes)
     }

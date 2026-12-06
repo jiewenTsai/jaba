@@ -59,7 +59,12 @@
 #'   `|> enumerate()` or `|> vi()`: an unknown, and how it is integrated out. The
 #'   usual split for psychometric models: person abilities by quadrature,
 #'   effects with much information (schools, raters) by Laplace, the rest in the
-#'   outer layer (ML or ELGM).
+#'   outer layer (ML or ELGM). `quadrature()` is adaptive Gauss-Hermite
+#'   quadrature for any number of correlated elements per unit; without
+#'   `points` it uses 10 per dimension for units of up to 3 dimensions, 7 for
+#'   4, and 4 from 5 on (at most about 5,000 points per unit up to 6
+#'   dimensions). `grid()` keeps a fixed grid: from 3 dimensions per unit it is
+#'   much slower, and standard errors come from differences of the gradient.
 #' * `x ~ dist(...) |> cut()`: modular (two-step) estimation. `x` is estimated
 #'   from the measurement part only, then fixed while the rest is estimated.
 #'   With `method = "ml"`, `cut(se =)` is `"corrected"` (default, two-step

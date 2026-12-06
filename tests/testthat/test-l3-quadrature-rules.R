@@ -71,11 +71,24 @@ test_that("summary() does not build the AD Hessian of a grid sum over 3-dimensio
     lmat = lmat, n = n, n_item = n_item, d = d)
   m <- jaba_model({
     b ~ normal(0, 5, dim = n_item)
-    theta ~ normal(0, 1, dim = c(n, d)) |> quadrature()
+    theta ~ normal(0, 1, dim = c(n, d)) |> grid()
     y ~ bernoulli(logit = inprod(lmat[item, ], theta[person, ]) - b[item])
   })
   fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
   expect_equal(fit$model$obj$jaba_sr_dim, 3)
   expect_null(ad_hessian(fit$model$obj, fit$par))
   expect_true(all(is.finite(sqrt(diag(vcov(fit))))))
+  # quadrature() 不給點數：3 維單位也走適應性求積（每維 10 點），不再落到固定格點，也不提醒「改用 Laplace」
+  m_q <- jaba_model({
+    b ~ normal(0, 5, dim = n_item)
+    theta ~ normal(0, 1, dim = c(n, d)) |> quadrature()
+    y ~ bernoulli(logit = inprod(lmat[item, ], theta[person, ]) - b[item])
+  })
+  expect_no_message(fit_q <- jaba(m_q, data = dat, method = "ml"), message = "Laplace")
+  expect_equal(fit_q$model$sr_adaptive, 10)
+  expect_equal(fit_q$opt$objective, fit$opt$objective, tolerance = 1e-5)
+})
+
+test_that("default_quad_points() keeps q^d at most 5,000 and above the Laplace rate class", {
+  expect_equal(vapply(1:7, default_quad_points, numeric(1)), c(10, 10, 10, 7, 4, 4, 4))
 })

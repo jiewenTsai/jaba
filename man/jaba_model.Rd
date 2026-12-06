@@ -27,7 +27,12 @@ the statements does not matter.
 \verb{|> enumerate()} or \verb{|> vi()}: an unknown, and how it is integrated out. The
 usual split for psychometric models: person abilities by quadrature,
 effects with much information (schools, raters) by Laplace, the rest in the
-outer layer (ML or ELGM).
+outer layer (ML or ELGM). \code{quadrature()} is adaptive Gauss-Hermite
+quadrature for any number of correlated elements per unit; without
+\code{points} it uses 10 per dimension for units of up to 3 dimensions, 7 for
+4, and 4 from 5 on (at most about 5,000 points per unit up to 6
+dimensions). \code{grid()} keeps a fixed grid: from 3 dimensions per unit it is
+much slower, and standard errors come from differences of the gradient.
 \item \code{x ~ dist(...) |> cut()}: modular (two-step) estimation. \code{x} is estimated
 from the measurement part only, then fixed while the rest is estimated.
 With \code{method = "ml"}, \code{cut(se =)} is \code{"corrected"} (default, two-step
