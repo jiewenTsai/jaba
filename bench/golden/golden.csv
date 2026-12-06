@@ -285,6 +285,19 @@
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",9,18,2538.04215513539,2539.91993046253
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",10,3,2530.05670268418,2530.52922478755
 "test-l4-cut.R","nested quadrature gives the per-school log-likelihoods of a three-layer model",1,9,2086.81029065338,2086.87818204747
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",1,5,371.088727149205,370.921834473979
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",2,2,322.660724911936,322.460123538737
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",3,6,371.088727149205,370.73916572424
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",4,2,322.660724911936,322.460123538737
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",5,2,322.660724911936,322.460123538737
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",6,2,322.660725120197,322.460133746997
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",7,2,322.660725103676,322.460113730476
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",8,2,322.660725114998,322.460133741799
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",9,2,322.660725108874,322.460113735674
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",10,2,322.660725113794,322.460133740594
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",11,2,322.660725110078,322.460113736879
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",12,2,322.660725111756,322.460133738557
+"test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",13,2,322.660725112116,322.460113738917
 "test-l4-dsl-counts-survival.R","beta_proportion matches glmmTMB beta_family",1,3,129.984547224745,127.207291548719
 "test-l4-dsl-counts-survival.R","latent class regression with categorical(logit =) and enumerate() matches poLCA",1,14,3074.63687230406,3072.23227640525
 "test-l4-dsl-counts-survival.R","negative_binomial matches glm.nb and glmmTMB nbinom2",1,3,803.357582268974,799.970249495169

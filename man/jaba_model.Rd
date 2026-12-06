@@ -36,7 +36,14 @@ corrected SEs), \code{"sandwich"} (stacked sandwich) or \code{"naive"}; see also
 steps can partly cancel: in a two-factor SEM simulation (\code{bench/modular}
 in the source) the corrected SEs were 11 to 24\% too large and the naive
 ones 4 to 11\% too large, while the sandwich was within 4\% (with 200 or 500
-persons; with few independent units the sandwich tends to be too small). With \code{method = "bayes"}, the cut posterior, with
+persons; with few independent units the sandwich tends to be too small).
+The measurement part gives each latent variable its own scale: with all
+loadings free, a standard normal for its marginal distribution, so a
+regression slope on it is in those units (a true slope of 0.4 between two
+unit-variance-residual factors comes out near 0.4 / sqrt(1 + 0.4^2)). To
+keep the units of a marker indicator, fix its loading first:
+\code{lambda ~ normal(0, 10, dim = J) |> fix(c(1, NA, NA, 1, NA, NA)) |> cut()},
+and give the latent variables free SDs. With \code{method = "bayes"}, the cut posterior, with
 \code{cut(draws =, feedback =, seed =)}.
 \item \code{x <- expression}: deterministic.
 }

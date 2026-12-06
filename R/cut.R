@@ -457,6 +457,8 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
   if (mods$se == "sandwich") {
     sandwich <- cut_sandwich_cov(mods, fit1, fit2, cross)
     cov_out <- sandwich$cov
+    # 原型（doc3 §3.2）：Mancl–DeRouen 的偏誤修正，先只算出來比較，不取代 cov_out
+    if (isTRUE(getOption("jaba.cut_md", FALSE))) sandwich$md <- cut_md_cov(mods, fit1, fit2, cr, sandwich)
   }
   # 修正後的共變異放進 fit$cov：summary()、vcov() 照常讀（同加權配適的三明治共變異）
   if (mods$se != "naive") fit2$cov <- unname(cov_out)
@@ -526,7 +528,7 @@ cut_corrected_cov <- function(mods, fit1, fit2, data, inits, run) {
   extra <- a %*% s11 %*% t(a)
   cov <- v2 + extra
   dimnames(cov) <- dimnames(v2)
-  list(cov = cov, cross = h21)
+  list(cov = cov, cross = h21, joint = joint, joint_par = par)
 }
 
 # 模組 1 的單位 → 第二步的單位（doc3 §4.4：兩步要在較粗的單位上對齊）。用潛在元素的名稱對應：
@@ -578,6 +580,55 @@ cut_sandwich_cov <- function(mods, fit1, fit2, h21) {
   cov <- stacked_sandwich(a11, a21, a22, crossprod(cbind(s1_full, s2)))
   dimnames(cov) <- list(names(fit2$par), names(fit2$par))
   list(cov = cov, r_i = crossprod(s2, s1_full), n_unit = um$n2, scores1 = s1_full, scores2 = s2)
+}
+
+# Mancl & DeRouen (2001) 偏誤修正的三明治，寫成參數空間的形式（doc3 §3.2）。
+# GEE 的 MD 把殘差換成 (I - H_bb)⁻¹ r_b，H_bb = D_b A⁻¹ D_b' V_b⁻¹。用 push-through 恆等式
+#   D' V⁻¹ (I - D A⁻¹ D' V⁻¹)⁻¹ = (I - A_b A⁻¹)⁻¹ D' V⁻¹，A_b = D_b' V_b⁻¹ D_b，
+# 等於把分數換成 (I - A_b A⁻¹)⁻¹ ψ_b = A (A - A_b)⁻¹ ψ_b，所以
+#   V_MD = A⁻¹ B_MD A⁻ᵀ = Σ_b d_b d_b'，d_b = (A - A_b)⁻¹ ψ_b
+# 也就是刪掉單位 b 的一步 jackknife 位移的平方和。對一般 M 估計量只要有逐單位的 A_b：這裡是堆疊的
+#   A_b = [[A₁₁_b, 0], [A₂₁_b, A₂₂_b]]，A₁₁_b 是模組 1 在單位 b 內的負對數概似 Hessian（模組 1 的單位先加總到
+# 第二步的單位），A₂₁_b、A₂₂_b 取自聯合模式（ψ 也當參數的第二步）的逐單位 Hessian
+cut_md_cov <- function(mods, fit1, fit2, cr, sandwich) {
+  um <- cut_unit_map(fit1, fit2)
+  # 模組 1 的單位先加總到第二步的單位再取 Hessian
+  sh1 <- unit_score_hessian(fit1$model, fit1$par, group = um$map)
+  jn <- names(cr$joint_par)
+  i_psi <- which(jn %in% mods$psi)
+  i_beta <- which(!jn %in% mods$psi)
+  # 聯合模式只要第二步參數（β）那幾列：A₂₁_b、A₂₂_b
+  sh2 <- unit_score_hessian(cr$joint, cr$joint_par, rows = i_beta)
+  if (sh1$n_unit > um$n2 || sh2$n_unit != um$n2) {
+    stop("jaba: cut(): the unit Hessians do not line up with the unit labels", call. = FALSE)
+  }
+  n1 <- names(fit1$par)
+  p1 <- length(n1)
+  i_psi1 <- which(n1 %in% mods$psi)
+  p2 <- length(i_beta)
+  a1_unit <- array(0, c(p1, p1, um$n2))
+  a1_unit[, , seq_len(sh1$n_unit)] <- sh1$hess
+  a11 <- solve(fit_cov(fit1)$cov)
+  a22 <- solve(fit_cov(fit2)$cov)
+  a21 <- matrix(0, p2, p1)
+  a21[, i_psi1] <- cr$cross
+  a_all <- rbind(cbind(a11, matrix(0, p1, p2)), cbind(a21, a22))
+  psi_mat <- cbind(sandwich$scores1, sandwich$scores2)
+  v <- matrix(0, p1 + p2, p1 + p2)
+  a_sum <- matrix(0, p1 + p2, p1 + p2)
+  for (b in seq_len(um$n2)) {
+    a21_b <- matrix(0, p2, p1)
+    a21_b[, i_psi1] <- sh2$hess[i_beta, i_psi, b]
+    a_b <- rbind(cbind(a1_unit[, , b], matrix(0, p1, p2)), cbind(a21_b, sh2$hess[i_beta, i_beta, b]))
+    a_sum <- a_sum + a_b
+    d_b <- solve(a_all - a_b, psi_mat[b, ])
+    v <- v + tcrossprod(d_b)
+  }
+  i2 <- p1 + seq_len(p2)
+  cov <- v[i2, i2, drop = FALSE]
+  dimnames(cov) <- list(names(fit2$par), names(fit2$par))
+  # 逐單位 Hessian 的總和應接近 A（差的是不屬於任何單位的部分與求積誤差）
+  list(cov = cov, a_rel_diff = max(abs(a_sum - a_all)) / max(abs(a_all)))
 }
 
 # 堆疊三明治 A⁻¹ B A⁻ᵀ 的第二步區塊；A = [[A₁₁, 0], [A₂₁, A₂₂]]。

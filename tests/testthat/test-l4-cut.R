@@ -252,6 +252,39 @@ test_that("nested quadrature gives the per-school log-likelihoods of a three-lay
   expect_equal(unname(fw$par), unname(fit$par), tolerance = 1e-3)
 })
 
+test_that("V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance", {
+  # doc3 §2 的 D：β̂(ψ) 對 ψ 線性化，Var = V₂ + J Σ₁₁ J'，J = dβ̂/dψ 用第二步在 ψ̂ ± h 重配的差分。
+  # 它等於 cut(se = "corrected") 的 V₂ + V₂ H₂₁ Σ₁₁ H₁₂ V₂（隱函數定理：J = -V₂ H₂₁），所以這裡檢查的是 H₂₁
+  dat <- cut_normal_toy()
+  m <- jaba_model({
+    b ~ normal(0, 10, dim = J) |> cut()
+    beta ~ normal(0, 10)
+    theta ~ normal(beta * x, 1, dim = n) |> laplace()
+    y ~ normal(theta[person] + b[item], 1)
+  })
+  fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
+  m2 <- jaba_model({
+    beta ~ normal(0, 10)
+    cut_loc_theta ~ normal(0, 5)
+    theta ~ normal(cut_loc_theta + beta * x, 1, dim = n) |> laplace()
+    y ~ normal(theta[person] + b[item], 1)
+  })
+  b_hat <- fit$modular$psi_hat$b
+  refit <- function(b) suppressMessages(jaba(m2, data = c(dat, list(b = b)), method = "ml"))$par[names(fit$par)]
+  expect_equal(refit(b_hat), fit$par, tolerance = 1e-5)
+  h <- 1e-4
+  jac <- vapply(seq_along(b_hat), \(j) {
+    e <- replace(numeric(length(b_hat)), j, h)
+    (refit(b_hat + e) - refit(b_hat - e)) / (2 * h)
+  }, numeric(length(fit$par)))
+  fit1 <- fit$modular$stage1
+  s11 <- vcov(fit1)[names(fit1$par) == "b", names(fit1$par) == "b"]
+  v_lap <- fit$modular$cov_naive + jac %*% s11 %*% t(jac)
+  expect_equal(unname(v_lap), unname(fit$modular$cov_corrected), tolerance = 1e-4)
+  # 位置參數確實多了第一步的變異（不是 0 對 0 的空檢查）
+  expect_gt(fit$modular$cov_corrected[1, 1], 1.3 * fit$modular$cov_naive[1, 1])
+})
+
 test_that("the stacked sandwich reduces to the corrected SE under the information equality", {
   set.seed(3)
   a11 <- crossprod(matrix(stats::rnorm(16), 4))
@@ -278,8 +311,14 @@ test_that("cut(se = \"sandwich\") matches the bootstrap of the two-step estimato
     eta2 ~ normal(beta * eta1, 1, dim = n) |> laplace()
     y ~ normal(nu[ind] + lambda[ind] * (f1[ind] * eta1[person] + f2[ind] * eta2[person]), sigma[ind])
   })
-  fit <- jaba(m, data = dat, method = "ml")
+  fit <- withr::with_options(list(jaba.cut_md = TRUE), jaba(m, data = dat, method = "ml"))
   se <- sqrt(diag(vcov(fit)))
+  # Mancl–DeRouen 修正（原型）：逐單位 Hessian 加總回到 A；301 人時修正很小，而且只會往上加
+  md <- fit$modular$sandwich$md
+  expect_lt(md$a_rel_diff, 0.01)
+  se_md <- sqrt(diag(md$cov))
+  expect_true(se_md[["beta"]] >= se[["beta"]])
+  expect_equal(se_md[["beta"]], se[["beta"]], tolerance = 0.02)
   # 對人重抽 2000 次、用 lavaan::sam(sam.method = "global") 重算 beta：SD 0.0848（MC 誤差 0.0013；
   # tmp/q4/c_boot_lavaan.R，2026-12-06）。jaba 的三明治 0.0863；修正 SE 0.0875；不修正 0.0720
   expect_equal(se[["beta"]], 0.0848, tolerance = 0.04)

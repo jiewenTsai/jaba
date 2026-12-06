@@ -1020,3 +1020,63 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
 }
+
+# 逐單位對數概似的磁帶（輸入外層參數，輸出 n_unit + 1：最後一個是不屬於任何單位的部分）。格點固定在 par
+# （求積近似下的逐單位邊際概似），所以它的 Jacobian 就是 jaba_casewise() 的 scores，再微分一次得逐單位 Hessian。
+# 三層巢套時用 nested_tape()（E63）。model 是建好的模式，par 是它的外層值
+unit_loglik_tape <- function(model, par, q = 7, max_points = 2000, caller = "unit_loglik_tape") {
+  model_lap <- model
+  if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
+  ns <- use_nested(model_lap, q, max_points)
+  if (!is.null(ns)) {
+    g <- nested_grid(model_lap, par, q, ns, max_points)
+    return(list(tape = nested_tape(g, par)$tape, n_unit = g$n_top))
+  }
+  g <- unit_grid(model_lap, par, q, max_points, caller)
+  n_unit <- g$n_unit
+  a_ref <- unit_post(g, par)$a_ref
+  inc <- is.finite(g$log_c)
+  lc0 <- ifelse(inc, g$log_c, 0)
+  tape <- RTMB::MakeTape(function(th) {
+    s <- 0
+    other <- 0
+    for (t in seq_len(g$n_t)) {
+      ll_t <- g$f_unit(g$build_pars(th, g$u_mat[, t]))
+      s <- s + inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
+      if (t == 1) other <- ll_t[n_unit + 1]
+    }
+    c(g$log_det + a_ref + log(s), other)
+  }, par)
+  list(tape = tape, n_unit = n_unit)
+}
+
+# 逐單位的分數（n_group × p）與負對數概似的 Hessian（p × p × n_group），格點固定在 par。
+# group（長度 n_unit，值 1..n_group）先把單位加總成群（例如學生加總到學校）再微分：二次微分的成本是
+# 輸出個數 × p 次反向掃描，600 人 × 7 個參數要 25 秒，加總成 30 校後約 1 秒
+# rows：只要 Hessian 的這些列（例如只要第二步參數的列），其他列留 NA，成本按比例降低
+unit_score_hessian <- function(model, par, group = NULL, rows = NULL, q = 7, max_points = 2000) {
+  ut <- unit_loglik_tape(model, par, q, max_points)
+  n_unit <- ut$n_unit
+  if (is.null(group)) group <- seq_len(n_unit)
+  if (length(group) != n_unit) stop("unit_score_hessian: `group` must have one value per unit", call. = FALSE)
+  n_group <- max(group)
+  members <- split(seq_len(n_unit), factor(group, levels = seq_len(n_group)))
+  tape <- if (n_group == n_unit && identical(as.integer(group), seq_len(n_unit))) ut$tape else {
+    RTMB::MakeTape(function(th) {
+      ll <- ut$tape(th)
+      out <- lapply(members, \(i) sum(ll[i]))
+      do.call(c, out)
+    }, par)
+  }
+  n_out <- if (identical(tape, ut$tape)) n_unit + 1 else n_group
+  p <- length(par)
+  if (is.null(rows)) rows <- seq_len(p)
+  scores <- tape$jacobian(par)
+  # jacfun() 的輸出是 Jacobian 依欄展開：第 (i, j) 元素在 i + (j - 1) * n_out；只對要的元素再微分一次
+  jf <- tape$jacfun()
+  keep <- as.vector(outer(seq_len(n_group), (rows - 1) * n_out, "+"))
+  j2 <- RTMB::MakeTape(function(th) jf(th)[keep], par)$jacobian(par)
+  hess <- array(NA_real_, c(p, p, n_group))
+  for (k in seq_along(rows)) hess[rows[k], , ] <- -t(j2[(k - 1) * n_group + seq_len(n_group), , drop = FALSE])
+  list(scores = scores[seq_len(n_group), , drop = FALSE], hess = hess, n_unit = n_group)
+}
