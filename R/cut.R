@@ -632,11 +632,14 @@ cut_md_cov <- function(mods, fit1, fit2, cr, sandwich) {
   psi_mat <- cbind(sandwich$scores1, sandwich$scores2)
   v <- matrix(0, p1 + p2, p1 + p2)
   a_sum <- matrix(0, p1 + p2, p1 + p2)
+  lev <- numeric(um$n2)
   for (b in seq_len(um$n2)) {
     a21_b <- matrix(0, p2, p1)
     a21_b[, i_psi1] <- sh2$hess[i_beta, i_psi, b]
     a_b <- rbind(cbind(a1_unit[, , b], matrix(0, p1, p2)), cbind(a21_b, sh2$hess[i_beta, i_beta, b]))
     a_sum <- a_sum + a_b
+    # 槓桿：A⁻¹ A_b 的最大特徵值（模）。接近 1 時 A - A_b 近奇異，修正爆大
+    lev[b] <- max(Mod(eigen(solve(a_all, a_b), only.values = TRUE)$values))
     d_b <- solve(a_all - a_b, psi_mat[b, ])
     v <- v + tcrossprod(d_b)
   }
@@ -644,7 +647,7 @@ cut_md_cov <- function(mods, fit1, fit2, cr, sandwich) {
   cov <- v[i2, i2, drop = FALSE]
   dimnames(cov) <- list(names(fit2$par), names(fit2$par))
   # 逐單位 Hessian 的總和應接近 A（差的是不屬於任何單位的部分與求積誤差）
-  list(cov = cov, a_rel_diff = max(abs(a_sum - a_all)) / max(abs(a_all)))
+  list(cov = cov, a_rel_diff = max(abs(a_sum - a_all)) / max(abs(a_all)), leverage = lev)
 }
 
 # 堆疊三明治 A⁻¹ B A⁻ᵀ 的第二步區塊；A = [[A₁₁, 0], [A₂₁, A₂₂]]。

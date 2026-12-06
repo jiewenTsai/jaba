@@ -2,7 +2,7 @@
 # 模式：多層 Rasch（同 test-l4-cut.R），學生巢套在學校，學校截距 u ~ N(gamma * z, tau)，難度 b 在模組 1 cut。
 # 三明治的單位是學校（doc3 §4.4），所以有效樣本數是學校數 G。
 # 條件：G = 10、20、40（每校 20 人，6 題）
-# 評估：gamma 與 log(tau) 的平均估計、實際 SD、naive／修正／三明治／MD（Mancl–DeRouen 修正的三明治）SE 的
+# 評估：gamma 與 tau 的平均估計、實際 SD、naive／修正／三明治／MD（Mancl–DeRouen 修正的三明治）SE 的
 #   平均 / 實際 SD、95% 覆蓋率
 #   （以真值，以及以估計平均為中心）。gamma 的真值 0.5；第一步只吸收位置與尺度，gamma 不受尺度慣例影響
 #   （theta 的 SD 在第一步自由估），所以以真值為中心也有意義
@@ -53,15 +53,15 @@ Analyse <- function(condition, dat, fixed_objects) {
     y ~ bernoulli(logit = theta[person] - b[item])
   })
   fit <- suppressMessages(jaba::jaba(m, data = dat, method = "ml"))
-  # tau 在估計尺度上是 log(tau)
+  # fit$par 與 vcov() 的 tau 都在自然尺度（2026-12-06 第一版誤當成 log(tau)，真值寫錯；結果檔的 ltau 欄其實是 tau）
   par <- fit$par
-  pick <- c("gamma", grep("tau", names(par), value = TRUE)[1])
+  pick <- c("gamma", "tau")
   se_of <- function(v) sqrt(diag(v))[pick]
   out <- c(est = par[pick], se_naive = se_of(fit$modular$cov_naive),
     se_corrected = se_of(fit$modular$cov_corrected), se_sandwich = se_of(fit$modular$sandwich$cov),
     se_md = se_of(vcov(fit)))
-  names(out) <- c("est_gamma", "est_ltau", "naive_gamma", "naive_ltau", "corrected_gamma", "corrected_ltau",
-    "sandwich_gamma", "sandwich_ltau", "md_gamma", "md_ltau")
+  names(out) <- c("est_gamma", "est_tau", "naive_gamma", "naive_tau", "corrected_gamma", "corrected_tau",
+    "sandwich_gamma", "sandwich_tau", "md_gamma", "md_tau")
   if (any(!is.finite(out))) stop("non-finite estimate or SE")
   out
 }
@@ -69,7 +69,7 @@ Analyse <- function(condition, dat, fixed_objects) {
 Summarise <- function(condition, results, fixed_objects) {
   r <- as.data.frame(results)
   z <- qnorm(0.975)
-  truth <- c(gamma = fixed_objects$gamma, ltau = log(fixed_objects$tau))
+  truth <- c(gamma = fixed_objects$gamma, tau = fixed_objects$tau)
   out <- c()
   for (p in names(truth)) {
     est <- r[[paste0("est_", p)]]
@@ -80,6 +80,8 @@ Summarise <- function(condition, results, fixed_objects) {
     for (s in c("naive", "corrected", "sandwich", "md")) {
       se <- r[[paste0(s, "_", p)]]
       out[paste0(p, "_ratio_", s)] <- mean(se) / emp_sd
+      # MD 在 G 小於堆疊參數個數時會有極端值（A - A_b 不正定），平均數被拉走，所以也報中位數
+      out[paste0(p, "_ratio_median_", s)] <- median(se) / emp_sd
       out[paste0(p, "_cover_", s)] <- mean(abs(est - truth[[p]]) <= z * se)
       out[paste0(p, "_cover_mean_", s)] <- mean(abs(est - centre) <= z * se)
     }
