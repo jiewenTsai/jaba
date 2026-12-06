@@ -1,7 +1,7 @@
 # 黃金值：測試組裡每個 jaba() 建的模式，記下目標函數在兩個點的值，改寫 IR（step 3）前後必須相同。
 #   Rscript bench/golden/golden.R record   # 寫 bench/golden/golden.csv
 #   Rscript bench/golden/golden.R check    # 和 golden.csv 比，印出不一致的模式
-#   也可用環境變數 GOLDEN_MODE=record|check 指定
+#   也可用環境變數 GOLDEN_MODE=record|check 指定；GOLDEN_CORES=4 平行跑（fork，Windows 上單核）
 # 從套件根目錄執行。鍵是「測試檔 / 測試名稱 / 這個測試裡第幾次呼叫 jaba()」，不用模式內容的雜湊：
 # step 3 會改 DSL 物件與參數名稱，內容雜湊會跟著變。兩個點：起始值，和逐元素的 1.01 * par + 0.01
 # （和參數的順序無關，step 3 可能改順序）。也記參數個數
@@ -72,10 +72,27 @@ set_jaba(wrapped)
 t0 <- proc.time()[["elapsed"]]
 rep <- testthat::MultiReporter$new(list(testthat::SilentReporter$new(), GoldenReporter$new()))
 
-res <- testthat::test_dir("tests/testthat", reporter = rep, stop_on_failure = FALSE, load_package = "none")
+# GOLDEN_CORES（預設 4）：測試檔分給幾個 fork 平行跑。每個測試開頭固定種子，所以結果和順序、分組無關
+n_cores <- as.integer(Sys.getenv("GOLDEN_CORES", "4"))
+test_files <- list.files("tests/testthat", pattern = "^test.*[.][rR]$", full.names = TRUE)
+# 大的檔案先跑，分配比較平均
+test_files <- test_files[order(file.size(test_files), decreasing = TRUE)]
+run_file <- function(path) {
+  gold$rows <- list()
+  res <- testthat::test_file(path, reporter = rep, stop_on_failure = FALSE, load_package = "none")
+  list(rows = gold$rows, res = as.data.frame(res))
+}
+parts <- if (n_cores > 1 && .Platform$OS.type == "unix") {
+  parallel::mclapply(test_files, run_file, mc.cores = n_cores, mc.preschedule = FALSE)
+} else {
+  lapply(test_files, run_file)
+}
+failed_fork <- vapply(parts, inherits, logical(1), "try-error")
+if (any(failed_fork)) stop("golden: these test files failed to run: ", paste(basename(test_files[failed_fork]), collapse = ", "))
 set_jaba(orig_jaba)
-cur <- do.call(rbind, gold$rows)
-res_df <- as.data.frame(res)
+cur <- do.call(rbind, unlist(lapply(parts, `[[`, "rows"), recursive = FALSE))
+cur <- cur[order(cur$file, cur$test, cur$call), ]
+res_df <- do.call(rbind, lapply(parts, `[[`, "res"))
 n_fail <- sum(res_df$failed > 0 | res_df$error)
 cat(sprintf("tests: %d blocks, %d failed or errored\n", nrow(res_df), n_fail))
 if (n_fail > 0) print(res_df[res_df$failed > 0 | res_df$error, c("file", "test")], row.names = FALSE)
