@@ -1080,18 +1080,18 @@ fit_cov <- function(object) {
   }
   # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
   at_b <- which(at_bound(object$par, model$lower, model$upper))
-  # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
-  edge <- setdiff(log_edge(model, object$par), at_b)
-  at_b <- sort(c(at_b, edge))
   boundary <- none
   ridge <- none
   collinear <- none
   h <- NULL
   sdr <- NULL
-  if (length(at_b) == 0) {
-    h <- outer_hessian(model$obj, object$par)
-    if (all(is.finite(h))) sdr <- cov_from_hessian(h)
-  }
+  # Hessian 先算：log_edge() 只探測曲率小的參數（見那裡）
+  if (length(at_b) == 0) h <- outer_hessian(model$obj, object$par)
+  # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
+  edge <- setdiff(log_edge(model, object$par, h = h), at_b)
+  if (length(edge) > 0) h <- NULL
+  at_b <- sort(c(at_b, edge))
+  if (length(at_b) == 0 && all(is.finite(h))) sdr <- cov_from_hessian(h)
   cov <- if (is.null(sdr)) matrix(NA_real_, n_par, n_par) else sdr$cov.fixed
   se <- suppressWarnings(sqrt(diag(cov)))
   bad_hessian <- !is.null(h) && !all(is.finite(h))
@@ -1114,9 +1114,15 @@ fit_cov <- function(object) {
 # 對數尺度的參數（log_par）跑到邊界：SD 或變異數的 MLE 是 0、精準度的 MLE 是無限大等。
 # 往兩端各走 15（約 3e6 倍）而 -logLik 幾乎不變（下降，或上升不到 0.01）：估計值實際上在邊界上
 # （隨機截距模式、組平均數已減掉：停在 log(tau) = -5.28，SE 3.69，之前沒有警告）
-log_edge <- function(model, par, step = 15, tol = 0.01) {
+# h（外層 Hessian，可為 NULL）：只探測對角曲率 h_kk < 1 的參數。理由：探測只動 x_k、其他固定，所以看的是
+# 條件曲率 h_kk。在 x_k 方向單峰時，若某一邊 15 單位外的上升 < tol，這一邊在 [0, 15] 上處處上升 < tol；
+# 二次近似在 t = 0.15 仍準時，0.5 h_kk t^2 < tol = 0.01 給 h_kk < 0.89。所以 h_kk ≥ 1 的參數不可能是平的邊，
+# 不必各走兩次目標函數（2PL 12 題、300 人：24 次 Laplace 目標函數 15 秒，每次 vcov() 都重算）。
+# h 不可用（NULL、非有限）時照舊全部探測
+log_edge <- function(model, par, step = 15, tol = 0.01, h = NULL) {
   if (isTRUE(model$bayes)) return(integer())
   idx <- which(names(model$obj$par) %in% model$layers$log_par)
+  if (!is.null(h) && all(is.finite(h))) idx <- idx[diag(h)[idx] < 1]
   if (length(idx) == 0) return(integer())
   # 適應性求積的格點固定在估計值的尺度上，SD 變成 1e-9 時格點對不上，目標函數爆掉：改用 Laplace 的目標函數
   obj <- if (!is.null(model$laplace_obj)) model$laplace_obj else model$obj
