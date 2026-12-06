@@ -278,12 +278,16 @@
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",2,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",3,21,5108.43260533752,5054.16157113356
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",4,3,2557.91823823249,2560.34949621361
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",5,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",6,3,2543.35215822789,2543.39135386111
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",7,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",8,3,2529.43976683516,2530.03344686163
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",5,18,5743.06563404637,5668.69327338364
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",6,3,2557.91823823249,2560.34949621361
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",7,21,5108.43260533752,5054.16157113356
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",8,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",9,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",10,3,2530.05670268418,2530.52922478755
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",10,3,2543.35215822789,2543.39135386111
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",11,18,2538.04215513539,2539.91993046253
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",12,3,2529.43976683516,2530.03344686163
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",13,18,2538.04215513539,2539.91993046253
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",14,3,2530.05670268418,2530.52922478755
 "test-l4-cut.R","nested quadrature gives the per-school log-likelihoods of a three-layer model",1,9,2086.81029065338,2086.87818204747
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",1,5,371.088727149205,370.921834473979
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",2,2,322.660724911936,322.460123538737

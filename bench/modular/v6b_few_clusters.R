@@ -41,10 +41,10 @@ Generate <- function(condition, fixed_objects) {
 
 Analyse <- function(condition, dat, fixed_objects) {
   if (nzchar(fixed_objects$lib)) .libPaths(c(fixed_objects$lib, .libPaths()))
-  # Mancl–DeRouen 修正（原型，doc3 §3.2）：放在 fit$modular$sandwich$md
-  options(jaba.cut_md = TRUE)
+  # cut(se = "md")：vcov() 是 Mancl–DeRouen 修正（doc3 §3.2b），未修正的三明治在 fit$modular$sandwich$cov。
+  # 2026-12-06 的 1000 次結果是用原型開關 options(jaba.cut_md = TRUE) 加 se = "sandwich" 跑的，數值相同
   m <- jaba::jaba_model({
-    b ~ normal(0, 5, dim = n_item) |> cut(se = "sandwich")
+    b ~ normal(0, 5, dim = n_item) |> cut(se = "md")
     gamma ~ normal(0, 5)
     tau ~ half_normal(2)
     sw ~ half_normal(2)
@@ -58,8 +58,8 @@ Analyse <- function(condition, dat, fixed_objects) {
   pick <- c("gamma", grep("tau", names(par), value = TRUE)[1])
   se_of <- function(v) sqrt(diag(v))[pick]
   out <- c(est = par[pick], se_naive = se_of(fit$modular$cov_naive),
-    se_corrected = se_of(fit$modular$cov_corrected), se_sandwich = se_of(vcov(fit)),
-    se_md = se_of(fit$modular$sandwich$md$cov))
+    se_corrected = se_of(fit$modular$cov_corrected), se_sandwich = se_of(fit$modular$sandwich$cov),
+    se_md = se_of(vcov(fit)))
   names(out) <- c("est_gamma", "est_ltau", "naive_gamma", "naive_ltau", "corrected_gamma", "corrected_ltau",
     "sandwich_gamma", "sandwich_ltau", "md_gamma", "md_ltau")
   if (any(!is.finite(out))) stop("non-finite estimate or SE")

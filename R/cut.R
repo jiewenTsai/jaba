@@ -2,7 +2,8 @@
 # 設計見讀書筆記 doc3（doc3_modular_design.md）§4。第一期只做兩步 ML（doc3 的 A、B）：
 #   第一步：從同一份模式碼切出測量模組（§4.2 的規則），估 ψ̂ 與它的共變異 Σ₁₁；
 #   第二步：ψ 移進 data，估其餘參數 β；
-#   SE：兩步修正 V₂ + V₂ H₂₁ Σ₁₁ H₁₂ V₂（cut(se = "corrected")，預設），或不修正（"naive"）。
+#   SE：兩步修正 V₂ + V₂ H₂₁ Σ₁₁ H₁₂ V₂（cut(se = "corrected")，預設）、堆疊三明治（"sandwich"，doc3 §3.2）、
+#   加上 Mancl–DeRouen 修正的三明治（"md"，doc3 §3.2b），或不修正（"naive"）。
 # 為什麼內部一定是兩步：兩步估計解 ∂ℓ₁/∂ψ = 0 與 ∂ℓ/∂β = 0。若有單一目標函數同時給出這兩條，
 # 交叉二階導數要對稱，即 ∂²ℓ/∂β∂ψ = 0（兩模組不耦合，cut 與完整模式本來就相同）。
 # 修正 SE 的式子：第二步的估計方程 g(β, ψ) = 0 對 ψ 微分得 dβ̂/dψ = −V₂ H₂₁（V₂ = H₂₂⁻¹），
@@ -268,9 +269,10 @@ cut_modules <- function(model, data, latent_arg = NULL) {
     if (length(vals) == 0) default else vals[[1]]
   }
   se <- setting("se", "corrected")
-  if (!is.character(se) || length(se) != 1 || !se %in% c("corrected", "sandwich", "naive")) {
+  if (!is.character(se) || length(se) != 1 || !se %in% c("corrected", "sandwich", "md", "naive")) {
     stop(paste0("jaba_model: cut(se =) is \"corrected\" (two-step corrected SE, the default), \"sandwich\" ",
-      "(stacked sandwich, also for the same data in both steps) or \"naive\""), call. = FALSE)
+      "(stacked sandwich, also for the same data in both steps), \"md\" (the sandwich with the ",
+      "Mancl-DeRouen correction for few units) or \"naive\""), call. = FALSE)
   }
   draws <- setting("draws", 50)
   if (!is.numeric(draws) || length(draws) != 1 || draws < 2) {
@@ -454,11 +456,14 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
     cov_out <- cr$cov
     cross <- cr$cross
   }
-  if (mods$se == "sandwich") {
+  if (mods$se %in% c("sandwich", "md")) {
     sandwich <- cut_sandwich_cov(mods, fit1, fit2, cross)
     cov_out <- sandwich$cov
-    # 原型（doc3 §3.2）：Mancl–DeRouen 的偏誤修正，先只算出來比較，不取代 cov_out
-    if (isTRUE(getOption("jaba.cut_md", FALSE))) sandwich$md <- cut_md_cov(mods, fit1, fit2, cr, sandwich)
+  }
+  if (mods$se == "md") {
+    # Mancl–DeRouen 的偏誤修正（doc3 §3.2b）；未修正的三明治留在 sandwich$cov
+    sandwich$md <- cut_md_cov(mods, fit1, fit2, cr, sandwich)
+    cov_out <- sandwich$md$cov
   }
   # 修正後的共變異放進 fit$cov：summary()、vcov() 照常讀（同加權配適的三明治共變異）
   if (mods$se != "naive") fit2$cov <- unname(cov_out)
@@ -470,18 +475,29 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
   fit2
 }
 
+# 第一步替潛在變數加了尺度參數時，提示保留 marker 指標單位的寫法（R/dsl.R 的 jaba_model 說明）
+cut_marker_note <- function(added) {
+  if (!any(startsWith(added, "cut_scale_"))) return(invisible())
+  cat(paste0("  structural parameters on these latent variables are in the units stage 1 set; to keep the units ",
+    "of a marker indicator, fix its loading before cut(), e.g. `|> fix(c(1, NA, NA)) |> cut()`, ",
+    "and give the latent variable a free SD\n"))
+  invisible()
+}
+
 #' @export
 print.jaba_cut <- function(x, ...) {
   md <- x$modular
   se_txt <- switch(md$se, corrected = "two-step corrected SEs",
     sandwich = "stacked sandwich SEs (stage-1 uncertainty and the same data in both steps)",
+    md = "stacked sandwich SEs with the Mancl-DeRouen correction for few units",
     "naive SEs (stage-1 uncertainty ignored)")
   cat(sprintf("jaba cut() fit: %s estimated from the measurement module only, then fixed; %s\n",
     paste(md$psi, collapse = ", "), se_txt))
   if (length(md$added) > 0) {
     cat(sprintf("  added by jaba for the scale set in stage 1: %s\n", paste(md$added, collapse = ", ")))
+    cut_marker_note(md$added)
   }
-  if (!is.null(md$sandwich)) {
+  if (!is.null(md$sandwich) && md$se == "sandwich") {
     # 群集少時外積估的 B 偏小（多層 Rasch 30 校：三明治 0.066 對修正 0.084，doc3 §6 風險 6）
     sw <- md$sandwich
     cat(sprintf(paste0("  sandwich from %d units for %d parameters in both steps; with few units it tends to be ",
@@ -824,6 +840,7 @@ print.jaba_cut_bayes <- function(x, digits = 4, ...) {
   cat(sprintf("  %d stage-1 draws x %d stage-2 draws each\n", md$n_draw, md$n_within))
   if (length(md$added) > 0) {
     cat(sprintf("  added by jaba for the scale set in stage 1: %s\n", paste(md$added, collapse = ", ")))
+    cut_marker_note(md$added)
   }
   NextMethod()
   sh <- md$between_share

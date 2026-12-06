@@ -311,14 +311,29 @@ test_that("cut(se = \"sandwich\") matches the bootstrap of the two-step estimato
     eta2 ~ normal(beta * eta1, 1, dim = n) |> laplace()
     y ~ normal(nu[ind] + lambda[ind] * (f1[ind] * eta1[person] + f2[ind] * eta2[person]), sigma[ind])
   })
-  fit <- withr::with_options(list(jaba.cut_md = TRUE), jaba(m, data = dat, method = "ml"))
+  fit <- jaba(m, data = dat, method = "ml")
   se <- sqrt(diag(vcov(fit)))
-  # Mancl–DeRouen 修正（原型）：逐單位 Hessian 加總回到 A；301 人時修正很小，而且只會往上加
-  md <- fit$modular$sandwich$md
+  # cut(se = "md")：Mancl–DeRouen 修正。逐單位 Hessian 加總回到 A；301 人時修正很小，而且只會往上加
+  m_md <- jaba_model({
+    nu ~ normal(0, 10, dim = n_ind) |> cut(se = "md")
+    lambda ~ normal(0, 10, dim = n_ind) |> cut()
+    sigma ~ half_normal(10, dim = n_ind) |> cut()
+    beta ~ normal(0, 10)
+    eta1 ~ normal(0, 1, dim = n) |> laplace()
+    eta2 ~ normal(beta * eta1, 1, dim = n) |> laplace()
+    y ~ normal(nu[ind] + lambda[ind] * (f1[ind] * eta1[person] + f2[ind] * eta2[person]), sigma[ind])
+  })
+  fit_md <- jaba(m_md, data = dat, method = "ml")
+  md <- fit_md$modular$sandwich$md
   expect_lt(md$a_rel_diff, 0.01)
-  se_md <- sqrt(diag(md$cov))
+  se_md <- sqrt(diag(vcov(fit_md)))
+  expect_equal(se_md, sqrt(diag(md$cov)))
+  expect_equal(sqrt(diag(fit_md$modular$sandwich$cov)), se)
   expect_true(se_md[["beta"]] >= se[["beta"]])
   expect_equal(se_md[["beta"]], se[["beta"]], tolerance = 0.02)
+  out <- paste(capture.output(print(fit_md)), collapse = "\n")
+  expect_match(out, "Mancl-DeRouen")
+  expect_match(out, "marker indicator")
   # 對人重抽 2000 次、用 lavaan::sam(sam.method = "global") 重算 beta：SD 0.0848（MC 誤差 0.0013；
   # tmp/q4/c_boot_lavaan.R，2026-12-06）。jaba 的三明治 0.0863；修正 SE 0.0875；不修正 0.0720
   expect_equal(se[["beta"]], 0.0848, tolerance = 0.04)

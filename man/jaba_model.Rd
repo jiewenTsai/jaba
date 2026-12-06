@@ -31,12 +31,15 @@ outer layer (ML or ELGM).
 \item \code{x ~ dist(...) |> cut()}: modular (two-step) estimation. \code{x} is estimated
 from the measurement part only, then fixed while the rest is estimated.
 With \code{method = "ml"}, \code{cut(se =)} is \code{"corrected"} (default, two-step
-corrected SEs), \code{"sandwich"} (stacked sandwich) or \code{"naive"}; see also
-\code{\link[=jaba_pbmi]{jaba_pbmi()}}. Both steps use the same data, so the errors of the two
+corrected SEs), \code{"sandwich"} (stacked sandwich), \code{"md"} (the sandwich with
+the Mancl and DeRouen (2001) bias correction, for few independent units)
+or \code{"naive"}; see also \code{\link[=jaba_pbmi]{jaba_pbmi()}}. Both steps use the same data, so the errors of the two
 steps can partly cancel: in a two-factor SEM simulation (\code{bench/modular}
 in the source) the corrected SEs were 11 to 24\% too large and the naive
 ones 4 to 11\% too large, while the sandwich was within 4\% (with 200 or 500
-persons; with few independent units the sandwich tends to be too small).
+persons; with few independent units the sandwich tends to be too small,
+which \code{"md"} corrects: with 30 schools, sandwich 0.066, \code{"md"} 0.075,
+\code{\link[=jaba_pbmi]{jaba_pbmi()}} 0.074; it takes about twice as long as \code{"sandwich"}).
 The measurement part gives each latent variable its own scale: with all
 loadings free, a standard normal for its marginal distribution, so a
 regression slope on it is in those units (a true slope of 0.4 between two

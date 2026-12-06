@@ -16,7 +16,7 @@
 #   dim 省略是一個，單變量分配可給 dim = c(n, k)
 # - x ~ 分配(...) |> quadrature(points =)／grid(nodes =)／laplace()／enumerate()／vi()：未知數，並指定怎麼積掉
 # - x ~ 分配(...) |> cut(se =)：模組化估計（cut.R）。x 只由測量模組決定，內部分兩步：先估 x，再固定 x 估其餘參數；
-#   method = "ml"：se = "corrected"（預設，兩步修正 SE）、"sandwich"（堆疊三明治）或 "naive"；
+#   method = "ml"：se = "corrected"（預設，兩步修正 SE）、"sandwich"（堆疊三明治）、"md"（三明治加 Mancl–DeRouen 修正）或 "naive"；
 #   method = "bayes"：cut 後驗，cut(draws =, feedback =, seed =)
 # - x <- 式子：決定性
 # 不能寫 for 迴圈：每個敘述是向量化的。n 列的敘述翻成 for (i in 1:n)，
@@ -63,12 +63,15 @@
 #' * `x ~ dist(...) |> cut()`: modular (two-step) estimation. `x` is estimated
 #'   from the measurement part only, then fixed while the rest is estimated.
 #'   With `method = "ml"`, `cut(se =)` is `"corrected"` (default, two-step
-#'   corrected SEs), `"sandwich"` (stacked sandwich) or `"naive"`; see also
-#'   [jaba_pbmi()]. Both steps use the same data, so the errors of the two
+#'   corrected SEs), `"sandwich"` (stacked sandwich), `"md"` (the sandwich with
+#'   the Mancl and DeRouen (2001) bias correction, for few independent units)
+#'   or `"naive"`; see also [jaba_pbmi()]. Both steps use the same data, so the errors of the two
 #'   steps can partly cancel: in a two-factor SEM simulation (`bench/modular`
 #'   in the source) the corrected SEs were 11 to 24% too large and the naive
 #'   ones 4 to 11% too large, while the sandwich was within 4% (with 200 or 500
-#'   persons; with few independent units the sandwich tends to be too small).
+#'   persons; with few independent units the sandwich tends to be too small,
+#'   which `"md"` corrects: with 30 schools, sandwich 0.066, `"md"` 0.075,
+#'   [jaba_pbmi()] 0.074; it takes about twice as long as `"sandwich"`).
 #'   The measurement part gives each latent variable its own scale: with all
 #'   loadings free, a standard normal for its marginal distribution, so a
 #'   regression slope on it is in those units (a true slope of 0.4 between two
