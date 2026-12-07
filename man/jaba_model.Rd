@@ -57,7 +57,12 @@ regression slope on it is in those units (a true slope of 0.4 between two
 unit-variance-residual factors comes out near 0.4 / sqrt(1 + 0.4^2)). To
 keep the units of a marker indicator, fix its loading first:
 \code{lambda ~ normal(0, 10, dim = J) |> fix(c(1, NA, NA, 1, NA, NA)) |> cut()},
-and give the latent variables free SDs. With \code{method = "bayes"}, the cut posterior, with
+and give the latent variables free SDs. Do not cut the model of a
+covariate whose missing values depend on the outcome: the cut parameters
+then come from the observed covariate values alone, and the regression
+coefficients stay biased as n grows (in a simulation with n = 5000, a
+slope bias of -0.012, about 0.70 SD; with missing completely at random
+there was no bias). With \code{method = "bayes"}, the cut posterior, with
 \code{cut(draws =, feedback =, seed =)}.
 \item \code{x <- expression}: deterministic.
 }

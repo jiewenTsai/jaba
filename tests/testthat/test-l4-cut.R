@@ -211,6 +211,18 @@ test_that("cut() in BUGS code gives the same fit as the embedded syntax", {
     }
   })
   expect_error(jaba(code_part, data = dat, method = "ml"), "wrapped in cut\\(\\) at some uses")
+  # cut 的參數沒有自己的分配：以前是 R 內部錯誤「missing value where TRUE/FALSE needed」（jaba.torch 研究組回報）
+  # 內嵌語法不會遇到：|> cut() 接在敘述上
+  code_noprior <- quote({
+    for (i in 1:n_x) {
+      x[i] ~ dnorm(cut(mx), sd = cut(sx))
+      y[i] ~ dnorm(b0 + b1 * x[i], sd = s)
+    }
+  })
+  set.seed(3)
+  x <- rnorm(40)
+  dat_np <- list(x = x, y = 0.5 * x + rnorm(40), n_x = 40)
+  expect_error(jaba(code_noprior, data = dat_np, method = "ml"), "`mx` is wrapped in cut\\(\\) but has no distribution")
 })
 
 # ---- 第三期：巢狀求積的逐學校對數概似（doc2 E63）、堆疊三明治 SE（C）、PBMI（G）----

@@ -297,6 +297,14 @@ cut_modules <- function(model, data, latent_arg = NULL) {
   } else {
     vapply(wrap_names, \(w) any(w %in% integ), logical(1))
   }
+  # BUGS 碼的 cut(mx) 只是包住使用處：mx 沒有自己的分配時，下面按名稱取值會拿到 NA（內嵌語法的 |> cut()
+  # 接在敘述上，ψ 一定有敘述）
+  no_decl <- setdiff(psi, name_of[vapply(stmts, \(s) identical(s[[1]], as.name("~")), logical(1))])
+  if (length(no_decl) > 0) {
+    stop(sprintf(paste0("jaba: `%s` is wrapped in cut() but has no distribution of its own; declare one, for ",
+      "example `%s ~ dnorm(0, sd = 10)`, so that it can be estimated in the first step"), no_decl[1], no_decl[1]),
+      call. = FALSE)
+  }
   if (any(is_latent_marked[psi])) {
     stop(sprintf("jaba_model: `%s` is integrated out, so it cannot be cut; cut() is for parameters such as item parameters",
       psi[is_latent_marked[psi]][1]), call. = FALSE)
