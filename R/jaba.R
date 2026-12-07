@@ -520,6 +520,17 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   `"auto"` uses it when the Laplace layer has at least 20 elements, is
 #'   dense after the quadrature variables are integrated out, and meets these
 #'   conditions; otherwise TMB. `jaba_mcmc(method = "stan")` always uses TMB.
+#'
+#'   `backend` chooses what computes the core of `"louis"` (the per-row
+#'   derivatives, the Louis Hessian and the adjoint gradient): `"rtmb"`
+#'   (default) or `"anvl"`, which compiles it with XLA through the anvl
+#'   package. anvl is optional: install it with [jaba_install_anvl()].
+#'   `"anvl"` implies `laplace_engine = "louis"`. It covers models with one
+#'   quadrature variable, identity transforms, outer parameters outside the
+#'   Laplace blocks, and the densities normal, `bernoulli(logit = )`,
+#'   `partial_credit()` and the categorical logit; other models stop with a
+#'   message. Each number of quadrature points is compiled once per model
+#'   (a few seconds to a minute), so it pays off for large models.
 #' @return An object of class `jaba_fit`, a list with, among others: `par`
 #'   (estimates on the estimation scale; `coef()` labels them), `nll`
 #'   (-logLik at the estimate), `convergence` (0 when `nlminb()` reported
@@ -712,6 +723,7 @@ warn_identical_classes <- function(fit) {
 
 # 一次估計（jaba_ml 的本體）
 ml_one <- function(model, start, control, check_grid, weights) {
+  anvl_check_model(model, control)
   if (!is.null(weights)) return(weighted_ml(model, weights, start = start, control = control))
   if (identical(model$source$type, "blavaan") && length(model$source$rho_tab) > 0 && is.null(start)) {
     return(blavaan_two_stage(model, control = control))

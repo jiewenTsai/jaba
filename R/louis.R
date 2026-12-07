@@ -31,11 +31,18 @@ louis_control <- function(control) {
     stop("control$laplace_is must be a number of draws (0 = no correction)", call. = FALSE)
   }
   if (n_is > 0 && n_is < 20) stop("control$laplace_is: use at least 20 draws (400 is a usual choice)", call. = FALSE)
-  list(engine = engine, max_block = as.integer(max_block), n_is = 4L * as.integer(ceiling(n_is / 4)))
+  # 結構化 Laplace 核心的計算後端（R/anvl.R）：預設 RTMB，"anvl" 是選配
+  backend <- control$backend %||% "rtmb"
+  if (!is.character(backend) || length(backend) != 1 || !backend %in% c("rtmb", "anvl")) {
+    stop("control$backend must be \"rtmb\" or \"anvl\"", call. = FALSE)
+  }
+  if (backend == "anvl" && engine == "tmb") anvl_stop("laplace_engine = \"tmb\" was asked for")
+  if (backend == "anvl" && n_is > 0) anvl_stop("control$laplace_is was asked for")
+  list(engine = engine, max_block = as.integer(max_block), n_is = 4L * as.integer(ceiling(n_is / 4)), backend = backend)
 }
 
 # jaba 自己的 control 選項：傳給 nlminb 之前拿掉
-jaba_control_names <- c("laplace_engine", "louis_max_block", "laplace_is")
+jaba_control_names <- c("laplace_engine", "louis_max_block", "laplace_is", "backend")
 strip_jaba_control <- function(control) control[setdiff(names(control), jaba_control_names)]
 
 # 結構檢查與列單位的配置。回傳 list(ok, why, ...)；ok = FALSE 時 why 說明原因
@@ -203,7 +210,9 @@ le_getter <- function(le, nm) {
 
 # 結構化 Laplace 的目標函數物件（取代 adaptive_obj_atomic(inline = TRUE) 的 TMB 物件）。
 # 介面和 jaba 用到的 TMB 物件部分相同：fn、gr、par、env（parList、map、random = integer(0)）
-louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block = 12, plan = NULL) {
+louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block = 12, plan = NULL, backend = "rtmb") {
+  # backend = "anvl"：核心（eval_x、hess_xl、gr）由 anvl 算（R/anvl.R），不錄逐列的 RTMB 磁帶
+  anvl <- identical(backend, "anvl")
   lay <- model$layers
   sr <- lay$sr
   if (is.null(plan)) plan <- louis_plan(model, start, lap, max_block)
@@ -266,7 +275,11 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   bl <- louis_blocks(plan, f_full, unpack, x_now, u_mat[, 1])
   if (!bl$ok) stop("louis: ", bl$why, call. = FALSE)
   # 磁帶上的列：共用格點時是相同列的代表（n_tp 個），uid 把完整的列對到代表；否則就是所有列
-  dd <- if (shared && !isFALSE(getOption("jaba.louis_dedup"))) louis_dedup(model, plan, f_full, unpack, x_now, u_mat)
+  if (anvl && shared) anvl_stop("options(jaba.louis_shared) is set")
+  if (anvl && length(bl$phi_l) > 0) anvl_stop("outer parameters enter the Laplace blocks")
+  dd <- if (shared && !anvl && !isFALSE(getOption("jaba.louis_dedup"))) {
+    louis_dedup(model, plan, f_full, unpack, x_now, u_mat)
+  }
   uid <- if (is.null(dd)) seq_len(n_lse) else dd$uid
   n_tp <- max(uid)
   f_rows <- if (is.null(dd)) f_full else dd$f
@@ -311,9 +324,12 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     f_rows(unpack(x, u))[seq_len(n_tp)]
   }
   z0 <- numeric(n_cc)
-  tp_l <- RTMB::MakeTape(f_loc, z0)
-  tp_j <- tp_l$jacfun()
-  tp_h <- tp_j$jacfun()
+  # anvl：逐列的磁帶（tp_l、tp_j、tp_h、tp_wh、t2）都不錄，只錄下面 o 的磁帶
+  if (!anvl) {
+    tp_l <- RTMB::MakeTape(f_loc, z0)
+    tp_j <- tp_l$jacfun()
+    tp_h <- tp_j$jacfun()
+  }
   # t2 = ∇ Σ_r tr(Ω_r S_r)：每列一個輸出，對 z 再微分一次（逐列，因為各區塊共用 z）。
   # 錄這條磁帶最貴（1000 × 30 約 23 秒），第一次算梯度時才錄
   gt <- new.env(parent = emptyenv())
@@ -353,7 +369,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     w <- RTMB::DataEval(le_getter(le, "w"), y[1])
     sum(w * f_rows(unpack(x, u))[seq_len(n_tp)])
   }
-  tp_wh <- RTMB::MakeTape(f_w, x_now[xl])$jacfun()$jacfun(sparse = TRUE)
+  if (!anvl) tp_wh <- RTMB::MakeTape(f_w, x_now[xl])$jacfun()$jacfun(sparse = TRUE)
 
   inc <- is.finite(log_c)
   lc0 <- ifelse(inc, log_c, -Inf)
@@ -362,7 +378,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # D 的每個非零位置（節點 t、列 r、區塊內座標 cc）先算好：d_dst 是 D 的線性索引，d_src 是磁帶輸出
   # （代表列 × cc × 節點的陣列）的線性索引，每次求值一次指定。每個 (單位, 節點) 列裡同一欄只有一列寫入
   n_dr <- n_unit * n_t
-  d_idx <- lapply(seq_len(n_cc), \(cc) {
+  d_idx <- if (!anvl) lapply(seq_len(n_cc), \(cc) {
     r <- rows_c[[cc]]
     tt <- rep(seq_len(n_t), each = length(r))
     list(dst = rep(ru_p[r], n_t) + (tt - 1) * n_unit + (rep(cmap[r, cc], n_t) - 1) * n_dr,
@@ -434,6 +450,19 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     o_h <- matrix(tp_oh(ev$x), n_x, n_x)
     h <- -h_bd - crossprod(sqrt(ev$pi_v) * ev$dc) - o_h[xl, xl]
     list(h = (h + t(h)) / 2, o_h = o_h)
+  }
+  # anvl 的核心：J、ψ 梯度、π 與 Louis Hessian（含 o 的項）在 XLA 上算；o 的 Hessian 仍取自 RTMB 的 tp_oh
+  # （predict_psi() 要外層那幾列）。中心（u_mat、lc0、log_det_u）每次呼叫時讀，換中心不重新編譯
+  if (anvl) {
+    nm_fixed <- setdiff(nm_other, plan$rnd)
+    x_slices <- lapply(stats::setNames(nm_fixed, nm_fixed), \(v) {
+      j <- match(v, nm_other)
+      off[j] + seq_len(len[[j]])
+    })
+    ac <- anvl_louis(model, plan, n_t, function() list(u_mat = u_mat, lc0 = lc0, log_det_u = log_det_u), x_slices,
+      psi_x, n_x)
+    eval_x <- ac$eval_x
+    hess_xl <- function(ev) list(h = ac$hess_psi(ev$x), o_h = matrix(tp_oh(ev$x), n_x, n_x))
   }
 
   memo <- new.env(parent = emptyenv())
@@ -675,6 +704,15 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     g_par <- as.vector(rowsum(g_x[sel], ex$idx[sel], reorder = TRUE))
     matrix(g_par, 1)
   }
+  if (anvl) {
+    gr <- function(p = obj$par) {
+      st <- inner(p)
+      if (!st$ok) return(matrix(NaN, 1, length(p)))
+      g_x <- ac$grad_x(st$ev$x)
+      sel <- ex$idx > 0
+      matrix(as.vector(rowsum(g_x[sel], ex$idx[sel], reorder = TRUE)), 1)
+    }
+  }
   # ψ 層 Laplace 的重要性抽樣修正（jaba_elgm(control = list(laplace_is = M))；原型 E19、E21、E23–E25）。
   # 在外層值 p、目前的 θ 中心：log ∫ exp(−J(ψ)) dψ = Laplace + c，c = log mean_m exp(−J(ψ_m) + J(ψ̂) + |ε_m|²/2)，
   # ψ_m = ψ̂ + δ + H⁻¹ᐟ² ε_m（提議分配 N(ψ̂ + δ, H⁻¹)；Kuk 1999；Skaug & Fournier 2006 式 13、14）。
@@ -760,6 +798,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     lm <- log_mean_w(lw)
     list(c = lm$c, ess = lm$ess, ess_blk = min(ess_blk))
   }
+  if (anvl) is_corr <- function(p, eps_blk, eps_full) anvl_stop("control$laplace_is was asked for")
   env <- new.env()
   env$map <- plan$map[setdiff(names(plan$map), sr)]
   env$random <- integer(0)
@@ -862,7 +901,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     centre = function() cur_centre, set_centre = set_centre,
     jaba_louis = list(n_block = plan$n_blk,
       block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse,
-      n_tape_rows = n_tp, shared_q = if (shared) q))
+      n_tape_rows = n_tp, shared_q = if (shared) q, backend = backend))
   obj$fn(par)
   obj
 }
@@ -905,9 +944,12 @@ louis_warmup <- function(obj, p, lower = -Inf, upper = Inf, max_burst = 10L, ste
 # 200 人 5 題：15 個元素 TMB 0.05 秒、louis 0.25 秒一次 fn + gr；30 個元素 TMB 1.2 秒、louis 0.3 秒）
 louis_dispatch <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   engine <- model$laplace_engine %||% "auto"
+  backend <- model$louis_backend %||% "rtmb"
+  if (backend == "anvl") engine <- "louis"
   if (engine == "tmb") return(NULL)
   forced <- engine == "louis"
   why_not <- function(why) {
+    if (backend == "anvl") anvl_stop(why)
     if (forced) stop("jaba: laplace_engine = \"louis\" cannot be used here: ", why, call. = FALSE)
     NULL
   }
@@ -922,6 +964,8 @@ louis_dispatch <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   }
   plan <- louis_plan(model, start, lap, model$louis_max_block %||% 12L)
   if (!plan$ok) return(why_not(plan$why))
+  # anvl 的錯誤（不支援、沒安裝）照原樣停下，不退回 TMB
+  if (backend == "anvl") return(louis_obj(model, par, q, lap, lp, hess, start, pos, mode, plan = plan, backend = "anvl"))
   tryCatch(louis_obj(model, par, q, lap, lp, hess, start, pos, mode, plan = plan), error = function(e) {
     why_not(sub("^louis: ", "", conditionMessage(e)))
   })

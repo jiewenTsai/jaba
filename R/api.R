@@ -58,6 +58,7 @@ as_bayes <- function(model, caller) {
 # AGHQ 的節點、MH 的每一步與 SIR 的提案都用它求值（outer_ff()）。固定在眾數的格點離眾數遠時會失準。
 # 這樣 ML 與貝氏用同一種內層積分，不會改成 Laplace
 freeze_adaptive <- function(model, start = NULL, control = list()) {
+  anvl_check_model(model, control)
   if (is.null(model$sr_adaptive)) return(list(model = model, start = start))
   fit <- adaptive_ml(model, start = start, control = control)
   frozen <- fit$model
@@ -429,9 +430,9 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
     # tmbstan 要 TMB 的磁帶：Laplace 層一律用 TMB（R/louis.R 的物件不能給 tmbstan）
-    if (identical(control$laplace_engine, "louis")) {
-      stop("jaba_mcmc: method = \"stan\" needs TMB's tape; laplace_engine = \"louis\" cannot be used with it",
-        call. = FALSE)
+    if (identical(control$laplace_engine, "louis") || identical(control$backend, "anvl")) {
+      stop("jaba_mcmc: method = \"stan\" needs TMB's tape; laplace_engine = \"louis\" and backend = \"anvl\" ",
+        "cannot be used with it", call. = FALSE)
     }
     control$laplace_engine <- "tmb"
     fz <- freeze_adaptive(model, control = control)

@@ -28,6 +28,8 @@ Imports:
     utils
 Suggests:
     aghq,
+    anvl,
+    pjrt,
     coda,
     mvQuad,
     tmbstan,

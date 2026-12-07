@@ -1156,6 +1156,12 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   lc <- louis_control(control)
   if (!is.null(control$laplace_engine) || is.null(model$laplace_engine)) model$laplace_engine <- lc$engine
   if (!is.null(control$louis_max_block) || is.null(model$louis_max_block)) model$louis_max_block <- lc$max_block
+  if (!is.null(control$backend) || is.null(model$louis_backend)) model$louis_backend <- lc$backend
+  # anvl：編譯好的核心在 model$anvl_cache（環境），這次配適裡重建物件（2q 檢查、重估）與之後的 refit 共用
+  if (model$louis_backend == "anvl") {
+    anvl_check_model(model, list(backend = "anvl", laplace_engine = model$laplace_engine))
+    if (!is.environment(model$anvl_cache)) model$anvl_cache <- new.env(parent = emptyenv())
+  }
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查

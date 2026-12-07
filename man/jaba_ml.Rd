@@ -103,6 +103,17 @@ rows to belong to one block, and no \code{map} on the Laplace variables.
 \code{"auto"} uses it when the Laplace layer has at least 20 elements, is
 dense after the quadrature variables are integrated out, and meets these
 conditions; otherwise TMB. \code{jaba_mcmc(method = "stan")} always uses TMB.
+
+\code{backend} chooses what computes the core of \code{"louis"} (the per-row
+derivatives, the Louis Hessian and the adjoint gradient): \code{"rtmb"}
+(default) or \code{"anvl"}, which compiles it with XLA through the anvl
+package. anvl is optional: install it with \code{\link[=jaba_install_anvl]{jaba_install_anvl()}}.
+\code{"anvl"} implies \code{laplace_engine = "louis"}. It covers models with one
+quadrature variable, identity transforms, outer parameters outside the
+Laplace blocks, and the densities normal, \code{bernoulli(logit = )},
+\code{partial_credit()} and the categorical logit; other models stop with a
+message. Each number of quadrature points is compiled once per model
+(a few seconds to a minute), so it pays off for large models.
 }
 \references{
 Louis, T. A. (1982). Finding the observed information matrix when using the

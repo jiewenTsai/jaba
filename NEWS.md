@@ -25,6 +25,26 @@
   analytic growth mixture, which needs a covariance matrix built from scalar
   parameters (not yet possible in `jaba_model()`).
 
+## Optional anvl backend
+
+- `jaba_ml(model, control = list(backend = "anvl"))` computes the core of the
+  structured Laplace layer (the Louis Hessian and the adjoint gradient) with
+  anvl, which compiles it with XLA. RTMB stays the default. The inner Newton
+  solve, its damping and the recentring are the same code for both backends.
+- anvl is in Suggests only and is never loaded with jaba.
+  `jaba_install_anvl()` installs pjrt, stablehlo and anvl from GitHub and
+  downloads the PJRT CPU plugin. Without them, `backend = "anvl"` stops and
+  names this function.
+- Coverage for now: one quadrature variable, identity transforms, and the
+  densities dnorm, dbern_logit, dtppcm_cols, dpcm_cols and dcatlogit_cols.
+  Other models stop with a message that lists what is supported.
+- TPPCM, random items: at N 2000 x J 20 a fit with summary took 124 s with
+  anvl against 924 s with RTMB (the RTMB time is from an earlier run on the
+  same machine, not rerun), with the same -logLik. At N 400 x J 10 it was
+  33 s against 58 s, of which about 21 s is compiling. The compiled programs
+  are kept for the session, so a second fit of the same model does not
+  compile again.
+
 ## Modular estimation and the embedded syntax
 
 - `jaba_model()` is exported: the embedded syntax is the main interface.
