@@ -173,6 +173,15 @@
 "test-l3-latent.R","ELGM finds the mode on the unconstrained scale when the original-scale mode is at the boundary",1,2,39.3481933216941,39.3621540497674
 "test-l3-latent.R","jaba_latent() averages the latent posterior over the outer posterior (eight schools)",1,2,39.3481933216941,39.3621540497674
 "test-l3-latent.R","quantiles = ""sir"" takes means, SDs and quantiles from importance sampling",1,2,39.3481933216941,39.3621540497674
+"test-l3-louis.R","a slope shared by all blocks is not supported by louis",1,3,319.427641051296,319.614906965312
+"test-l3-louis.R","control checks laplace_engine and louis_max_block and keeps them from nlminb",1,8,319.427641051296,319.614906965312
+"test-l3-louis.R","jaba_ml gives the same fit with louis and TMB",1,8,582.63629748169,582.824815456537
+"test-l3-louis.R","louis changes the quadrature centre without retaping",1,8,319.427641051296,319.614906965312
+"test-l3-louis.R","louis gives TMB's objective and gradient (item slopes inside the blocks)",1,8,319.427641051296,319.614906965312
+"test-l3-louis.R","louis re-centred values equal TMB's re-centred tape with exact centres",1,8,319.427641051296,319.614906965312
+"test-l3-louis.R","louis re-centres each outer value at the posterior moments, closer to a fine grid",1,8,582.63629748169,582.824815456537
+"test-l3-louis.R","moment centring brings a coarse grid closer to a fine one than the joint mode does",1,8,582.63629748169,582.824815456537
+"test-l3-louis.R","the importance-sampling correction of the Laplace layer matches TMB's joint density",1,8,319.427641051296,319.614906965312
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",1,2,31.5862826159537,31.301907189871
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",2,2,32.813693893714,32.5298950667333
 "test-l3-mcmc.R","Gibbs over a change point matches the closed-form posterior",3,2,32.813693893714,32.5298950667333
@@ -230,58 +239,58 @@
 "test-l4-censored.R","dinterval censoring (left, interval, right) matches survreg",1,3,454.197521491557,448.259508369122
 "test-l4-cox.R","Cox regression as a counting-process Poisson model equals coxph (Breslow ties)",1,32,238.875183130015,239.126897581341
 "test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",1,7,2118.90963857486,2118.9699886082
-"test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",2,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",2,4,2086.81032416005,2086.88754653964
 "test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",3,10,2428.81313039841,2430.68692493786
-"test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",4,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() in BUGS code gives the same fit as the embedded syntax",4,4,2086.81032416005,2086.88754653964
 "test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",1,18,5743.06563404637,5668.69327338364
 "test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",2,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",3,21,5108.43260533752,5054.16157113356
 "test-l4-cut.R","cut() matches lavaan::sam() (global SAM, two measurement blocks) on HolzingerSwineford1939",4,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",1,7,2118.90963857486,2118.9699886082
-"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",2,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",2,4,2086.81032416005,2086.88754653964
 "test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",3,10,2428.81313039841,2430.68692493786
-"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",4,4,2086.81032416006,2086.88754618223
+"test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",4,4,2086.81032416005,2086.88754653964
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",1,5,384.700613006645,384.553922331418
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",2,2,330.609699179867,330.438597019798
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",3,2,325.082257193871,325.035220277275
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",2,2,330.609699179868,330.438597019798
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",3,2,325.082257193872,325.035220277276
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",4,2,323.786944582902,323.794610512008
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",5,2,324.706140512059,324.752432349205
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",6,2,325.709314043324,325.663796051253
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",7,2,323.820050157163,323.845125221337
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",5,2,324.706140512045,324.752432349189
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",6,2,325.709314043325,325.663796051254
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",7,2,323.820050157164,323.845125221338
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",8,2,324.288002874966,324.296054113704
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",9,2,325.416414059834,325.552408048676
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",10,2,324.894510963956,324.824909147548
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",9,2,325.416414059833,325.552408048675
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",10,2,324.894510963958,324.82490914755
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",11,2,324.53019198765,324.531771682225
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",12,2,325.508036312616,325.478928434903
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",13,2,324.245018569062,324.311087481566
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",14,2,327.540350343506,327.415073669783
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",15,2,327.023150185669,327.252484429227
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",16,2,325.832949798617,325.773996185694
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",17,2,326.01757826587,326.102895432409
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",18,2,329.338433407937,329.339411419089
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",13,2,324.245018569063,324.311087481567
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",14,2,327.540350343509,327.415073669786
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",15,2,327.023150185674,327.252484429231
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",16,2,325.832949798619,325.773996185696
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",17,2,326.017578265872,326.102895432411
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",18,2,329.338433407937,329.33941141909
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",19,2,325.129598836287,325.061301731721
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",20,2,323.473952795017,323.482202862908
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",21,2,324.08416171174,324.074255892345
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",22,2,324.184106637849,324.247287279058
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",21,2,324.084161711741,324.074255892345
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",22,2,324.184106637849,324.247287279059
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",23,2,324.84169174496,324.842560888223
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",24,2,323.905986528023,323.97379868072
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",25,2,324.685976137881,324.660971906654
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",26,2,325.358895767652,325.427339830817
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",27,2,325.978664528802,325.892347565703
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",24,2,323.905986528024,323.973798680721
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",25,2,324.685976137882,324.660971906655
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",26,2,325.358895767654,325.427339830819
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",27,2,325.978664528807,325.892347565708
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",28,2,326.014915398885,325.945298914708
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",29,2,325.375045782789,325.493120695833
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",30,2,328.504261478573,328.504913552535
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",31,2,324.581557600777,324.61081763742
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",32,2,326.275888588793,326.174111795566
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",33,2,326.829669530945,327.029996421817
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",34,2,326.460071136542,326.349643505116
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",35,2,326.891780833983,327.011505227879
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",36,2,325.136261135326,325.20974857491
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",37,2,324.196442539379,324.255730011997
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",38,2,327.103017489416,327.019108659874
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",39,2,323.905925017912,323.910349564858
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",40,2,324.0431473766,324.092681669074
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",41,2,324.786755786061,324.735592167649
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",29,2,325.375045782791,325.493120695836
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",30,2,328.504261478573,328.504913552534
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",31,2,324.581557600778,324.610817637421
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",32,2,326.275888588796,326.174111795569
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",33,2,326.829669530952,327.029996421825
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",34,2,326.460071136546,326.34964350512
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",35,2,326.891780833985,327.011505227881
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",36,2,325.136261135327,325.209748574911
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",37,2,324.19644253938,324.255730011998
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",38,2,327.10301748942,327.019108659879
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",39,2,323.905925017912,323.910349564859
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",40,2,324.043147376601,324.092681669076
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",41,2,324.786755786062,324.73559216765
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",42,5,387.196345280199,386.918265731112
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",43,NA,NA,NA
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",1,18,5743.06563404637,5668.69327338364
@@ -298,7 +307,7 @@
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",12,3,2529.43976683516,2530.03344686163
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",13,18,2538.04215513539,2539.91993046253
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",14,3,2530.05670268418,2530.52922478755
-"test-l4-cut.R","nested quadrature gives the per-school log-likelihoods of a three-layer model",1,9,2086.81029065338,2086.87818204747
+"test-l4-cut.R","nested quadrature gives the per-school log-likelihoods of a three-layer model",1,9,2086.81029065338,2086.87818226563
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",1,5,371.088727149205,370.921834473979
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",2,2,322.660724911936,322.460123538737
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",3,6,371.088727149205,370.73916572424
@@ -330,18 +339,18 @@
 "test-l4-dsl-dissertation.R","van der Linden RT-IRT with correlated ability and speed matches birt",1,26,1855.58732887597,1857.84721217705
 "test-l4-dsl-extensions.R","a random item slope in a CCREM matches glmer (VerbAgg)",1,7,4146.38727061814,4142.12313188096
 "test-l4-dsl-extensions.R","asymmetric_laplace() gives the rq quantile regression",1,3,1374.4585453525,1371.16615564442
-"test-l4-dsl-extensions.R","categorical(logit =) is the nominal response model of mirt (Science)",1,24,1608.45264394625,1608.48469664922
+"test-l4-dsl-extensions.R","categorical(logit =) is the nominal response model of mirt (Science)",1,24,1608.4526439463,1608.48469664839
 "test-l4-dsl-extensions.R","censor(upper =) on a log-normal time matches survreg",1,3,879.564332829971,869.601574934742
 "test-l4-dsl-extensions.R","lkj_corr() fixes factor variances at 1 (HS CFA equals lavaan std.lv)",1,30,3875.3451601481,3860.13337436562
 "test-l4-dsl-extensions.R","ordered_probit(scale =) is the HETOP model of ordinal::clm with a scale part",1,17,1650.69583108183,1649.80346178697
 "test-l4-dsl-extensions.R","partial_credit(disc = a[item, ]) is the TPPCM (CDM::data.Students)",1,24,12032.7330145241,12027.9076074571
 "test-l4-dsl-extensions.R","shash() matches a direct optim of the SHASH density",1,4,2880.35881439144,2832.49439595606
 "test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",1,5,4122.42565409942,4118.17342733939
-"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",2,9,2837.23891685059,2837.28956100953
-"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",3,9,2837.23891685058,2837.28956101613
+"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",2,9,2837.23891685059,2837.28956083013
+"test-l4-dsl-psychometric.R","crossed random persons and items with DIF match glmer; school-level IRT equals BUGS",3,9,2837.23891685059,2837.28956083013
 "test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",1,16,1608.86962853457,1608.93033020607
-"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",2,16,1612.68185149293,1612.81474416074
-"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",3,13,1619.27409983397,1619.31816515048
+"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",2,16,1612.68185149303,1612.8147439911
+"test-l4-dsl-psychometric.R","GRM, GPCM and PCM in the embedded syntax match mirt (Science)",3,13,1619.27409983398,1619.31816569785
 "test-l4-dsl-psychometric.R","LCA in the embedded syntax matches poLCA (carcinoma, 3 classes)",1,23,423.637927022641,426.179649203629
 "test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",1,10,2658.78511332842,2658.97162802686
 "test-l4-dsl-psychometric.R","normal-ogive 2PL and DINA in the embedded syntax equal the BUGS models",2,10,2658.78511332851,2658.97162802695

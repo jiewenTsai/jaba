@@ -114,9 +114,13 @@ if (mode == "record") {
   cat("written", golden_file, "\n")
 } else {
   ref <- utils::read.csv(golden_file)
+  ref$in_ref <- TRUE
+  cur$in_now <- TRUE
   m <- merge(ref, cur, by = c("file", "test", "call"), suffixes = c("_ref", "_now"), all = TRUE)
+  # NA 對 NA（兩邊都在 probe 失敗，例如 cut 的模式沒有單一目標函數）算相同；只有一邊有這一列算不同
   rel <- function(a, b) ifelse(is.na(a) & is.na(b), 0, abs(a - b) / pmax(1, abs(a)))
-  m$bad <- is.na(m$n_par_ref) | is.na(m$n_par_now) | m$n_par_ref != m$n_par_now |
+  same_n <- function(a, b) (is.na(a) & is.na(b)) | (!is.na(a) & !is.na(b) & a == b)
+  m$bad <- is.na(m$in_ref) | is.na(m$in_now) | !same_n(m$n_par_ref, m$n_par_now) |
     rel(m$fn_start_ref, m$fn_start_now) > 1e-8 | rel(m$fn_moved_ref, m$fn_moved_now) > 1e-8
   m$bad[is.na(m$bad)] <- TRUE
   cat(sprintf("compared %d models: %d differ\n", nrow(m), sum(m$bad)))
