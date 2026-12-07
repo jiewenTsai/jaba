@@ -16,11 +16,12 @@ jaba_ml(
 )
 }
 \arguments{
-\item{model}{A \code{jaba_model}, or BUGS code (then the model is built by
-\code{jaba(model, data, ...)} first, so \code{jaba_ml(code, data, latent = "theta")}
-is one step).}
+\item{model}{A model from \code{\link[=jaba]{jaba()}}, or a model from \code{\link[=jaba_model]{jaba_model()}} (then it
+is built by \code{jaba(model, data, ...)} first, so \code{jaba_ml(spec, data)} is
+one step).}
 
-\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} comes from
+\code{\link[=jaba_model]{jaba_model()}}.}
 
 \item{start}{Optional start vector for \code{model$obj$par}.}
 
@@ -45,7 +46,7 @@ default) whose centers are updated in rounds, and the standard errors are
 the sandwich \verb{H^\{-1\} (sum_b w_b^2 s_b s_b') H^\{-1\}} (\code{vcov()}; the
 model-based \code{H^{-1}} is in \verb{$cov_model}). Data that belong to no unit enter
 with weight 1. Level-1 weights (inside the integral) are written in the
-BUGS code with the zeros trick.}
+model with the zeros trick.}
 
 \item{n_starts}{Number of starting points. The first is \code{start} (or the
 model's starting values); the others perturb it at random (a fixed seed,

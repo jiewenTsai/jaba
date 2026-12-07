@@ -437,7 +437,7 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
   # extra：額外的估計設定（jaba_pbmi() 的 weights）
   run <- function(m, d, inits, method = NULL, extra = list()) {
     ea <- utils::modifyList(est_args, extra)
-    do.call(jaba, c(list(cut_code(m), data = d, constants = constants, inits = inits, silent = silent,
+    do.call(jaba_build_code, c(list(cut_code(m), data = d, constants = constants, inits = inits, silent = silent,
       method = method), cut_build_args(m, build), if (!is.null(method)) ea), quote = TRUE)
   }
   if (method == "bayes") return(cut_bayes(mods, data, start_of, run))

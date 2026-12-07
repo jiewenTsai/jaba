@@ -98,8 +98,8 @@
 #' `multi_normal(mu, cov =)`, ...).
 #'
 #' @param expr A `{ ... }` block of statements.
-#' @return An object of class `jaba_dsl`, accepted by [jaba()] in place of BUGS
-#'   code.
+#' @return An object of class `jaba_dsl`, accepted by [jaba()] and by the
+#'   estimators ([jaba_ml()], [jaba_elgm()], [jaba_mcmc()], [jaba_vi()]).
 #' @examples
 #' set.seed(1)
 #' n_person <- 200

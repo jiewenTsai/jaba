@@ -10,8 +10,8 @@ jaba_model(expr)
 \item{expr}{A \code{{ ... }} block of statements.}
 }
 \value{
-An object of class \code{jaba_dsl}, accepted by \code{\link[=jaba]{jaba()}} in place of BUGS
-code.
+An object of class \code{jaba_dsl}, accepted by \code{\link[=jaba]{jaba()}} and by the
+estimators (\code{\link[=jaba_ml]{jaba_ml()}}, \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{\link[=jaba_mcmc]{jaba_mcmc()}}, \code{\link[=jaba_vi]{jaba_vi()}}).
 }
 \description{
 The statements are vectorized, in the style of PyMC and Stan: no \code{for} loops.

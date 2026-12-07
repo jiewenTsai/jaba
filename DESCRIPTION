@@ -1,18 +1,17 @@
 Package: jaba
-Title: Just Another Bayesian Approximation: BUGS Models on the RTMB Engine
+Title: Just Another Bayesian Approximation: Layered Latent Variable Models on the RTMB Engine
 Version: 0.7.0
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
-Description: Writes BUGS models (as used by JAGS, WinBUGS and nimble) as
-    vectorized RTMB objective functions. jaba reads the BUGS code itself
-    and generates the objective. Each unknown is placed in a layer: outer parameters,
-    Laplace-integrated random effects, grid-integrated effects (sequential
-    reduction), exactly summed discrete index nodes, and positive-definite
-    matrix parameters. jaba() builds the model; three estimators handle the
-    outer layer: jaba_ml() (maximum likelihood, or the posterior mode),
-    jaba_elgm() (Gaussian or adaptive Gauss-Hermite quadrature, ELGM via
-    aghq) and jaba_mcmc() (random-walk Metropolis-Hastings, Gibbs for
-    discrete parameters, or NUTS via tmbstan). blavaan2bugs() translates
-    blavaan models through blavaan's JAGS export.
+Description: Writes models given in an embedded R syntax (jaba_model()) as
+    vectorized RTMB objective functions. Each unknown is placed in a layer:
+    outer parameters, Laplace-integrated random effects, effects integrated
+    by adaptive quadrature or a fixed grid (sequential reduction), exactly
+    summed discrete nodes, and positive-definite matrix parameters. jaba()
+    builds the model; three estimators handle the outer layer: jaba_ml()
+    (maximum likelihood, or the posterior mode), jaba_elgm() (Gaussian or
+    adaptive Gauss-Hermite quadrature, ELGM via aghq) and jaba_mcmc()
+    (random-walk Metropolis-Hastings, Gibbs for discrete parameters, or NUTS
+    via tmbstan). BUGS code is read by the separate package jabaBugs.
 License: GPL (>= 3)
 URL: https://github.com/jiewenTsai/jaba
 BugReports: https://github.com/jiewenTsai/jaba/issues

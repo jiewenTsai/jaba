@@ -21,10 +21,11 @@ jaba_elgm(
 }
 \arguments{
 \item{model}{A model from \code{jaba()}. If it was built with \code{bayes = FALSE},
-it is rebuilt with \code{bayes = TRUE} (a message says so). Or BUGS code: the
-model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
+it is rebuilt with \code{bayes = TRUE} (a message says so). Or a model from
+\code{\link[=jaba_model]{jaba_model()}}: it is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 
-\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} comes from
+\code{\link[=jaba_model]{jaba_model()}}.}
 
 \item{k}{Quadrature points per dimension (product grid) or level (sparse
 grid). By default 5 for up to 3 outer parameters and 3 for more (product

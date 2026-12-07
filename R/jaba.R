@@ -8,7 +8,7 @@
 #'
 #' Distributions are log-density functions whose argument names follow nimble's
 #' standardized parameter names (for example `dnorm(x, mean, sd)`), returning an
-#' elementwise vector. In the BUGS code, the arguments after `x` are the
+#' elementwise vector. In the model, the arguments after `x` are the
 #' positional parameters, in order. Deterministic functions must be AD-safe.
 #'
 #' Registering a name jaba already knows (for example `dlogis`) replaces
@@ -24,115 +24,71 @@ jaba_register <- function(dist = list(), fun = list()) {
   invisible(c(names(dist), names(fun)))
 }
 
-#' Build a jaba model from BUGS code
+#' Build a jaba model
 #'
-#' The first step of every analysis: `jaba()` builds the layered objective, and
-#' one of three estimators uses it: `jaba_ml()` (maximize the outer layer),
-#' `jaba_elgm()` (integrate the outer layer by quadrature) or `jaba_mcmc()`
-#' (sample the outer layer).
+#' The first step of every analysis: `jaba()` builds the layered objective
+#' from a model written with [jaba_model()], and one of three estimators uses
+#' it: `jaba_ml()` (maximize the outer layer), `jaba_elgm()` (integrate the
+#' outer layer by quadrature) or `jaba_mcmc()` (sample the outer layer).
 #'
-#' The BUGS code is read into jaba's own description of the model. jaba reads the
-#' declarations, writes a vectorized RTMB objective, and tapes it with
-#' `RTMB::MakeADFun()`. Each unknown is placed in a layer:
+#' jaba reads the model into its own description, writes a vectorized RTMB
+#' objective, and tapes it with `RTMB::MakeADFun()`. Each unknown is placed in
+#' a layer. A pipe in the model, such as `|> quadrature()`, `|> grid()`,
+#' `|> laplace()` or `|> enumerate()`, chooses how that unknown is integrated
+#' out. For the others jaba chooses:
+#' * it treats as latent every unknown whose distribution depends on other
+#'   unknowns (`u ~ normal(0, tau, dim = S)`), every discrete unknown and the
+#'   missing values of modeled data;
+#' * it estimates all other unknowns with a distribution as outer parameters,
+#'   on the log scale when the distribution is positive and by log-Cholesky
+#'   for a covariance matrix;
+#' * it integrates continuous latent variables by adaptive quadrature (10
+#'   points per dimension) when the independent units have one or two
+#'   dimensions, and by Laplace otherwise; discrete ones are summed exactly.
+#'   With `bayes = TRUE`, [jaba_elgm()] and [jaba_mcmc()] keep the adaptive
+#'   grid centered at the posterior mode (the nodes are not moved for each
+#'   value of the outer parameters);
+#' * it picks starting values from the priors when `inits` are missing;
+#' * it adds default priors for unknowns that have none: a PC prior (Simpson
+#'   et al. 2017) with P(SD > U) = 0.01 for standard deviations and
+#'   precisions, N(0, sd = 10 U) for other parameters, Uniform(0, 1) for
+#'   probabilities and Dirichlet(1) for class proportions. U is the SD of the
+#'   data the parameter affects when those are normal, and 3 otherwise (the
+#'   scale of a logit or log link). Under ML their range bounds the estimate,
+#'   and their type sets the estimation scale (log for SDs) and the starting
+#'   values.
 #'
-#' * `fixed`: outer parameters, estimated by `jaba_ml()` (their priors are not
-#'   used under ML);
-#' * `random`: integrated out by the Laplace approximation;
-#' * `sr`: integrated out by summing over a fixed midpoint grid (sequential
-#'   reduction); the default grid `seq(-7, 7, 0.2)` assumes a standard normal
-#'   prior, so write `theta ~ dnorm(0, 1)` and scale it in the code
-#'   (non-centred form) when its spread is estimated;
-#' * `marginalize`: one discrete node summed out exactly. Either one class per
-#'   unit, `z[i] ~ dcat(p[1:K])`, or K binary attributes per unit,
-#'   `alpha[i, k] ~ dbern(...)` (unit index first), summed jointly over the
-#'   2^K attribute profiles (K <= 12), as in DINA, LCDM or higher-order
-#'   models. A `random` (Laplace) variable may not enter the declarations
-#'   summed over, since its integrand is then a mixture; use `sr` instead;
-#' * `pd_par`: positive-definite matrix parameters in `fixed`, estimated on the
-#'   log-Cholesky scale;
-#' * `log_par`: positive parameters in `fixed`, estimated on the log scale.
+#' `print()` of the model or fit shows what was chosen.
 #'
-#' @param code BUGS code as `quote({ ... })` (a `nimble::nimbleCode()` object is the
-#'   same thing), the output of `blavaan2bugs()`, or BUGS/JAGS
-#'   model text: a character string (or vector of lines) with `model { ... }`, or
-#'   the path of a file holding it. In text, JAGS truncation `x ~ dt(0, 1, 3) T(0, )`
-#'   and WinBUGS `I(0, )` are rewritten to `T(dt(0, 1, 3), 0, )`.
-#' @param data,constants,inits Named lists: observed values and constants
-#'   (`data` may also be a data frame), further constants, and starting values.
-#' @param fixed,random,sr,marginalize,pd_par,log_par Variable names per layer.
+#' `jaba()` does not read BUGS code (JAGS, WinBUGS, nimble). The jabaBugs
+#' package does: <https://github.com/jiewenTsai/jabaBugs>.
+#'
+#' @param code A model from [jaba_model()].
+#' @param data Named list or data frame: observed values, covariates and
+#'   sizes (such as `N`).
+#' @param inits Named list of starting values.
 #' @param lower,upper Bounds for the outer parameters, on the estimation scale
-#'   (the log scale for `log_par`). One unnamed number applies to every
-#'   parameter; a vector as long as `model$obj$par` gives one bound each; a
-#'   named vector such as `c(b1 = 0)` bounds only the named variables (all
-#'   elements of each) and keeps the default bounds of the others. `NULL`
-#'   derives them from the prior support (positive priors get a lower bound of
-#'   1e-8, `dbeta` gets (1e-8, 1 - 1e-8), `dunif(a, b)` gets (a, b)). Under ML
-#'   these bounds constrain the estimate.
-#' @param sr_grid Grid for `sr` variables (one vector, or a named list).
-#' @param integrate Optional `integrate` list passed to `MakeADFun()`.
-#' @param sr_adaptive Optional number of points q per dimension. The `sr`
-#'   variables are then integrated by adaptive Gauss–Hermite quadrature
-#'   instead of the fixed `sr_grid`: [jaba_ml()] centers a q-point grid per
-#'   unit at the posterior mode, scaled by the posterior covariance, fits,
-#'   and moves the centers to the modes under the new estimates; this is repeated
-#'   until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
-#'   first round is centered at the modes under the starting values.
-#'   Much faster than a fine fixed grid when each unit has two or more `sr`
-#'   dimensions. Choose q from 4, 7, 10 or 13: the error falls in steps, and
-#'   q = 2 and 3 are in the same rate class as Laplace (q = 1; Bilodeau,
-#'   Stringer and Tang, 2026, rate class floor((q + 2) / 3)): their error
-#'   shrinks at the same rate as Laplace's as the data per unit grow. When
-#'   comparing two values of q, take them from different classes (7 against
-#'   10, not 10 against 11).
-#' @param latent The simple interface. Used when none of `fixed`, `random`,
-#'   `sr` and `marginalize` is given. Name the latent variables (one value per
-#'   person, group or unit, such as `theta` or a random intercept `u`) as a
-#'   character vector; jaba then
-#'   * splits `data` into data (variables on the left of `~`) and constants,
-#'     so one list (or a data frame) is enough;
-#'   * also treats as latent every unknown whose distribution depends on other
-#'     unknowns (`u[s] ~ dnorm(0, sd = tau)`), every discrete unknown
-#'     (`z[i] ~ dcat(...)`) and the missing values of modeled data;
-#'   * estimates all other unknowns with a distribution (`fixed`), on the log
-#'     scale when the distribution is positive and by log-Cholesky for
-#'     `dwish`;
-#'   * integrates continuous latent variables by adaptive quadrature
-#'     (`sr_adaptive = 10`) when the independent units have one or two
-#'     dimensions, and by Laplace (`random`) otherwise; discrete ones are
-#'     summed exactly (`marginalize`). With `bayes = TRUE`, [jaba_elgm()]
-#'     and [jaba_mcmc()] keep the adaptive grid centered at the posterior
-#'     mode (the nodes are not moved for each value of the outer parameters);
-#'   * picks starting values from the priors when `inits` are missing;
-#'   * adds default priors for unknowns that have none in the code: a PC prior
-#'     (Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
-#'     (`dpc_sd`) and precisions (`dpc_prec`), N(0, sd = 10 U) for other
-#'     parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
-#'     proportions. U is the SD of the data the parameter affects when those are
-#'     normal, and 3 otherwise (the scale of a logit or log link). Under ML
-#'     their range bounds the estimate, and their type sets the estimation
-#'     scale (log for SDs) and the starting values.
-#'   A named list such as `list(sr = "theta", random = "item")` chooses the
-#'   method yourself. `print()` of the model or fit shows what was chosen.
-#' @param map Optional `map` list passed to `MakeADFun()`.
+#'   (the log scale for parameters estimated on the log scale). One unnamed
+#'   number applies to every parameter; a vector as long as `model$obj$par`
+#'   gives one bound each; a named vector such as `c(b1 = 0)` bounds only the
+#'   named variables (all elements of each) and keeps the default bounds of
+#'   the others. `NULL` derives them from the prior support (positive priors
+#'   get a lower bound of 1e-8, a beta prior gets (1e-8, 1 - 1e-8), a uniform
+#'   prior gets its range). Under ML these bounds constrain the estimate.
+#' @param bayes If `TRUE`, the priors of the outer parameters and the
+#'   Jacobians of their transformations are added to the objective, so
+#'   `-obj$fn` is the log posterior (up to a constant) of the outer
+#'   parameters, with the latent variables integrated out. `jaba_elgm()` and
+#'   `jaba_mcmc()` need it and rebuild the model with `bayes = TRUE` when it
+#'   is `FALSE`. With `FALSE` (default) the objective is the negative log
+#'   likelihood.
 #' @param silent Passed to `MakeADFun()`.
-#' @param bayes If `TRUE`, the priors of the `fixed` variables and the
-#'   Jacobians of the `log_par` and `pd_par` transformations are added to the
-#'   objective, so `-obj$fn` is the log posterior (up to a constant) of the
-#'   outer parameters, with `random`, `sr` and `marginalize` integrated out.
-#'   `jaba_elgm()` and `jaba_mcmc()` need it and rebuild the model with
-#'   `bayes = TRUE` when it is `FALSE`. With `FALSE` (default) the objective is
-#'   the negative log likelihood.
-#' @param dcat_sum_one If `TRUE`, `dcat(prob)` nodes for data skip the
-#'   normalization `- log(sum(prob))`. Use it only when the BUGS code already
-#'   makes the probabilities sum to one (for example ordinal models written as
-#'   differences of cumulative probabilities); otherwise the objective is wrong.
-#'   Index nodes in `marginalize` are always normalized.
 #' @param method Optional. Estimate right away instead of returning the
 #'   model: `"ml"` runs [jaba_ml()], `"bayes"` runs [jaba_elgm()], `"mcmc"` runs
 #'   [jaba_mcmc()] with Metropolis–Hastings, `"stan"` runs it with NUTS
 #'   (tmbstan) and `"vi"` runs [jaba_vi()]. With `"bayes"`, `"mcmc"` and
 #'   `"stan"` the model is built with `bayes = TRUE`. So
-#'   `jaba(code, dat, method = "bayes")` is one step.
+#'   `jaba(model, dat, method = "bayes")` is one step.
 #' @param ... With `method`: settings for that estimator, such as `k` for
 #'   `"bayes"`, `iter` and `chains` for `"mcmc"`, or `q` for `"vi"`. For
 #'   `"vi"`, `vi_method = "draws"` selects fixed draws (the `method` argument
@@ -140,12 +96,49 @@ jaba_register <- function(dist = list(), fun = list()) {
 #' @return An object of class `jaba_model`; with `method`, the fit (`jaba_fit`
 #'   or `jaba_bayes`).
 #' @export
-jaba <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
-                 random = character(), sr = character(), marginalize = character(),
-                 pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
-                 sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
-                 bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL, latent = NULL,
-                 method = NULL, ...) {
+jaba <- function(code, data = list(), inits = list(), lower = NULL, upper = NULL, bayes = FALSE,
+                 silent = TRUE, method = NULL, ...) {
+  if (!inherits(code, "jaba_dsl")) {
+    # 測試與黃金值用的內部入口：BUGS 碼照舊交給 jaba_build_code()，引數照原本的位置與名稱對應
+    if (isTRUE(getOption("jaba.internal_bugs"))) {
+      cl <- sys.call()
+      cl[[1]] <- jaba_build_code
+      return(eval(cl, parent.frame()))
+    }
+    what <- if (inherits(code, "jaba_model")) {
+      "`code` is already a built model; pass it to jaba_ml(), jaba_elgm() or jaba_mcmc()"
+    } else {
+      paste0("`code` must be a model from jaba_model(). BUGS code (JAGS, WinBUGS, nimble) is read by the ",
+        "jabaBugs package: https://github.com/jiewenTsai/jabaBugs")
+    }
+    stop("jaba: ", what, call. = FALSE)
+  }
+  # 內部建模函數的其他引數（fixed、latent、sr_grid ...）只給 BUGS 碼用；內嵌語法用管線選積分方式
+  # 名單寫明，不從 formals() 推：bench/golden 把 jaba_build_code 換成只有 ... 的包裝
+  build_only <- c("constants", "fixed", "random", "sr", "marginalize", "pd_par", "log_par", "sr_grid", "integrate",
+    "map", "dcat_sum_one", "sr_adaptive", "latent")
+  bad <- intersect(names(list(...)), build_only)
+  if (length(bad) > 0) {
+    stop(sprintf(paste0("jaba: %s %s not an argument of jaba(); in jaba_model(), choose how an unknown is ",
+      "integrated with a pipe such as |> quadrature() or |> laplace(), fix values with |> fix(), and give ",
+      "sizes and constants in `data`"), paste0("`", bad, "`", collapse = ", "),
+      if (length(bad) == 1) "is" else "are"), call. = FALSE)
+  }
+  jaba_build_code(code, data = data, inits = inits, lower = lower, upper = upper, bayes = bayes,
+    silent = silent, method = method, ...)
+}
+
+# 內部建模函數：jaba() 的完整引數。內嵌語法翻成標準形式的式子後也走這裡；BUGS 碼（quote({ ... })、
+# 文字、blavaan2bugs() 的規格）只給測試、黃金值和內部重建用，使用者的 BUGS 碼交給 jabaBugs 套件。
+# 分層：fixed（外層）、random（Laplace）、sr（格點或適應性求積）、marginalize（離散節點加總）、
+# pd_par（log-Cholesky）、log_par（log 尺度）；latent = 簡易介面（自動分層）；sr_adaptive = 每維點數；
+# dcat_sum_one = 資料的 dcat 不正規化
+jaba_build_code <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
+                            random = character(), sr = character(), marginalize = character(),
+                            pd_par = character(), log_par = character(), lower = NULL, upper = NULL,
+                            sr_grid = seq(-7, 7, 0.2), integrate = NULL, map = list(), silent = TRUE,
+                            bayes = FALSE, dcat_sum_one = FALSE, sr_adaptive = NULL, latent = NULL,
+                            method = NULL, ...) {
   # method 給了就直接估計（jaba(code, dat, method = "bayes")）；貝氏方法直接建 bayes = TRUE，不必重建
   est_args <- list(...)
   if (is.null(method) && length(est_args) > 0) {
@@ -471,10 +464,11 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' Two rounds of `nlminb()` (relative tolerance 1e-10, then 1e-14), within the
 #' model's bounds. No Hessian is computed.
 #'
-#' @param model A `jaba_model`, or BUGS code (then the model is built by
-#'   `jaba(model, data, ...)` first, so `jaba_ml(code, data, latent = "theta")`
-#'   is one step).
-#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
+#' @param model A model from [jaba()], or a model from [jaba_model()] (then it
+#'   is built by `jaba(model, data, ...)` first, so `jaba_ml(spec, data)` is
+#'   one step).
+#' @param data,... Data and other [jaba()] arguments when `model` comes from
+#'   [jaba_model()].
 #' @param start Optional start vector for `model$obj$par`.
 #' @param control Extra `nlminb()` control settings.
 #' @param check_grid Check the range of the `sr` grid by rebuilding the model
@@ -495,7 +489,7 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #'   the sandwich `H^{-1} (sum_b w_b^2 s_b s_b') H^{-1}` (`vcov()`; the
 #'   model-based `H^{-1}` is in `$cov_model`). Data that belong to no unit enter
 #'   with weight 1. Level-1 weights (inside the integral) are written in the
-#'   BUGS code with the zeros trick.
+#'   model with the zeros trick.
 #' @param n_starts Number of starting points. The first is `start` (or the
 #'   model's starting values); the others perturb it at random (a fixed seed,
 #'   so the result is reproducible). The fit with the smallest -logLik is
@@ -792,7 +786,7 @@ check_sr_range <- function(model, par, widen = 0.5, tol = 0.01) {
   args$sr_grid <- wide
   args$bayes <- isTRUE(model$bayes)
   # quote = TRUE：BUGS 程式碼是語法樹，不能被 do.call 當成 R 程式求值
-  md_wide <- tryCatch(suppressWarnings(do.call(jaba, args, quote = TRUE)), error = function(e) e)
+  md_wide <- tryCatch(suppressWarnings(do.call(jaba_build_code, args, quote = TRUE)), error = function(e) e)
   if (inherits(md_wide, "error")) {
     # 例如加寬後的格點超出先驗的支撐（dgamma 等）：說明沒做，不中斷估計
     message("jaba_ml: the sr grid range check was skipped (", conditionMessage(md_wide), ")")
@@ -961,8 +955,7 @@ logLik.jaba_fit <- function(object, ...) {
 #'
 #' For a `jaba_fit`, the estimates on the scale of `model$obj$par`, labelled
 #' with that scale (`log(a)` for `log_par`, `chol(S)` for `pd_par`); use
-#' `jaba_values()` for the original scale. blavaan models return
-#' `blavaan_estimates()`. For a `jaba_bayes`, the posterior means of the
+#' `jaba_values()` for the original scale. For a `jaba_bayes`, the posterior means of the
 #' summary table.
 #'
 #' @param object A `jaba_fit` or `jaba_bayes`.
@@ -999,7 +992,7 @@ coef.jaba_bayes <- function(object, ...) {
 #' @param object A `jaba_fit`.
 #' @param scale `"estimation"` (default): one row per outer parameter on the
 #'   estimation scale. `"original"`: one row per estimated element as written
-#'   in the BUGS code (`a[1]`, `Om[1, 2]`, `pi[1]`, and deterministic
+#'   in the model (`a[1]`, `Om[1, 2]`, `pi[1]`, and deterministic
 #'   variables computed from the estimates, such as `sigma <- 1 / sqrt(tau)`),
 #'   with delta-method SEs, z, p and Wald intervals ([jaba_delta()]).
 #'   Positive parameters (`log_par`) get intervals computed on the log scale

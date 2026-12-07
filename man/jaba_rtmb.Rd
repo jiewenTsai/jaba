@@ -42,7 +42,7 @@ element of the outer parameter vector).}
 A \code{jaba_model}.
 }
 \description{
-Builds a \code{jaba_model} from an RTMB function instead of BUGS code, so that
+Builds a \code{jaba_model} from an RTMB function instead of a \code{\link[=jaba_model]{jaba_model()}}, so that
 \code{\link[=jaba_ml]{jaba_ml()}}, \code{\link[=summary]{summary()}}, \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{\link[=jaba_mcmc]{jaba_mcmc()}}, \code{\link[=jaba_draws]{jaba_draws()}} and
 \code{\link[=jaba_moment]{jaba_moment()}} work on it unchanged. The layers mean what they mean in
 \code{\link[=jaba]{jaba()}}: \code{random} is integrated by Laplace, \code{sr} by a grid sum (TMB's

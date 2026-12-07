@@ -486,3 +486,23 @@ test_that("min() and max() with two arguments are elementwise; pow() outside a r
   code <- vapply(as.list(dsl_translate(rm, list(y = y, W = w_mat, id = seq_len(n)))$code)[-1], deparse1, "")
   expect_match(code, "max(W[id[i], 1L:3L])", all = FALSE, fixed = TRUE)
 })
+
+test_that("jaba() takes only jaba_model() models from users; BUGS code points to jabaBugs", {
+  withr::local_options(jaba.internal_bugs = FALSE)
+  expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "jabaBugs")
+  expect_error(jaba("model { y ~ dnorm(0, 1) }"), "jabaBugs")
+  expect_error(jaba_ml(code_2pl, list(y = lsat7_y()), latent = "theta"), "jabaBugs")
+  m <- jaba_model({
+    mu ~ normal(0, 10)
+    s ~ half_normal(5)
+    y ~ normal(mu, s)
+  })
+  dat <- list(y = c(0.1, -0.4, 1.2, 0.3))
+  expect_error(jaba(m, data = dat, latent = list(laplace = "mu")), "`latent` is not an argument of jaba")
+  expect_error(jaba(m, data = dat, fixed = "mu", sr_grid = 1:3), "`fixed`, `sr_grid` are not")
+  mod <- jaba(m, data = dat)
+  expect_s3_class(mod, "jaba_model")
+  expect_error(jaba(mod), "already a built model")
+  fit <- jaba(m, data = dat, method = "ml")
+  expect_equal(unname(coef(fit)[["mu"]]), mean(dat$y), tolerance = 1e-5)
+})

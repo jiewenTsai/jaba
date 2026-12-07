@@ -21,9 +21,10 @@ jaba_vi(
 }
 \arguments{
 \item{model}{A model from \code{\link[=jaba]{jaba()}}, a \code{jaba_fit} from \code{\link[=jaba_ml]{jaba_ml()}} (its
-model, with its estimates as the start), or BUGS code.}
+model, with its estimates as the start), or a model from \code{\link[=jaba_model]{jaba_model()}}.}
 
-\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} comes from
+\code{\link[=jaba_model]{jaba_model()}}.}
 
 \item{method}{\code{"gh"} (Gauss–Hermite product nodes) or \code{"draws"} (fixed
 standard-normal draws).}
@@ -62,11 +63,11 @@ group of latent variables that the data connect, a person in an IRT model)
 gets its own \verb{q_i(z) = N(m_i, L_i L_i')} with a full covariance, and the
 outer parameters are estimated together with all \code{m_i} and \code{L_i} by
 maximizing the evidence lower bound (ELBO). The likelihood is the one jaba
-generates from the BUGS code; nothing is written by hand.
+generates from the model; nothing is written by hand.
 }
 \details{
 The expectation over \code{q} is computed with nodes shared by all units, and
-each term of the model (each density in the BUGS code) gets the cheapest
+each term of the model (each density in the model) gets the cheapest
 rule that is exact enough for it. With \code{method = "gh"}:
 \itemize{
 \item a term that uses one latent element \code{z_e} (an item loading on one

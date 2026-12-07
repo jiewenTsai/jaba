@@ -7,6 +7,8 @@
 "test-l1-dsl.R","a matrix of latent variables (dim = c(n, 2)) gives the same fit as BUGS and mirt",2,16,2048.93032568947,2048.97216925145
 "test-l1-dsl.R","ar1() with measurement error matches arima's ARMA(1, 1)",1,4,261.483892672454,259.568109006972
 "test-l1-dsl.R","fix() and a three-factor CFA match lavaan (Holzinger-Swineford)",1,30,3890.22283383471,3874.05533669543
+"test-l1-dsl.R","jaba() takes only jaba_model() models from users; BUGS code points to jabaBugs",1,2,3.96675859998936,3.94855932099941
+"test-l1-dsl.R","jaba() takes only jaba_model() models from users; BUGS code points to jabaBugs",2,2,3.96675859998936,3.94855932099941
 "test-l1-dsl.R","loglik() gives the same fit as the built-in distribution (Poisson)",1,2,152.589095422141,151.460031590502
 "test-l1-dsl.R","loglik() gives the same fit as the built-in distribution (Poisson)",2,2,152.589095422141,151.460031590502
 "test-l1-dsl.R","lower = truncates data and parameters",1,2,70.780211671945,68.3671629633222
@@ -34,6 +36,7 @@
 "test-l1-frontend.R","jaba_ml(code, data, latent) is one step and matches mirt for the 2PL",1,10,3174.30745187202,3178.47265503702
 "test-l1-frontend.R","regression without inits or layers equals lm()",1,3,279.998230402249,275.259151300694
 "test-l1-ir-layer.R","the rows of a marginalized variable get the role marginalize",1,14,75.9282170696246,75.9158689514854
+"test-l1-ir.R","a data matrix indexed by loop variables is read row by row, not as a cross product",1,5,445.650138528271,445.558745046696
 "test-l1-ir.R","generated quantities get role gen and stay out of the objective",1,2,4.42575413281869,4.43933679345374
 "test-l1-model-structure.R","2PL: one sr level of persons, items in the outer layer",1,10,218.640415038446,218.787418040285
 "test-l1-model-structure.R","latent classes are an enumerated level",1,6,222.867366886391,222.86511753449
@@ -301,12 +304,16 @@
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",6,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",7,21,5108.43260533752,5054.16157113356
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",8,3,2557.91823823249,2560.34949621361
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",9,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",10,3,2543.35215822789,2543.39135386111
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",11,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",12,3,2529.43976683516,2530.03344686163
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",9,18,5743.06563404637,5668.69327338364
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",10,3,2557.91823823249,2560.34949621361
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",11,21,5108.43260533752,5054.16157113356
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",12,3,2557.91823823249,2560.34949621361
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",13,18,2538.04215513539,2539.91993046253
-"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",14,3,2530.05670268418,2530.52922478755
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",14,3,2543.35215822789,2543.39135386111
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",15,18,2538.04215513539,2539.91993046253
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",16,3,2529.43976683516,2530.03344686163
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",17,18,2538.04215513539,2539.91993046253
+"test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",18,3,2530.05670268418,2530.52922478755
 "test-l4-cut.R","nested quadrature gives the per-school log-likelihoods of a three-layer model",1,9,2086.81029065338,2086.87818226563
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",1,5,371.088727149205,370.921834473979
 "test-l4-cut.R","V3: the Laplace cut (delta method through refits of stage 2) equals the corrected covariance",2,2,322.660724911936,322.460123538737

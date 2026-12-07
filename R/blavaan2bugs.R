@@ -25,7 +25,7 @@
 #' @param fun blavaan fitting function: `"bsem"`, `"bcfa"` or `"bgrowth"`.
 #' @param ... Further arguments for the blavaan function (for example `group`).
 #' @return An object of class `jaba_bugs`, accepted by `jaba()`.
-#' @export
+#' @noRd
 blavaan2bugs <- function(model, data, fun = c("bsem", "bcfa", "bgrowth"), ...) {
   if (!requireNamespace("blavaan", quietly = TRUE)) stop("blavaan2bugs: install the blavaan package")
   fun <- match.arg(fun)
@@ -134,7 +134,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   args1 <- utils::modifyList(input, list(inits = inits1, bayes = isTRUE(model$bayes), lower = model$lower[keep],
     upper = model$upper[keep]))
   args1$map <- c(input$map[setdiff(names(input$map), "parvec")], list(parvec = factor(free_pos)))
-  m1 <- do.call(jaba, args1, quote = TRUE)
+  m1 <- do.call(jaba_build_code, args1, quote = TRUE)
   fit1 <- jaba_ml(m1, start = m1$obj$par, control = control)
   ir1 <- m1$ir
   vals <- jaba_values(fit1)
@@ -154,7 +154,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
   for (v in names(vals)) inits2[[v]] <- vals[[v]]
   inits2$parvec[rho_tab[, "k"]] <- (shrink * rho0 + 1) / 2
   if (length(lay$random) > 0) inits2[[lay$random[1]]] <- values[[lay$random[1]]]
-  m2 <- do.call(jaba, utils::modifyList(input, list(inits = inits2, bayes = isTRUE(model$bayes),
+  m2 <- do.call(jaba_build_code, utils::modifyList(input, list(inits = inits2, bayes = isTRUE(model$bayes),
     lower = model$lower, upper = model$upper)), quote = TRUE)
   m2$source <- model$source
   fit2 <- jaba_ml(m2, start = m2$obj$par, control = control)
@@ -175,7 +175,7 @@ blavaan_two_stage <- function(model, shrink = 0.8, control = list()) {
 #'   `model$obj$par` (for example one row of `jaba_draws()`), used instead of
 #'   the estimate.
 #' @return A data frame with `lhs`, `op`, `rhs`, `group`, `free`, `est`.
-#' @export
+#' @noRd
 blavaan_estimates <- function(fit, par = NULL) {
   if (!is.null(par) || !inherits(fit, "jaba_fit")) {
     if (is.null(par)) par <- fit[["mode"]]
@@ -247,7 +247,7 @@ param_rows <- function(model) {
 #' @param ... Passed to `jaba_draws()`.
 #' @return A data frame with `lhs`, `op`, `rhs`, `group`, `free`, `mean`,
 #'   `sd`, `q025`, `q975`.
-#' @export
+#' @noRd
 blavaan_posterior <- function(x, n = 1000, ...) {
   draws <- jaba_draws(x, n = n, ...)
   draws <- draws[seq_len(min(n, nrow(draws))), , drop = FALSE]

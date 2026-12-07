@@ -1,7 +1,7 @@
 # 三個估計入口：jaba_ml()（在 jaba.R）、jaba_elgm()、jaba_mcmc()
 # 實作在 bayes.R（jaba_aghq、jaba_stan）與 mcmc.R（jaba_mh、jaba_gibbs），都不匯出
 
-# 一步完成：第一個引數是 BUGS 碼（而不是 jaba() 的模式）時，先用 data 與其餘引數建模
+# 一步完成：第一個引數是 jaba_model() 的模式描述（而不是 jaba() 建好的模式）時，先用 data 與其餘引數建模
 model_or_build <- function(model, data, args, caller, bayes = FALSE) {
   if (inherits(model, "jaba_model")) {
     if (!is.null(data) || length(args) > 0) {
@@ -50,7 +50,7 @@ as_bayes <- function(model, caller) {
   }
   message(caller, ": rebuilding the model with bayes = TRUE (adds the priors of `fixed`); to avoid this, ",
     "build it once with jaba(..., bayes = TRUE)")
-  do.call(jaba, c(model$input, list(bayes = TRUE)), quote = TRUE)
+  do.call(jaba_build_code, c(model$input, list(bayes = TRUE)), quote = TRUE)
 }
 
 # 貝氏外層的目標函數：sr_adaptive 的模式先找後驗眾數（逐輪更新求積中心），model$obj 是格點固定在眾數的
@@ -167,9 +167,10 @@ refreeze_adaptive <- function(model, par) {
 #' scale, with the posterior mean and SD of `v` itself. `$log_ml` is the log evidence log p(y), priors included.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
-#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
-#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or a model from
+#'   [jaba_model()]: it is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data,... Data and other [jaba()] arguments when `model` comes from
+#'   [jaba_model()].
 #' @param k Quadrature points per dimension (product grid) or level (sparse
 #'   grid). By default 5 for up to 3 outer parameters and 3 for more (product
 #'   grid), 4 for the sparse grid (see Details).
@@ -370,19 +371,19 @@ orig_scale_summary <- function(x) {
 #'   `laplace = TRUE` it stays Laplace-integrated. `sr` and `marginalize` are
 #'   always integrated inside the objective.
 #' * `method = "gibbs"` (chosen automatically when `gibbs` is given): for
-#'   discrete outer parameters such as a change point. Write them in the BUGS
-#'   code with their prior (`cp ~ dcat(pi[1:K])`), give a starting value in
+#'   discrete outer parameters such as a change point. Write them in the
+#'   model with their prior (`cp ~ dcat(pi[1:K])`), give a starting value in
 #'   `data` when calling `jaba()`, and list their possible values in `gibbs`.
 #'   One model is built per combination of values; each iteration draws every
 #'   discrete parameter from its exact conditional, then takes `mh_steps` MH
 #'   steps for the continuous ones. The number of models is the product of the
 #'   numbers of values, so keep it to a few discrete parameters. For a discrete
-#'   latent variable per person, use `marginalize` in `jaba()` instead.
+#'   latent variable per person, use `|> enumerate()` in [jaba_model()] instead.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
-#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
-#' @param data Data when `model` is BUGS code.
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or a model from
+#'   [jaba_model()]: it is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data Data when `model` comes from [jaba_model()].
 #' @param method `"mh"`, `"stan"` or `"gibbs"`.
 #' @param iter Total iterations per chain, warmup included. Default 6000 for
 #'   `"mh"` and `"gibbs"`, 2000 for `"stan"`.
@@ -399,8 +400,8 @@ orig_scale_summary <- function(x) {
 #' @param mh_steps For `"gibbs"`: MH steps for the continuous parameters per
 #'   iteration.
 #' @param max_models For `"gibbs"`: refuse more combinations than this.
-#' @param ... When `model` is BUGS code: other [jaba()] arguments (such as
-#'   `latent`). When `model` is built: for `"stan"`, further arguments for
+#' @param ... When `model` comes from [jaba_model()]: other [jaba()]
+#'   arguments. When `model` is built: for `"stan"`, further arguments for
 #'   `tmbstan()` (for example `cores`).
 #' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
 #'   scale of `model$obj$par`) and a summary with effective sample sizes. For
