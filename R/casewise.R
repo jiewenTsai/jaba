@@ -1210,7 +1210,9 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       f1 <- if (is.null(p1)) NA_real_ else tryCatch(as.numeric(m_r$obj$fn(p1)), error = function(e) NA_real_)
       if (isTRUE(f1 < f0)) fit$par <- p1
     }
-    # louis：建物件時的中心是 (ψ, θ) 的聯合眾數，換成 ψ̂ 下的後驗動差（moment_centre()，L05）
+    # louis：建物件時的中心是 (ψ, θ) 的聯合眾數，換成 ψ̂ 下的後驗動差（moment_centre()，L05）。
+    # 重用的物件先記下上一輪的中心：新中心下不能求值時換回去，「保留上一輪」才真的是上一輪的格點
+    saved_centre <- if (reuse) m_r$obj$centre()
     louis_moments(m_r$obj, fit$par)
     if (r == 1) fit$par <- louis_warmup(m_r$obj, fit$par, model$lower %||% -Inf, model$upper %||% Inf)
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
@@ -1226,6 +1228,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       } else {
         message(msg)
       }
+      if (!is.null(saved_centre)) m_r$obj$set_centre(saved_centre$mode, saved_centre$h)
       break
     }
     # 中間輪的格點中心還沒到位，-logLik 可能暫時是負的（實測第 4 輪 -39.5，最後一輪 206.79 和 glmer 相同）：

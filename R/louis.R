@@ -499,6 +499,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     fresh <- TRUE
     tau <- 0
     g_prev <- Inf
+    n_stall <- 0L
     for (it in seq_len(200)) {
       g_psi <- ev$g[psi_x]
       g_max <- max(abs(g_psi))
@@ -513,18 +514,25 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       }
       ns <- newton_step(hh$h[seq_len(k), seq_len(k)], g_psi, tau)
       if (is.null(ns)) return(louis_fail(sprintf("no descent step (|g| %.3g)", g_max)))
-      # 停滯就早點判失敗：Newton 減量 g'H⁻¹g（Boyd & Vandenberghe, 2004, §9.5.1）的一半是預期的 J 下降量，
-      # 小於 J 的浮點解析度、|g| 又沒有下降時，再走也是同一個點（每一步結果相同），原本跑滿 200 步才失敗。
-      # 外層把變異數試到下界（σ = 1e-8）時先驗精度是 1e16，ψ 的捨入誤差乘上它，|g| 停在 0.5 左右：
-      # 一個點 20 秒（E39）。只在 Hessian 剛重算、沒有阻尼時判斷；原本會收斂的求值不受影響
+      # 到了浮點極限就停：Newton 減量 g'H⁻¹g（Boyd & Vandenberghe, 2004, §9.5.1）的一半是預期的 J 下降量，
+      # 小於 J 的浮點解析度時 J 已經不能再降，這是收斂（Boyd 的停止條件），只是 |g| 降不到 inner_tol。
+      # 外層把變異數試到下界（σ = 1e-8）時先驗精度是 1e16，ψ 的捨入誤差乘上它，|g| 停在 0.5 左右，
+      # 原本跑滿 200 步、每步重算 Hessian 才失敗：一個點 20 秒（E39）。
+      # 只在 Hessian 剛重算、沒有阻尼時判斷，而且要連續兩次：上一步用舊 Hessian 走得慢時，
+      # 新 Hessian 的一步還會讓 |g| 大降，不算停滯（研究線 X1 審查 (a)）
       dec <- sum(ns$step * g_psi)
       if (isTRUE(getOption("jaba.louis_debug_inner"))) {
         message(sprintf("louis inner it %d |g| %.3g dec %.3g J %.10g fresh %s tau %.2g", it, g_max, dec, ev$j,
           fresh, ns$tau))
       }
-      if (fresh && ns$tau == 0 && dec / 2 < 64 * .Machine$double.eps * max(1, abs(ev$j)) &&
-        g_max > 0.5 * g_prev) {
-        return(louis_fail(sprintf("stalled at the floating-point limit of the objective (|g| %.3g)", g_max)))
+      stalled <- fresh && ns$tau == 0 && dec / 2 < 64 * .Machine$double.eps * max(1, abs(ev$j)) &&
+        g_max > 0.5 * g_prev
+      n_stall <- if (stalled) n_stall + 1L else 0L
+      if (n_stall >= 2L) {
+        if (isTRUE(getOption("jaba.louis_debug"))) {
+          message(sprintf("louis inner: stopped at the floating-point limit of the objective (|g| %.3g)", g_max))
+        }
+        return(list(ok = TRUE, ev = ev, h = hh$h, o_h = hh$o_h, iters = it))
       }
       lam <- 1
       improved <- FALSE
@@ -800,6 +808,15 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     }
     invisible(TRUE)
   }
+  # 在外層值 p 換成動差中心、算 f()、再換回來（ELGM 的每個節點，louis_recentred()）。
+  # 多維單位或動差算不出來時回傳 NULL，呼叫端改用聯合眾數
+  with_moments <- function(p, f) {
+    if (any(tabulate(ul$elem_unit, n_unit) != 1)) return(NULL)
+    with_centre(cur_centre$mode, cur_centre$h, function() {
+      if (!moment_centre(p)) return(NULL)
+      list(value = f())
+    })
+  }
   # 外層的起點（adaptive_ml() 第一輪用）：在 p 解內層眾數 ψ̂，固定 ψ̂，只對外層最大化其他項 o（例如 ψ 的分布），
   # 也就是把超參數配到 ψ̂ 上（兩階段估計的第二步，不修正 ψ̂ 的抽樣變異）。o 不含的外層參數不動
   hyper_fit <- function(p, lower = -Inf, upper = Inf) {
@@ -820,7 +837,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   }
   obj <- list(par = par, fn = fn, gr = gr, env = env, n_fallback = uq$n_fallback, jaba_laplace = TRUE,
     jaba_hess_compress = FALSE, with_centre = with_centre, is_corr = is_corr, hyper_fit = hyper_fit,
-    moment_centre = moment_centre, q_req = q_req,
+    moment_centre = moment_centre, with_moments = with_moments, q_req = q_req,
+    centre = function() cur_centre, set_centre = set_centre,
     jaba_louis = list(n_block = plan$n_blk,
       block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse,
       n_tape_rows = n_tp, shared_q = if (shared) q))
@@ -854,8 +872,10 @@ louis_warmup <- function(obj, p, lower = -Inf, upper = Inf, max_burst = 10L, ste
     if (!louis_moments(obj, p)) break
     if (move < tol) break
   }
+  # 在最後的中心下和起點比，沒有比較好就退回起點（研究線 X1 審查 (d)）
   f_new <- tryCatch(as.numeric(obj$fn(p)), error = function(e) NA_real_)
-  if (is.finite(f_new)) p else p0
+  f_old <- tryCatch(as.numeric(obj$fn(p0)), error = function(e) NA_real_)
+  if (is.finite(f_new) && (!is.finite(f_old) || f_new <= f_old)) p else p0
 }
 
 # adaptive_obj() 的分派：結構化 Laplace 或 TMB。回傳 NULL 時用 TMB。
@@ -872,7 +892,10 @@ louis_dispatch <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   }
   if (length(model$layers$random) == 0) return(why_not("there is no Laplace layer"))
   if (!forced) {
-    if (!identical(model$quad_tape, "lse")) return(NULL)
+    # bayes = TRUE 的模式（jaba_elgm()、jaba_mcmc() 的 freeze_adaptive()）沒有 lse 磁帶（lse_available()），
+    # 但 louis 自己錄磁帶，外層的先驗也在 o 裡：TPPCM 400 × 10 的 bayes 版 louis 和 TMB 展開磁帶的
+    # 函數值與梯度相同到 1e-8（E40）。原本只認 lse，bayes 版一律走 TMB，ELGM 在第 3 輪變 NaN
+    if (!identical(model$quad_tape, "lse") && !isTRUE(model$bayes)) return(NULL)
     idx <- setdiff(seq_len(nrow(hess)), pos)
     if (length(idx) < 20 || !eng_dense_block(hess, idx, pos)) return(NULL)
   }
@@ -883,12 +906,22 @@ louis_dispatch <- function(model, par, q, lap, lp, hess, start, pos, mode) {
   })
 }
 
-# ELGM 的節點、MH 的每一步各自重新放 θ 的點（recentred_ff() 的 louis 版）：在外層值 x 用 Laplace 磁帶找
-# 各單位的條件眾數與 Hessian，換 louis 物件的求積中心（不重錄磁帶）算函數值，再換回來
+# ELGM 的節點、MH 的每一步各自重新放 θ 的點（recentred_ff() 的 louis 版）：在外層值 x 換 louis 物件的
+# 求積中心（不重錄磁帶）算函數值，再換回來。中心用 ψ̂ 下的後驗動差（moment_centre()，和 adaptive_ml() 相同）。
+# 原本用 TMB Laplace 磁帶的 (ψ, θ) 聯合眾數：X1 之後點數不再加倍，TPPCM 400 × 10 在 sigma_a +2 SE 的節點
+# log 後驗偏 4.14，比該節點和眾數的落差 1.48 還大；動差中心偏 4e-5（研究線 X1 審查）。
+# 多維單位或動差算不出來時，退回聯合眾數。options(jaba.louis_moments = FALSE) 也用聯合眾數（比較用）
 louis_recentred <- function(model, lo) {
   lap <- model$obj
   sr <- model$layers$sr
   at_centre <- function(x, f) {
+    if (!is.null(lo$with_moments) && !isFALSE(getOption("jaba.louis_moments"))) {
+      out <- lo$with_moments(x, f)
+      if (!is.null(out)) return(out$value)
+    }
+    at_joint(x, f)
+  }
+  at_joint <- function(x, f) {
     eng_with_state(lap, {
       lap$fn(x)
       lp <- eng_last_par(lap)

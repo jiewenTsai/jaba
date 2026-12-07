@@ -90,6 +90,8 @@ refreeze_adaptive <- function(model, par) {
   lap_model$obj <- model$laplace_obj
   q <- model$sr_frozen
   new_obj <- tryCatch(adaptive_obj(lap_model, par, q), error = function(e) NULL)
+  # louis：中心換成 par 下的後驗動差（和 adaptive_ml()、louis_recentred() 相同）
+  if (!is.null(new_obj)) louis_moments(new_obj, par)
   if (is.null(new_obj) || !is.finite(as.numeric(new_obj$fn(par)))) return(NULL)
   model$obj <- new_obj
   if (!is.null(model$recentred)) {

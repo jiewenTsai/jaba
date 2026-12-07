@@ -43,6 +43,12 @@
   at the floating-point limit (a variance tried at its lower bound took
   20 s per evaluation). TPPCM 400 x 10: 275 s to 61 s, -logLik 4827.7883 to
   4827.7851 (40 points per person: 4827.7851), no refit with 20 points.
+- `jaba_elgm()` and the other Bayesian fits now use the structured Laplace
+  layer too (the automatic choice skipped it for models built with priors),
+  and each outer node re-centres at the posterior moments. TPPCM 400 x 10,
+  `k = 3`: it used to stop with an error after the TMB objective became NaN
+  (peak memory 11.9 GB); it now finishes in 759 s with 1.6 GB, and the node
+  values are within 4e-5 of 40 points per person.
 - Otherwise, a dense Laplace layer now uses TMB's compressed Hessian tape
   (TPPCM 500 x 10: peak memory 8.8 GB to 2.5 GB).
 

@@ -81,6 +81,8 @@ test_that("louis gives TMB's objective and gradient (item slopes inside the bloc
 })
 
 test_that("louis changes the quadrature centre without retaping", {
+  # 對照組是在 p2 重建的物件（聯合眾數的中心）：換中心也要用聯合眾數才可比
+  withr::local_options(jaba.louis_moments = FALSE)
   m <- louis_2pl()
   m$quad_tape <- "lse"
   pp <- louis_parts(m)
@@ -191,6 +193,8 @@ test_that("the importance-sampling correction of the Laplace layer matches TMB's
 })
 
 test_that("louis re-centred values equal TMB's re-centred tape with exact centres", {
+  # 同一個中心（聯合眾數）才是比引擎：louis 預設的動差中心另外測（下一個測試）
+  withr::local_options(jaba.louis_moments = FALSE)
   m <- louis_2pl()
   m$quad_tape <- "lse"
   pp <- louis_parts(m)
@@ -202,4 +206,27 @@ test_that("louis re-centred values equal TMB's re-centred tape with exact centre
     p_i <- pp$par + rnorm(length(pp$par), 0, 0.15)
     expect_equal(rc_lo$fn(p_i), rc_tmb$fn(p_i), tolerance = 1e-9)
   }
+})
+
+test_that("louis re-centres each outer value at the posterior moments, closer to a fine grid", {
+  m <- louis_2pl(n = 150)
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_5 <- louis_obj(m, pp$par, 5, pp$lap, pp$lp, pp$hess, pp$start, pp$pos, pp$mode)
+  o_40 <- louis_obj(m, pp$par, 40, pp$lap, pp$lp, pp$hess, pp$start, pp$pos, pp$mode)
+  rc_mom <- louis_recentred(m, o_5)
+  rc_ref <- louis_recentred(m, o_40)
+  rc_joint <- withr::with_options(list(jaba.louis_moments = FALSE), louis_recentred(m, o_5))
+  set.seed(5)
+  for (i in 1:3) {
+    p_i <- pp$par + rnorm(length(pp$par), 0, 0.15)
+    f_ref <- rc_ref$fn(p_i)
+    f_mom <- rc_mom$fn(p_i)
+    f_joint <- withr::with_options(list(jaba.louis_moments = FALSE), rc_joint$fn(p_i))
+    expect_lt(abs(f_mom - f_ref), abs(f_joint - f_ref))
+  }
+  # 換回來：求值後物件的中心不變
+  f0 <- as.numeric(o_5$fn(pp$par))
+  rc_mom$fn(pp$par + 0.2)
+  expect_equal(as.numeric(o_5$fn(pp$par)), f0, tolerance = 1e-12)
 })
