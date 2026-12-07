@@ -85,6 +85,10 @@
 - `vcov()` and `summary()` no longer build an AD Hessian over grid sums of
   3 or more dimensions (it ran out of memory), and probe log-scale edges
   only where the curvature allows one (2PL: 15 s to 0.1 s).
+- Per-unit scores and the Kass-Steffey term (`jaba_casewise()`, `jaba_ipcr()`,
+  `cut(se = "sandwich")`) use a sparse Jacobian: each unit's output is swept
+  over its own part of the tape only. MNLFA with 1000 persons and 60
+  parameters: `jaba_casewise()` 10.7 s to 5.0 s, same values to 1e-13.
 - TMB internals are reached only through accessors, and the functions
   that evaluate the objective at many points restore TMB's state on exit.
 - Generated quantities no longer enter the objective. A Markov chain of

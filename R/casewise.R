@@ -409,12 +409,24 @@ unit_scores <- function(g, par, post) {
 # 逐單位的輸出（m = 單位數）時成本隨單位數平方成長。m > p 時改用兩次反向：
 #   G(v) = ∇_θ Σ_i v_i f_i(θ) = J' v 對 v 是線性的，所以 G 對 v 的 Jacobian 就是 J'，只要 p 次掃描
 #   （G 的磁帶約為 f 的 3 倍）。2PL 1000 人：score 12.7 秒 → 1.6 秒，差 1e-15
+# 更快的是稀疏 Jacobian（sparse = TRUE，預設）：逐單位的輸出 f_i 只讀單位 i 的資料，TMBad 的 jacfun(sparse = TRUE)
+# 對每個輸出只掃它的相依子圖，總成本約為一條 f 的磁帶加上相依分析，和外層參數個數 p 無關。
+# MNLFA 1000 人 × 60 參數：score 4.27 秒 → 1.26 秒，差 7e-16（#56，2026-12-07）。
+# 輸出共用一大段計算時（每個單位都讀同一個大矩陣的分解），共用的部分每個輸出掃一次，可能反而慢；
+# 稀疏版失敗時退回兩次反向
 # f 可以是 R 函數或磁帶（MakeTape 的結果可以在另一個 MakeTape 裡呼叫）
-wide_jacobian <- function(f, par, n_out = NULL) {
+wide_jacobian <- function(f, par, n_out = NULL, sparse = TRUE) {
   par0 <- as.numeric(par)
   n_par <- length(par0)
   if (is.null(n_out)) n_out <- length(f(par0))
   if (n_out <= n_par) return(RTMB::MakeTape(function(th) f(th), par0)$jacobian(par0))
+  if (sparse) {
+    jac <- tryCatch({
+      jf <- RTMB::MakeTape(function(th) f(th), par0)$jacfun(sparse = TRUE)
+      as.matrix(jf(par0))
+    }, error = function(e) NULL)
+    if (!is.null(jac) && identical(dim(jac), c(as.integer(n_out), n_par))) return(unname(jac))
+  }
   # 輸入順序 (v, θ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
   tape_v <- RTMB::MakeTape(function(z) sum(z[seq_len(n_out)] * f(z[n_out + seq_len(n_par)])), c(rep(0, n_out), par0))
   grad_v <- tape_v$jacfun()
