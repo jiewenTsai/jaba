@@ -87,7 +87,11 @@ auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10, assigned 
     par_vars <- unique(vapply(ir$decls[ir$row_decl[par_rows]], `[[`, character(1), "target"))
     # 自己的其他元素（例如 AR(1) 的 v[t - 1]）另外說明
     other_vars <- setdiff(par_vars, v)
-    if (v %in% data_names) {
+    # 部分給成資料的變數：缺的元素直接連到資料（缺失的共變量、幾個人已知的 θ）才積掉。缺的元素的
+    # 隨機子節點是其他未知量時（mu_b → b）是超參數，照整個沒給時的規則分層：以前一律積掉，外層的 mu_b
+    # 被放到固定格點上求積，模式變了（E78）
+    miss_kids <- if (v %in% data_names) ir_dependents(ir, rows, self = FALSE, stoch_only = TRUE) else integer()
+    if (length(miss_kids) > 0 && all(ir$row_obs[miss_kids])) {
       why[[v]] <- "its missing values are integrated out"
     } else if (length(other_vars) > 0) {
       why[[v]] <- sprintf("its distribution depends on unknown %s", paste(other_vars, collapse = ", "))

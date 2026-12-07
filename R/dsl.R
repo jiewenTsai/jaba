@@ -893,8 +893,10 @@ dsl_translate <- function(model, data) {
     if (!is.null(s$fix) && s$kind != "unknown") {
       stop(sprintf("jaba_model: `%s` is in `data`, so fix() does not apply", s$name), call. = FALSE)
     }
-    if (s$kind == "obs" && !is.null(s$method)) {
-      stop(sprintf("jaba_model: `%s` is in `data` (observed), so it cannot be integrated out", s$name), call. = FALSE)
+    # 部分給成資料（有 NA）時，管線作用在缺的元素上（例如幾個人的 θ 已知，其餘求積，E78）
+    if (s$kind == "obs" && !is.null(s$method) && !anyNA(data[[s$name]])) {
+      stop(sprintf(paste0("jaba_model: `%s` is in `data` (observed), so it cannot be integrated out; ",
+        "give NA for the elements to integrate"), s$name), call. = FALSE)
     }
     if (s$kind == "determ" && !is.null(data[[s$name]])) {
       stop(sprintf("jaba_model: `%s` is in `data`; observed variables are written `%s ~ dist(...)`", s$name, s$name),

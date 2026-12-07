@@ -58,6 +58,18 @@
   the cut posterior. `cut(feedback = TRUE)` prints how far the full model moves
   the shared parameters.
 - New `jaba_pbmi()`: posterior bootstrap for the cut model.
+- A variable given partly in `data` (NA for the rest) is integrated over
+  its missing elements only when those elements feed the data directly (a
+  missing covariate, theta known for a few persons). An outer vector such as
+  `mu_b`, whose elements feed other unknowns, now gets the layer it would get
+  with no data at all. Before, it was integrated on a fixed grid, which
+  changed the model.
+- Variables that jaba moves into the quadrature layer by itself use
+  adaptive quadrature even when no `|> quadrature()` is written. Before,
+  they fell to the fixed grid `SR(-7, 7, 0.2)`.
+- `|> quadrature()` and the other pipes work on a variable given partly in
+  `data` and act on its missing elements. On a variable with no NA they
+  still stop.
 
 ## Three-layer models with a dense Laplace layer
 

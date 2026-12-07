@@ -1,4 +1,9 @@
 "file","test","call","n_par","fn_start","fn_moved"
+"test-l1-dsl-partly-data.R","a missing covariate is still integrated out, and matches the closed form",1,5,477.604964250365,474.621620705549
+"test-l1-dsl-partly-data.R","a missing covariate is still integrated out, and matches the closed form",2,3,466.917787412993,464.510454483004
+"test-l1-dsl-partly-data.R","an outer vector partly in data stays an outer parameter",1,6,246.209935148423,246.23744559102
+"test-l1-dsl-partly-data.R","theta partly in data is integrated adaptively, with or without quadrature()",1,10,278.7854000599,279.097186024744
+"test-l1-dsl-partly-data.R","theta partly in data is integrated adaptively, with or without quadrature()",2,10,278.7854000599,279.097186024744
 "test-l1-dsl.R","2PL in the embedded syntax gives the same fit as the wide BUGS model (LSAT7)",1,10,2658.8059310527,2658.87639176244
 "test-l1-dsl.R","2PL in the embedded syntax gives the same fit as the wide BUGS model (LSAT7)",2,10,2658.80593105253,2658.87639176227
 "test-l1-dsl.R","a discrete latent class (categorical |> enumerate()) gives the same fit as BUGS",1,4,411.167844333229,411.894216895841

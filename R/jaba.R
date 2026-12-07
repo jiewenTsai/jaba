@@ -248,6 +248,7 @@ jaba_build_code <- function(code, data = list(), constants = list(), inits = lis
         stop("jaba: give `quadrature` (adaptive) or `sr`/`grid` (fixed grid) in `latent`, not both", call. = FALSE)
       }
       want_quad <- !is.null(names(latent)) && "quadrature" %in% names(latent)
+      want_grid <- !is.null(names(latent)) && any(c("sr", "grid") %in% names(latent))
       if (!is.null(names(latent))) {
         hit <- names(latent) %in% names(alias)
         names(latent)[hit] <- alias[names(latent)[hit]]
@@ -259,6 +260,9 @@ jaba_build_code <- function(code, data = list(), constants = list(), inits = lis
       user_all <- unlist(latent, use.names = FALSE)
       auto <- auto_layers(ir, names(data), user_all, bayes, assigned = user_all)
       auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
+      # jaba 自己加進求積層的變數（缺失的共變量、部分已知的 θ）：沒有人要固定格點時用適應性求積。
+      # 以前只有寫了 quadrature() 才是適應性，否則落到 SR(-7, 7, 0.2) 的固定格點（E78）
+      if (!want_quad && !want_grid && length(setdiff(auto$sr, user_all)) > 0) want_quad <- TRUE
       if (!want_quad) {
         auto$sr_adaptive <- NULL
       } else {
