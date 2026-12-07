@@ -1,15 +1,14 @@
 # jaba: Just Another Bayesian Approximation
 
-jaba rewrites BUGS models (as written for JAGS, WinBUGS and nimble) into a vectorized RTMB objective function, then hands it to RTMB's automatic differentiation and Laplace approximation.
+jaba fits statistical models with RTMB. You write the model in an R-embedded syntax (`jaba_model()`). jaba translates it into its own intermediate representation (IR), generates a vectorized RTMB objective function, and hands it to RTMB's automatic differentiation and Laplace approximation. BUGS code and hand-written RTMB functions go through the same estimators.
 
-It is **an engine, not a new estimator**: every integration method is an existing tool. jaba does only two things:
+It is an engine, not a new estimator. Every integration method is an existing tool. jaba does three things:
 
-- It lets users describe a model in the familiar BUGS syntax.
-- It lets each unknown use its own integration method.
+- It lets each unknown use its own integration method: adaptive quadrature, a fixed grid, an exact sum over classes, or Laplace.
+- It puts these layers together. Persons go in the inner layer, effects with rich information (random items, groups, raters) in a Laplace layer, and means and variances in the outer layer, fitted by ML, ELGM or MCMC.
+- It fits models in modules (`|> cut()`): a measurement module first, then the structural part with the measurement estimates fixed and the standard errors corrected.
 
-Version: 0.6.1 (2026-12-05). v0.1 had only an ML outer layer. v0.2 added Bayesian outer layers (EB, AGHQ/ELGM, tmbstan, MH, Gibbs). v0.3 consolidates the estimation functions into `jaba()` plus three entry points: `jaba_ml()`, `jaba_elgm()` and `jaba_mcmc()`. v0.4 adds `jaba_vi()` (Gaussian variational approximation with an ELBO and Schur-complement SEs) and fixes from a review of the whole package. v0.4.1 lets `jaba(code, data, method = "vi")` run it, so every estimator goes through the one entry point. v0.4.2 re-centres the latent quadrature at each value of the outer parameters in the Bayesian estimators. v0.5 reads BUGS code itself, without nimble, and adds the R-embedded syntax (`jaba_model()`). v0.6 gives jaba its own intermediate representation (IR) and `simulate()`. See [NEWS.md](NEWS.md) for the changes in each version.
-
-The earlier line, with nimble parsing the BUGS code, continues as the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs) (jaba 0.4.2 renamed; its branch `exp-0.5` holds jaba 0.5.0), so it can be installed next to this one.
+Version: 0.7.0 (development, 2026-12-07). See [NEWS.md](NEWS.md) for the changes in each version. The earlier line, with nimble parsing the BUGS code, continues as the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs).
 
 Installation:
 
@@ -19,9 +18,101 @@ remotes::install_github("jiewenTsai/jaba")
 
 ## Quick start
 
+A 2PL on the LSAT7 data, in long format (one row per response):
+
 ```r
 library(jaba)
-y <- as.matrix(mirt::expand.table(mirt::LSAT7))
+y_wide <- as.matrix(mirt::expand.table(mirt::LSAT7))
+n_person <- nrow(y_wide)
+n_item <- ncol(y_wide)
+lsat7 <- list(
+  y = as.vector(y_wide),
+  person = rep(seq_len(n_person), times = n_item),
+  item = rep(seq_len(n_item), each = n_person),
+  n_person = n_person,
+  n_item = n_item
+)
+
+twopl <- jaba_model({
+  log_a ~ normal(0, 1, dim = n_item)
+  b ~ normal(0, 2, dim = n_item)
+  theta ~ normal(0, 1, dim = n_person) |> quadrature()
+  y ~ bernoulli(logit = exp(log_a[item]) * (theta[person] - b[item]))
+})
+
+fit <- jaba(twopl, data = lsat7, method = "ml")
+fit            # -logLik 2658.806 (mirt: 2658.805), theta by adaptive quadrature with 10 points
+summary(fit)   # estimates and standard errors
+```
+
+Each line declares one unknown or the data. A pipe after a declaration says how the unknown is integrated out:
+
+| Pipe | Integration |
+|---|---|
+| `\|> quadrature(points = )` | Adaptive Gauss–Hermite quadrature per unit. Without `points`: 10 per dimension up to 3 dimensions, 7 for 4, 4 from 5 on. `jaba_ml()` checks the number of points and refits with twice as many when the estimate would move more than 0.1 joint SEs |
+| `\|> grid(nodes = )` | A fixed grid, summed directly (sequential reduction) |
+| `\|> laplace()` | Laplace approximation |
+| `\|> enumerate()` | Exact sum over the classes of a discrete unknown |
+| `\|> vi()` | Gaussian variational approximation |
+| `\|> cut()` | Estimated from the measurement module only, then fixed (see below) |
+
+Unknowns without a pipe are outer-layer parameters. Under ML only the range of their prior is used (`half_normal` keeps `sigma` positive). The Bayesian fits use the whole prior. `method = "ml"`, `"bayes"` (ELGM), `"mcmc"`, `"stan"` or `"vi"` picks the outer layer. The distributions are `normal`, `lognormal`, `half_normal`, `student_t`, `logistic`, `exponential`, `gamma`, `weibull`, `beta`, `beta_proportion`, `uniform`, `bernoulli`, `binomial`, `poisson`, `negative_binomial`, `zero_inflated_poisson`, `categorical`, `ordered_logistic`, `ordered_probit`, `partial_credit`, `shash`, `asymmetric_laplace`, `multi_normal`, `lkj_corr`, `dirichlet`, `wishart`, `inv_wishart`, `random_walk` and `loglik`. See `?jaba_model`.
+
+## Three layers: random item parameters
+
+The two-parameter partial credit model with random item parameters has three layers. `theta` is integrated out by quadrature per person, the item parameters by Laplace, and their means and SDs are estimated in the outer layer:
+
+```r
+tppcm_random <- jaba_model({
+  mu_a ~ normal(0, 1)
+  sigma_a ~ half_normal(1)
+  mu_b ~ normal(0, 3, dim = 3)
+  sigma_b ~ half_normal(2)
+  log_a ~ normal(mu_a, sigma_a, dim = c(n_item, 3)) |> laplace()
+  b ~ normal(mu_b, sigma_b, dim = c(n_item, 3)) |> laplace()
+  theta ~ normal(0, 1, dim = n_person) |> quadrature(points = 10)
+  y ~ partial_credit(theta[person], b[item, ], disc = exp(log_a[item, ]))
+})
+```
+
+Once `theta` is integrated out, every item parameter depends on every other through the persons, so the Laplace block is dense. TMB's sparse Hessian tape is then slow and large. jaba 0.7.0 has a structured Laplace layer for this case (Louis' identity for the Hessian, adjoint gradient). `control = list(laplace_engine = "auto")` picks it when the block is dense and has at least 20 elements. Its value and gradient equal TMB's to rounding. With 400 persons and 10 items, `jaba_ml()` takes about 43 s (TMB: 961 s) and `jaba(method = "bayes")` with 3 points per outer dimension finishes with 1.6 GB of memory (TMB stopped after 11.9 GB). The tutorial [tppcm-random-items](tutorials/tppcm-random-items.md) compares the two engines.
+
+## Modular estimation: `cut()`
+
+`|> cut()` marks parameters that the measurement module alone should determine. Below, the item difficulties come from the Rasch model alone, and the school model (`u`, `gamma`, `tau`, `sw`) cannot change them:
+
+```r
+rasch_schools <- jaba_model({
+  b ~ normal(0, 5, dim = n_item) |> cut()
+  gamma ~ normal(0, 5)
+  tau ~ half_normal(2)
+  sw ~ half_normal(2)
+  u ~ normal(gamma * z, tau, dim = n_school) |> laplace()
+  theta ~ normal(u[school], sw, dim = n_person) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item])
+})
+# schools: a list with y, person, item, school (of each person), z (a school covariate)
+# and the sizes n_person, n_item, n_school
+fit_cut <- jaba(rasch_schools, data = schools, method = "ml")
+summary(fit_cut)
+```
+
+jaba fits the measurement module first (here a Rasch model with a free SD of `theta`), moves the estimates of `b` into the data, and fits the rest. On simulated data (30 schools of 20 persons, 6 items) this takes 2.3 s. The estimates equal those of the full model when it is correctly specified (`gamma` 0.361, `tau` 0.402, `sw` 0.974). The second-step SEs without correction are too small (`sw` 0.067 against 0.071). `cut(se = )` chooses the standard errors:
+
+| `se` | Method |
+|---|---|
+| `"corrected"` (default) | Two-step correction (Murphy and Topel 1985) |
+| `"naive"` | Second step only, measurement estimates treated as known |
+| `"sandwich"` | Stacked M-estimator |
+| `"md"` | Sandwich with the Mancl and DeRouen (2001) small-sample correction |
+
+`method = "bayes"` gives the cut posterior, `jaba_pbmi()` a posterior bootstrap, and `cut(feedback = TRUE)` prints how far the full model would move the cut parameters. `cut()` also works in BUGS code.
+
+## Other front ends
+
+BUGS code, as written for JAGS, WinBUGS and nimble, is read by jaba itself:
+
+```r
 code <- quote({
   for (p in 1:P) {
     theta[p] ~ dnorm(0, sd = 1)
@@ -34,16 +125,14 @@ code <- quote({
     b[j] ~ dnorm(0, sd = 2)
   }
 })
-fit <- jaba_ml(code, list(y = y, P = nrow(y), J = ncol(y)), latent = "theta")
-fit            # -logLik 2658.806 (mirt: 2658.805); how each unknown was handled
-summary(fit)   # estimates and standard errors
+fit <- jaba_ml(code, list(y = y_wide, P = nrow(y_wide), J = ncol(y_wide)), latent = "theta")
 ```
 
-One list holds data, covariates and sizes; starting values are optional; `latent` names the per-person (or per-group) unknowns. Unknowns whose distribution involves another unknown (`u[s] ~ dnorm(0, sd = tau)`), discrete unknowns (`z[i] ~ dcat(...)`) and missing values are recognized as latent without being named, and jaba picks the integration method for each. `jaba_elgm()` and `jaba_mcmc()` take the same arguments for Bayesian fitting. The [quick start tutorial](tutorials/quickstart.md) ([Chinese](tutorials/quickstart-zh.md)) walks through regression, lmer and glmer models, Rasch, 2PL and latent classes; it was revised after two rounds of testing with undergraduate readers.
+One list holds data, covariates and sizes. Starting values are optional. `latent` names the per-person (or per-group) unknowns. Unknowns whose distribution involves another unknown (`u[s] ~ dnorm(0, sd = tau)`), discrete unknowns (`z[i] ~ dcat(...)`) and missing values are recognized as latent without being named, and jaba picks the integration method for each. The [quick start tutorial](tutorials/quickstart.md) ([Chinese](tutorials/quickstart-zh.md)) walks through regression, lmer and glmer models, Rasch, 2PL and latent classes in BUGS code.
 
-Models not written in BUGS can use the same estimators: `jaba_rtmb(f, parameters, sr = "theta", random = ...)` wraps a hand-written RTMB objective into a model for `jaba_ml()`, `summary()`, `jaba_elgm()` and `jaba_mcmc()`.
+`jaba_rtmb(f, parameters, sr = "theta", random = ...)` wraps a hand-written RTMB objective into a model for the same estimators. `blavaan2bugs()` turns a model in lavaan syntax into BUGS code.
 
-The rest of this README describes the full interface: `jaba()` builds the model with explicit layers (`fixed`, `random`, `sr`, `marginalize`), and `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` fits it.
+The rest of this README describes the full interface of the BUGS front end and the estimators: `jaba()` builds the model with explicit layers (`fixed`, `random`, `sr`, `marginalize`), and `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` fits it. A pipe in `jaba_model()` corresponds to a layer: `quadrature()` and `grid()` to `sr`, `laplace()` to `random`, `enumerate()` to `marginalize`, and no pipe to `fixed`.
 
 ## Terms
 
@@ -65,7 +154,9 @@ The rest of this README describes the full interface: `jaba()` builds the model 
 ## Workflow
 
 ```
-BUGS code ──jaba's BUGS reader (bugs_ir)──> declarations (the IR)
+jaba_model({ ... }) ─┐
+BUGS code ───────────┼──> declarations (jaba's IR)
+                     │    (jaba_rtmb(f) skips the IR and code generation)
           ──jaba code generation──> vectorized RTMB objective function (−log L)
           ──RTMB::MakeADFun──> tape
           ──outer layer──> jaba_ml()    maximization (ML; MAP when bayes = TRUE)
@@ -325,7 +416,7 @@ Densities that BUGS does not have are built in:
 - `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.
 - `y ~ dald(mu, sigma, tau)`: the asymmetric Laplace distribution, whose location `mu` is the `tau` quantile. It is the likelihood of Bayesian quantile regression (Yu & Moyeed 2001). The density has a kink at `y = mu`. Under ML, the location estimate minimizes the check loss, as `quantreg::rq()` does, but the objective has corners there. With `bayes = TRUE`, use `jaba_mcmc()`.
 
-Adaptive quadrature for `sr`: `jaba(..., sr = c("z1", "z2"), sr_adaptive = 10)` replaces the fixed `sr_grid` by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` centers each unit's grid at its posterior mode under the starting values, scales it by the posterior covariance there, and fits; the centers are then moved to the modes under the new estimates and the fit repeated until the log-likelihood changes by less than 1e-6 (usually 3–4 rounds, kept in `fit$adaptive_path`). An earlier version started from a Laplace fit, which diverged for the 2PL on LSAT6 (slopes to 1e45); starting from the starting values gives mirt's −2466.653 there. The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 5.5 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3 s, and on 5.13 (LMS) from 90 s to 14 s, with the same log-likelihoods. `random` variables stay in the Laplace layer. With one point per dimension (`sr_adaptive = 1`) `jaba_ml()` fits the Laplace approximation itself: with centers fixed within a round, one point gives a different and wrong estimate (a random-effect SD of 12.3 against 1.80 from `glmer`). A warning says when the centers have not settled after 10 rounds. Under `bayes = TRUE`, `jaba_elgm()` and `jaba_mcmc()` keep the grid centered at the posterior mode (the nodes are not moved for each value of the outer parameters).
+Adaptive quadrature for `sr`: `jaba(..., sr = c("z1", "z2"), sr_adaptive = 10)` replaces the fixed `sr_grid` by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` centers each unit's grid at its posterior mode under the starting values, scales it by the posterior covariance there, and fits; the centers are then moved to the modes under the new estimates and the fit repeated until the log-likelihood changes by less than 1e-6 (usually 3–4 rounds, kept in `fit$adaptive_path`). An earlier version started from a Laplace fit, which diverged for the 2PL on LSAT6 (slopes to 1e45); starting from the starting values gives mirt's −2466.653 there. The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 5.5 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3 s, and on 5.13 (LMS) from 90 s to 14 s, with the same log-likelihoods. `random` variables stay in the Laplace layer. With one point per dimension (`sr_adaptive = 1`) `jaba_ml()` fits the Laplace approximation itself: with centers fixed within a round, one point gives a different and wrong estimate (a random-effect SD of 12.3 against 1.80 from `glmer`). A warning says when the centers have not settled after 10 rounds. In 0.7.0 `|> quadrature()` in `jaba_model()` is always adaptive. With the structured Laplace layer, each person's grid is centred and scaled at the posterior mean and SD of theta given the Laplace-layer mode (moment centring), and `jaba_elgm()` re-centres it at every outer node without retaping. Otherwise `jaba_elgm()` and `jaba_mcmc()` re-centre at the posterior mode for each value of the outer parameters.
 
 Case-wise results: `jaba_casewise(fit, q = 7)` splits the marginal log-likelihood into one term per independent unit and differentiates each term with respect to the outer parameters. A unit is the smallest group of latent variables (`random`, `sr`, `marginalize`) that the data connect: the persons when each person has a theta, the schools when students are nested in schools. Each unit's integral uses adaptive Gauss–Hermite quadrature, centered at the unit's Laplace mode and scaled by its posterior covariance; `q = 1` is the Laplace approximation. The result holds the per-unit log-likelihoods, the scores, the EAPs and posterior SDs of the latent variables, and the individual parameter contributions (IPC, `par + n H^{-1} score_i`). `jaba_ipcr(fit, covariates)` regresses the IPCs on unit covariates (IPC regression, Arnold et al., 2020). Checks: for a 2PL the scores and EAPs equal `mirt::estfun()` and `mirt::fscores()` (differences below 1e-5); for a random-intercept model and a latent class model the per-unit log-likelihoods and scores equal the closed forms; in the Poisson growth model of Mplus UG 6.6 (two latent variables per person) the per-person terms sum to the fitted log-likelihood with q = 15. Latent variables with `map`, and units with many latent dimensions at large `q` (the grid has `q^d` points), are not supported.
 
@@ -333,8 +424,9 @@ Exploratory factor analysis: fit the model with any identified unrotated loading
 
 Cox regression is written as the counting-process Poisson model of the BUGS *Leuk* example. It has one row per person and event time in the risk set, `dn[r] ~ dpois(exp(b * x[id[r]] + lh[k[r]]))`, with the log baseline hazard increments `lh` in `fixed`. The estimates of `b` and their SEs equal `survival::coxph(ties = "breslow")`. The maximized log-likelihood is the partial log-likelihood + Σ d_k log d_k − D. A frailty term goes in `random`.
 
-Comparison tutorials against other packages (tppcm/TAM, birtRcpp, birt, kits), with
-estimates, standard errors and time, are in [`tutorials/`](tutorials/README.md).
+Comparison tutorials against other packages (tppcm/TAM, birtRcpp, birt, kits, GDINA, mclust and
+lcmm, 25 examples of the Mplus User's Guide), with estimates, standard errors and time, and the
+three-layer TPPCM with random item parameters, are in [`tutorials/`](tutorials/README.md).
 
 Full scripts are in `inst/examples/`:
 
