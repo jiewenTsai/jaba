@@ -1,5 +1,5 @@
 ---
-title: "jaba vs birt: a response-time model, and birt's JAGS code in jaba"
+title: "jaba vs birt: a response-time model"
 format: gfm
 execute:
   message: false
@@ -7,9 +7,8 @@ execute:
 ---
 
 birt fits item response models with one or two latent variables from lavaan-style syntax, in
-RTMB. It can also write its model as JAGS code (`jags_code()`). This tutorial fits the same
-model in jaba's embedded syntax and compares the maximum likelihood fits. At the end it passes
-birt's JAGS code to jaba as well.
+RTMB. This tutorial fits the same model in jaba's embedded syntax and compares the maximum
+likelihood fits.
 
 ## Model and data
 
@@ -126,45 +125,6 @@ knitr::kable(timing, digits = 1)
 
 birt's time includes its standard errors, scores and reliability.
 
-## jaba, from birt's JAGS code
-
-jaba also reads BUGS and JAGS text, so birt's own code can be fitted directly.
-
-```{r}
-#| output: false
-jags_txt <- jags_code(model_syntax, data = d)
-```
-
-```{r}
-#| echo: false
-cat(head(strsplit(jags_txt, "\n")[[1]], 8), "  ...", tail(strsplit(jags_txt, "\n")[[1]], 9), sep = "\n")
-```
-
-jaba rewrites JAGS truncation such as `sigma_t1 ~ dt(0, 1, 3) T(0,)`. In BUGS code the layers
-are named in the call. `mu_load_ability` appears only in the priors of the loadings. jaba asks
-for every unknown to be in a layer, so it is passed in `constants`. Under ML it has no effect.
-
-```{r}
-loadings <- paste0("lam_ability_y", items)
-sigmas <- paste0("sigma_t", items)
-inits <- c(
-  setNames(as.list(rep(1, 10)), loadings),
-  setNames(as.list(rep(0, 10)), paste0("d_y", items)),
-  setNames(as.list(colMeans(d[paste0("t", items)])), paste0("xi_t", items)),
-  setNames(as.list(rep(0.5, 10)), sigmas),
-  list(sd_speed = 0.3, r_ability_speed = 0)
-)
-fit_jags <- timed(jaba_ml(jaba(jags_txt,
-  constants = list(N = nrow(d), mu_load_ability = 0),
-  data = as.list(d[c(paste0("y", items), paste0("t", items))]),
-  inits = inits,
-  fixed = c(loadings, paste0("d_y", items), paste0("xi_t", items), sigmas, "sd_speed", "r_ability_speed"),
-  log_par = c(loadings, sigmas, "sd_speed"),
-  sr = "ability",
-  random = "speed")))
-c(logLik_jags_code = -fit_jags$value$nll, logLik_embedded = -fit$value$nll, seconds = fit_jags$sec)
-```
-
 ## What to take away
 
 - The ML fit has the same log-likelihood as birt's own engine to 1e-3, and the 42 estimates
@@ -172,9 +132,9 @@ c(logLik_jags_code = -fit_jags$value$nll, logLik_embedded = -fit$value$nll, seco
   and `r round(fit$sec + se$sec, 1)` for jaba in this render.
 - The difference is the integration. birt uses per-person AGHQ (k = 9) for both latent
   variables. jaba uses a fixed grid for ability and Laplace for speed. Both are accurate here.
-- The JAGS code of another package is also a valid jaba input. jaba parsed birt's code (with
-  its `logit(p) <- ...` links and `T(0,)` priors) and gave the same log-likelihood.
-- What stays in birt. birt's ordinal items (`dordered.logit` and `max()` in its JAGS code),
+- birt can also write its model as JAGS code (`jags_code()`). jaba does not read BUGS or JAGS
+  code; the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs) does.
+- What stays in birt. birt's ordinal items,
   sinh-arcsinh residuals, quantile models, censoring and its ELGM summaries have no direct
   jaba counterpart. For a Bayesian fit in jaba, use `method = "elgm"` or `method = "mcmc"`. With 42 outer
   parameters, use a Gaussian at the mode or MCMC rather than a full product grid.

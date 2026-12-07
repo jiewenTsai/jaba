@@ -13,8 +13,7 @@ the class out exactly with `|> enumerate()`. This tutorial fits two mixtures twi
 - a growth mixture model (GMM) with lcmm.
 
 The GMM also shows the one combination jaba refuses: a Laplace effect inside the classes. The
-jaba models are written in jaba's embedded syntax, except one GMM form that needs BUGS (see
-below).
+jaba models are written in jaba's embedded syntax.
 
 ```{r}
 library(jaba)
@@ -119,73 +118,13 @@ fit_l <- timed(gridsearch(rep = 30, maxiter = 15, minit = m1,
   hlme(y ~ time, random = ~ time, subject = "id", ng = 2, mixture = ~ time, data = long, verbose = FALSE)))
 ```
 
-### jaba: the same analytic integral
+### jaba
 
 The analytic form writes the implied covariance of the five measurements and uses a
-multivariate normal. Then only the class is left to sum out. This model stays in BUGS: the
-embedded syntax cannot yet build a covariance matrix from scalar parameters
-($s_{00}$, $s_{01}$, $s_{11}$, $\sigma^2$).
-
-```{r}
-code_gmm <- quote({
-  e[1] <- exp(0)
-  e[2] <- exp(alpha)
-  for (k in 1:2) {
-    pr[k] <- e[k] / sum(e[1:2])
-  }
-  alpha ~ dnorm(0, sd = 3)
-  for (k in 1:2) {
-    for (t in 1:T) {
-      m[k, t] <- b0[k] + b1[k] * time[t]
-    }
-    b0[k] ~ dnorm(0, sd = 10)
-    b1[k] ~ dnorm(0, sd = 10)
-  }
-  for (t in 1:T) {
-    for (u in 1:T) {
-      V[t, u] <- s00 + s01 * (time[t] + time[u]) + s11 * time[t] * time[u] + sigma2 * (t == u)
-    }
-  }
-  s00 ~ dunif(0, 10)
-  s11 ~ dunif(0, 10)
-  s01 ~ dnorm(0, sd = 1)
-  sigma2 ~ dunif(0, 10)
-  for (i in 1:N) {
-    z[i] ~ dcat(pr[1:2])
-    y[i, 1:T] ~ dmnorm(m[z[i], 1:T], cov = V[1:T, 1:T])
-  }
-})
-build_gmm <- timed(jaba(code_gmm,
-  constants = list(N = n_sub, T = n_time, time = time),
-  data = list(y = y),
-  inits = list(alpha = 0, b0 = c(0, 2), b1 = c(0, -0.3), s00 = 0.5, s11 = 0.1, s01 = 0, sigma2 = 0.3),
-  fixed = c("alpha", "b0", "b1", "s00", "s11", "s01", "sigma2"),
-  log_par = c("s00", "s11", "sigma2"),
-  marginalize = "z"))
-fit_gmm <- timed(jaba_ml(build_gmm$value))
-se_gmm <- summary(fit_gmm$value)
-```
-
-lcmm reports the class-membership logit of class 1 against class 2 (the opposite sign of jaba's
-`alpha`), and the covariance of the random effects in the order intercept variance, covariance,
-slope variance.
-
-```{r}
-best <- fit_l$value$best
-lcmm_est <- c(-best[1], best[2:5], best[6], best[8], best[7], best[9]^2)
-data.frame(
-  parameter = c("alpha", "b0[1]", "b0[2]", "b1[1]", "b1[2]", "s00", "s11", "s01", "sigma2"),
-  lcmm = round(lcmm_est, 4),
-  jaba = round(se_gmm$est_orig, 4),
-  jaba_se = round(se_gmm$se_orig, 4)
-)
-c(logLik_lcmm = fit_l$value$loglik, logLik_jaba = -fit_gmm$value$nll,
-  sec_lcmm = fit_l$sec, sec_jaba_build = build_gmm$sec, sec_jaba_fit = fit_gmm$sec)
-```
-
-The lcmm time is for 30 starts. jaba ran one start, chosen near the truth. With a poor start,
-jaba can stop at a local maximum just like a single `hlme()` call (which here stopped at
-logLik −1896.0). Try several starts.
+multivariate normal, so only the class is left to sum out. The embedded syntax cannot yet build
+a covariance matrix from scalar parameters ($s_{00}$, $s_{01}$, $s_{11}$, $\sigma^2$), so this
+tutorial does not fit the analytic form in jaba. Up to 0.7.0 it was written in BUGS and gave
+lcmm's log-likelihood, −1869.639.
 
 ### Why not integrate the random effects by Laplace?
 
@@ -216,11 +155,11 @@ tryCatch(jaba(gmm_laplace, data = long_re, method = "ml", inits = inits_re),
 ```
 
 A fixed grid is exact here, because a grid sum handles a mixture. With `u0` and `u1` on
-`|> grid(nodes = seq(-6.9, 6.9, by = 0.2))`, a separate run reproduced the analytic fit with
+`|> grid(nodes = seq(-6.9, 6.9, by = 0.2))`, a separate run matched the analytic integral with
 $s_{01} = 0$ (logLik −1869.946 both ways). It took about 2 minutes, because every person's
 two-dimensional grid is evaluated once per class. The adaptive `|> quadrature()` is not exact
 here: it centres each person's grid at one mode, and in the same run it gave logLik −1882.553.
-For Gaussian outcomes the analytic form above is the better choice. The grid is for outcomes
+For Gaussian outcomes the analytic form (as in lcmm) is the better choice. The grid is for outcomes
 where no closed form exists, for example binary or count growth mixtures with a random
 intercept.
 
