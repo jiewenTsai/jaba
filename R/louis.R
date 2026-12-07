@@ -329,7 +329,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     for (tp in c(list(tp_l, tp_j, tp_h), gt$tp_t2)) tp$force.update()
   }
   # 函數值與內層 Newton 只要每個區塊的 Σ_r π_rt S_r：純量 Σ_r w_r ℓ_r（權重 w 用 DataEval 換）對 x_L 的 Hessian
-  # 是區塊對角，稀疏 Hessian 用著色，掃描次數約等於區塊大小，不取回逐列的 Hessian（原型 E08 的做法；
+  # 是區塊對角。TMBad 的稀疏 Hessian 沒有著色：梯度的每個元素各掃一次自己的子圖（Bell & Kristensen 第 8 頁），
+  # 區塊對角時每次只走到那個區塊的列，所以總成本約是各區塊的列乘區塊大小。不取回逐列的 Hessian（原型 E08 的做法；
   # 區塊共用 z 時加權和會混在一起，所以這裡的輸入是 x_L 本身）。列只讀 x_L，其餘元素用常數即可
   le$w <- numeric(n_tp)
   f_w <- function(y) {

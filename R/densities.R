@@ -254,11 +254,28 @@ catlogit_cols <- function(x, ...) {
   logit_pick(x, lapply(z, full), n)
 }
 
+# 逐列的 log sum_k exp(z_k)（z 是等長向量的清單）：s + log sum_k exp(z_k - s)。
+# 平移量 s 取任何值都精確（值和各階導數都一樣），只影響溢位，所以不必對 s 微分得「正確」。
+# 原本用 Reduce(RTMB::logspace_add, z)：它是 atomic 函數，二階、三階導數很貴，louis 的加權 Hessian 與
+# 三階項 t2 大半時間花在這裡（E46：手寫 TPPCM 列、10 個節點，t2 0.296 秒，一般運算 0.084 秒）。
+# 平移量用 logits 的平均（E48）：最大項至少 exp(0)，所以不會全部下溢；一列的 logits 全距超過約 900
+# 才會溢位。louis fn + gr 0.78 → 0.48 秒。比較過的另外兩種：(a + b + |a - b|) / 2 疊出的最大值不會溢位，
+# 但 abs 在 TMBad 裡也貴（0.58 秒）；logspace_add 本身（0.78 秒）。TPPCM 在 μ_a = 8、μ_b = ±40 等極端外層值
+# 的 fn 和 logspace_add 相同到 1e-11（內層眾數把 logits 拉回合理範圍）；內層線搜尋的試探步溢位時，
+# 內層會因為非有限值縮小步長。
+# 有非有限的常數 logit（例如 -Inf）時用 logspace_add：-Inf 會讓平均變成 -Inf
+lse_cols <- function(z) {
+  has_inf <- any(vapply(z, \(v) !inherits(v, "advector") && any(!is.finite(v)), logical(1)))
+  if (has_inf || length(z) == 1) return(Reduce(RTMB::logspace_add, z))
+  s <- Reduce(`+`, z) / length(z)
+  s + log(Reduce(`+`, lapply(z, \(v) exp(v - s))))
+}
+
 # log P(x) = z_x - log sum exp(z)；x 不是 1..K 的列給 -Inf
 logit_pick <- function(x, z, n) {
   "[<-" <- RTMB::ADoverload("[<-")
   x <- rep_len(as.numeric(x), n)
-  lse <- Reduce(RTMB::logspace_add, z)
+  lse <- lse_cols(z)
   out <- RTMB::AD(numeric(n))
   for (k in seq_along(z)) {
     sel <- which(x == k)
