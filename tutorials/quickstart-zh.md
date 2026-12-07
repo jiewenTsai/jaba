@@ -271,4 +271,4 @@ fit_b <- jaba_elgm(mod)   # 會加上先驗重建一次（它會說）
 
 ## 其他寫法
 
-jaba 也讀 BUGS 程式（`quote({ ... })`，有 `for` 迴圈和 `dnorm(mu, sd = )`），用 `jaba_ml(code, data, latent = ...)` 估計。這種寫法由 jaba 判斷哪些未知數是潛在變數，沒寫先驗時會補上預設的。說明在 [details.md](details.md)。
+`jaba_rtmb()` 包住手寫的 RTMB 目標函數。BUGS 程式（`quote({ ... })`，有 `for` 迴圈和 `dnorm(mu, sd = )`）由另一個套件 [jabaBugs](https://github.com/jiewenTsai/jabaBugs) 讀，jaba 不讀。估計方法和檢查的說明在 [details.md](details.md)。

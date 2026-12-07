@@ -259,4 +259,4 @@ For each person-level unknown, `quadrature()` is the first choice when the perso
 
 ## Other front ends
 
-jaba also reads BUGS code (`quote({ ... })` with `for` loops, `dnorm(mu, sd = )`) and fits it with `jaba_ml(code, data, latent = ...)`, where jaba decides which unknowns are latent and adds default priors when none are written. That front end is described in [details.md](details.md).
+`jaba_rtmb()` wraps a hand-written RTMB objective. BUGS code (`quote({ ... })` with `for` loops, `dnorm(mu, sd = )`) is read by the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs), not by jaba. The estimators and their checks are described in [details.md](details.md).

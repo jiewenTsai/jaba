@@ -1,6 +1,6 @@
-# jaba details: estimators, layers and the BUGS front end
+# jaba details: estimators, layers and checks
 
-This page keeps the detailed description of jaba's estimators and checks that was in the README up to 0.7.0. Its examples use the BUGS front end and the lower-level `jaba()` interface with explicit layers (`fixed`, `random`, `sr`, `marginalize`). In `jaba_model()` a pipe sets the layer: `quadrature()` and `grid()` give `sr`, `laplace()` gives `random`, `enumerate()` gives `marginalize`, and a statement without a pipe is in `fixed`. The [README](../README.md) shows the embedded syntax.
+This page keeps the detailed description of jaba's estimators and checks that was in the README up to 0.7.0. It names the layers as jaba does inside (`fixed`, `random`, `sr`, `marginalize`). In `jaba_model()` a pipe sets the layer: `quadrature()` and `grid()` give `sr`, `laplace()` gives `random`, `enumerate()` gives `marginalize`, and an unknown without a pipe is in `fixed` unless jaba treats it as latent (see `?jaba`). Some passages show the standard form that `jaba_model()` is translated into, with BUGS-style names such as `dnorm` and `dbern`. The [README](../README.md) shows the embedded syntax. From 0.7.0 `jaba()` does not read BUGS code: that is the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs).
 
 ## Terms
 
@@ -22,9 +22,8 @@ This page keeps the detailed description of jaba's estimators and checks that wa
 ## Workflow
 
 ```
-jaba_model({ ... }) ─┐
-BUGS code ───────────┼──> declarations (jaba's IR)
-                     │    (jaba_rtmb(f) skips the IR and code generation)
+jaba_model({ ... }) ──> declarations (jaba's IR)
+                         (jaba_rtmb(f) skips the IR and code generation)
           ──jaba code generation──> vectorized RTMB objective function (−log L)
           ──RTMB::MakeADFun──> tape
           ──outer layer──> jaba_ml()    maximization (ML; MAP when bayes = TRUE)
@@ -33,9 +32,9 @@ BUGS code ───────────┼──> declarations (jaba's IR)
           ──inner layer replaced──> jaba_vi()  Gaussian variational approximation per unit (ELBO)
 ```
 
-`jaba_vi(fit)` replaces the integral over the continuous latent variables by a Gaussian `q` per unit with a full covariance, estimated together with the outer parameters by maximizing the ELBO (expectations by Gauss–Hermite nodes, `method = "gh"`: a 1-D rule on the marginal for every term that uses one latent element, sigma points for a normal prior, the product rule only for terms that use several; or fixed draws, `method = "draws"`). The likelihood is still the one generated from the BUGS code. Standard errors come from the Schur complement of the -ELBO Hessian. For a Gaussian model `q` is the exact posterior and the results equal ML; the ELBO is a lower bound, so `logLik()` and `anova()` refuse these fits.
+`jaba_vi(fit)` replaces the integral over the continuous latent variables by a Gaussian `q` per unit with a full covariance, estimated together with the outer parameters by maximizing the ELBO (expectations by Gauss–Hermite nodes, `method = "gh"`: a 1-D rule on the marginal for every term that uses one latent element, sigma points for a normal prior, the product rule only for terms that use several; or fixed draws, `method = "draws"`). The likelihood is still the one generated from the model. Standard errors come from the Schur complement of the -ELBO Hessian. For a Gaussian model `q` is the exact posterior and the results equal ML; the ELBO is a lower bound, so `logLik()` and `anova()` refuse these fits.
 
-Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(code, data, method = "ml" | "bayes" | "mcmc" | "stan" | "vi")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `vcov()`, `jaba_values()`, `jaba_delta()` and `jaba_wald()` (delta-method SEs and Wald tests of functions of the estimates), `jaba_draws()`, `jaba_moment()`, `post_class()`. `summary(fit, scale = "original")` lists every estimated element as written in the BUGS code (`a[1]`, `Om[2, 1]`, and deterministic variables such as `sigma <- 1 / sqrt(tau)`) with delta-method SEs, z, p and intervals. `anova(fit0, fit1)` gives likelihood-ratio tests, `nobs()` the number of independent units (used by `BIC()`). A `jaba_ml()` fit can be passed directly to `jaba_elgm()` or `jaba_mcmc()`, which then start from its estimates; `summary()` and `vcov()` also work on their results. `jaba_ml(..., weights = w)` fits with unit (cluster) weights, such as level-2 sampling weights, and gives sandwich SEs.
+Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()`, `jaba_elgm()` or `jaba_mcmc()` handles the outer layer. `jaba(model, data, method = "ml" | "bayes" | "mcmc" | "stan" | "vi")` does both in one call. `jaba_elgm()` and `jaba_mcmc()` need priors. If the model was built with `bayes = FALSE`, they rebuild it automatically with the same settings (and print a message). Post-processing of results: `summary()`, `coef()`, `vcov()`, `jaba_values()`, `jaba_delta()` and `jaba_wald()` (delta-method SEs and Wald tests of functions of the estimates), `jaba_draws()`, `jaba_moment()`, `post_class()`. `summary(fit, scale = "original")` lists every estimated element as written in the model (`a[1]`, `Om[2, 1]`, and deterministic variables such as `sigma <- 1 / sqrt(tau)`) with delta-method SEs, z, p and intervals. `anova(fit0, fit1)` gives likelihood-ratio tests, `nobs()` the number of independent units (used by `BIC()`). A `jaba_ml()` fit can be passed directly to `jaba_elgm()` or `jaba_mcmc()`, which then start from its estimates; `summary()` and `vcov()` also work on their results. `jaba_ml(..., weights = w)` fits with unit (cluster) weights, such as level-2 sampling weights, and gives sandwich SEs.
 
 `jaba(..., bayes = TRUE)` adds the priors of the `fixed` variables, and the Jacobians of the `log_par` and `pd_par` transformations, to the objective function. Then −`obj$fn` is the log posterior of the outer-layer parameters (up to a constant); `random`, `sr` and `marginalize` are already integrated out inside it.
 
@@ -65,14 +64,12 @@ Users need only four functions: `jaba()` builds the model, and one of `jaba_ml()
   - In a test (Seeds, 20,000 iterations, 8 seconds): the SD of log τ is 1.23 under MH. AGHQ with k = 3, 5, 7 gives 0.97, 1.13, 1.22 in turn, and SIR gives 1.25. Too small a k underestimates long tails.
 - **Gibbs** (`jaba_mcmc(model, gibbs = list(cp = 1:K))`):
   - For discrete outer-layer parameters, such as change points or model indicators. Such parameters have no gradient and cannot go in `fixed`.
-  - Write the prior in BUGS as usual (`cp ~ dcat(pi[1:K])`), and give cp a starting value in `data` when calling `jaba()`. jaba builds one model for each value and passes the value in as data, so the prior is included automatically.
+  - Write the prior as usual (`cp ~ categorical(pi)`), and give cp a starting value in `data` when calling `jaba()`. jaba builds one model for each value and passes the value in as data, so the prior is included automatically.
   - Each iteration: first, for each discrete parameter, enumerate the candidate values and draw from the exact conditional distribution; then do MH on the continuous parameters.
   - The number of models is the product of the numbers of values of the discrete parameters. So it suits only a few discrete parameters with a few dozen values each.
   - If the discrete variable is one per person (latent classes), use `marginalize`: one evaluation sums exactly, which is cheaper than Gibbs.
   - In a test (Poisson change point, T = 30, 29 models): building the models took 9.7 seconds and sampling took 16 seconds. The total variation distance between the posterior of cp and the closed-form solution is 0.005, and the errors of E[λ₁] and E[λ₂] are within 2 MCSE (`bench/mcmc/changepoint.R`).
 - **Why there is no MALA**: when all outer-layer parameters are continuous, NUTS in `jaba_mcmc(method = "stan")` is already better than MALA. MH is needed mainly for discrete parameters, and discrete parameters have no gradient.
-
-`blavaan2bugs()` sits at the very front. It uses blavaan's own JAGS export (`target = "jags"`) to turn a model in lavaan syntax into BUGS code.
 
 ## Layers
 
@@ -93,7 +90,7 @@ Principles for choosing layers:
 - Give effects with rich information (many observations per unit) to Laplace. Conversely, do **not** put such effects in `sr`: when the posterior is very narrow, a fixed grid has only one or two points inside it, and the grid sum loses accuracy (Theorem 1 of Bilodeau, Stringer & Tang, 2026 is about exactly this problem with non-adaptive grids).
 - Sum discrete classes exactly.
 
-Which BUGS lines are used under ML: only the densities of the priors of `fixed` variables are dropped. Their range is kept as a bound: `sigma ~ dunif(0, 100)` caps the ML estimate of `sigma` at 100, and `print(fit)` says so when an estimate stops at such a bound. Distributions of inner-layer variables, such as `theta[p] ~ dnorm(0, 1)` and `b[i] ~ dnorm(0, tau)`, are part of the model and are always kept. In the 2PL example above: `a[j] ~ dlnorm(...)` and `b[j] ~ dnorm(...)` are not used under ML; `theta[p] ~ dnorm(0, 1)` and `y[p, j] ~ dbern(...)` are used.
+Which statements are used under ML: only the densities of the priors of `fixed` variables are dropped. Their range is kept as a bound: `sigma ~ dunif(0, 100)` caps the ML estimate of `sigma` at 100, and `print(fit)` says so when an estimate stops at such a bound. Distributions of inner-layer variables, such as `theta[p] ~ dnorm(0, 1)` and `b[i] ~ dnorm(0, tau)`, are part of the model and are always kept. In the 2PL example above: `a[j] ~ dlnorm(...)` and `b[j] ~ dnorm(...)` are not used under ML; `theta[p] ~ dnorm(0, 1)` and `y[p, j] ~ dbern(...)` are used.
 
 The `sr` grid:
 - The default is `seq(-7, 7, 0.2)`, that is, 70 midpoints, assuming a standard normal prior for θ.
@@ -138,7 +135,7 @@ When building the model, jaba() checks:
 - whether starting values for the `fixed` variables are complete, and whether the starting values of `log_par` are positive;
 - whether every stochastic node that affects the data is placed in some layer.
 
-An unknown not placed in any layer would be treated as a constant. So jaba() raises an error in this case: decide which layer it belongs to, or move it to `constants`. Nodes used only for prediction that do not affect the data (for example `y_new`) need no layer.
+An unknown not placed in any layer would be treated as a constant. So jaba() raises an error in this case: decide which layer it belongs to, or give its value in `data`. Nodes used only for prediction that do not affect the data (for example `y_new`) need no layer.
 
 The SEs in `summary()` come from the Hessian of the outer-layer parameters:
 - Without a Laplace layer (no `random`, or only `sr` and `marginalize`), it uses the exact AD Hessian (`obj$he()`). TMB tapes the `sr` grid sum like any other computation, so its second derivatives are available; in a test the AD Hessian matched numerical differences to 4e−9.
@@ -179,7 +176,7 @@ For the same reason, `exp` is also computed on the log scale (for |eta| > 709, e
 |---|---|
 | `jaba_values(fit)` | Original scale (a, not log a) |
 | `coef(fit)`, `est`/`se` in `summary(fit)`, `fit$par` | The scale of `model$obj$par`, with names labeled `log(a)`; `summary()` also gives `par_orig`/`est_orig`/`se_orig` on the original scale (labeled `a`, SE by the delta method) |
-| `summary(fit, scale = "original")` | Original scale, one row per element of the BUGS code |
+| `summary(fit, scale = "original")` | Original scale, one row per element of the model |
 | Summaries of `jaba_elgm()`/`jaba_mcmc()`, `jaba_draws()`, values received by `f` in `jaba_moment()` | The scale of `model$obj$par`: `log_par` variables are log values, labelled `log(a)`. `summary(x, scale = "original")` and `jaba_moment(x, f, values = TRUE)` use the original scale |
 | `lower`, `upper` | The scale of `model$obj$par` |
 
@@ -190,21 +187,6 @@ With `bayes = TRUE`, adding `log_par` or not changes the posterior mode. The Jac
 ### Ordinal data: `dordlogit`
 
 `y[i] ~ dordlogit(eta[i], cut[1:K])` is the ordered (cumulative) logit, P(y ≥ k + 1) = ilogit(eta − cut[k]), with y coded 1, …, K + 1. It is computed on the log scale, so far quadrature points give no NaN, and it is one vectorized line instead of K + 1 nodes per observation. Per-item cut points are written `cut[item[i], 1:K]`; the GRM is `dordlogit(a[j] * theta[i], b[j, 1:K])`. Cut points without a prior get an ordered default (the first ~ N(0, 10), then positive gaps ~ Exp(1)). Against `ordinal::clm()` and `clmm(nAGQ = 20)` the log-likelihoods agree to 1e-6. On the PISA GRM (4,838 students in schools), the model has 58,000 nodes instead of 203,000, fits in 3 minutes, matches the RTMB version to 3e-6, and `summary()` no longer runs out of memory.
-
-### `dcat_sum_one`: skipping the dcat normalization
-
-The log density of a data node `y[i] ~ dcat(p[i, 1:K])` is by default `log p[i, y_i] − log Σ_k p[i, k]`. If the BUGS code already makes the probabilities sum to 1 (for example, an ordinal model written as differences of cumulative probabilities), you can set `jaba(..., dcat_sum_one = TRUE)` to drop the second term. If you turn this option on when the probabilities do not sum to 1, the objective function is wrong, and jaba does not check. The index node of `marginalize` is always normalized.
-
-k23 (Kruschke movie ratings, ordinal probit, 7 categories):
-
-| Model | −logLik (same for both) | Per fn+gr (default → sum_one) | Estimation time |
-|---|---|---|---|
-| Outer layer only | 158.86887 | 0.03 → 0.03 ms | 0.002 → 0.001 s |
-| Decade Laplace | 166.07041 | 0.83 → 0.57 ms | 0.048 → 0.015 s |
-| Decade SR | 166.07040 | 0.40 → 0.17 ms | 0.028 → 0.012 s |
-| Decade Laplace + year | 158.86887 | 0.90 → 0.57 ms | 0.037 → 0.022 s |
-
-All times are very short; only their relative sizes are meaningful.
 
 ## Theoretical basis
 
@@ -217,7 +199,7 @@ Sources of each component (volumes and issues checked against Crossref/arXiv on 
 
 - **RTMB/TMB**: Kristensen, Nielsen, Berg, Skaug & Bell (2016, *JSS* 70(5)), doi:10.18637/jss.v070.i05. Automatic differentiation and the inner Laplace.
 - **nimble** (jaba follows its standardized parameter names; it parsed BUGS for jaba up to 0.4.2; its results for the test models are saved in `tests/testthat/testdata`, so the tests do not need it): de Valpine, Turek, Paciorek, Anderson-Bergman, Temple Lang & Bodik (2017, *JCGS* 26(2), 403–413), doi:10.1080/10618600.2016.1172487.
-- **blavaan** (source of `blavaan2bugs()`): Merkle & Rosseel (2018, *JSS* 85(4)), doi:10.18637/jss.v085.i04.
+- **blavaan** (its JAGS export was the source of the CFA and SEM validations below): Merkle & Rosseel (2018, *JSS* 85(4)), doi:10.18637/jss.v085.i04.
 - **aghq package** (outer quadrature of `jaba_elgm()`): Stringer (2021, arXiv:2101.04468, preprint).
 - **Sparse grid** (`grid = "sparse"`): Heiss & Winschel (2008, *Journal of Econometrics* 144(1), 62–80), doi:10.1016/j.jeconom.2007.12.004. Smolyak-type sparse grids used for likelihood integration; the grid is built by the mvQuad package.
 - **tmbstan** (`jaba_mcmc(method = "stan")`, including `laplace = TRUE`): Monnahan & Kristensen (2018, *PLOS ONE* 13(5), e0197954), doi:10.1371/journal.pone.0197954.
@@ -232,59 +214,9 @@ Honest notes:
 
 ## Examples
 
-```r
-library(jaba)   # BUGS code is written inside quote({ ... })
+The [README](../README.md) and the [quick start tutorial](quickstart.md) ([Chinese](quickstart-zh.md)) show the embedded syntax. The 2PL on LSAT7, with theta by adaptive quadrature, gives −logLik 2658.806 (`inst/examples/01_2pl_lsat7.R`; mirt gives the same).
 
-y <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 persons × 5 items
-code <- quote({
-  for (j in 1:J) {
-    a[j] ~ dlnorm(0, sdlog = 1)
-    b[j] ~ dnorm(0, sd = 2)
-  }
-  for (p in 1:P) {
-    theta[p] ~ dnorm(0, sd = 1)
-    for (j in 1:J) {
-      y[p, j] ~ dbern(ilogit(a[j] * (theta[p] - b[j])))
-    }
-  }
-})
-mod <- jaba(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
-  inits = list(a = rep(1, ncol(y)), b = rep(0, ncol(y))),   # theta starts at 0 when no starting value is given
-  fixed = c("a", "b"), sr = "theta", log_par = "a", sr_grid = seq(-7, 7, 0.1))   # 0.1: matches the number of points in mirt
-fit <- jaba_ml(mod)   # -logLik 2658.805
-jaba_values(fit)      # a and b on the original scale
-summary(fit)          # standard errors
-```
-
-blavaan:
-
-```r
-spec <- blavaan2bugs("visual =~ x1 + x2 + x3
-                      textual =~ x4 + x5 + x6
-                      speed =~ x7 + x8 + x9",
-  data = lavaan::HolzingerSwineford1939, fun = "bcfa")
-fit <- jaba_ml(jaba(spec))
-coef(fit)   # lavaan parameter names: variances (not precisions), residual covariances
-```
-
-BUGS/JAGS model text works too, as a string or a file path. JAGS truncation (`T(0,)`) is
-rewritten to `T(ddist(...), lo, hi)`, and the density is divided by F(U) − F(L) (`dnorm`, `dlnorm`, `dlogis`, `dgamma`,
-`dexp`, `dweib`, `dbeta`; `dt` only as a half-t at its location). Constant bounds also become parameter bounds:
-
-```r
-mod <- jaba("model.bug", data = ..., constants = ..., inits = ..., fixed = ...)
-```
-
-Densities that BUGS does not have are built in:
-
-- `y ~ dordlogit(eta, cut[1:K])`: the ordered logit (see "Ordinal data" below).
-- `y ~ dordprobit(eta, cut[1:K])`: the ordered probit, P(y ≥ k + 1) = Φ(eta − cut[k]); otherwise the same as `dordlogit`.
-- `s ~ dpc_sd(u, alpha)`, `tau ~ dpc_prec(u, alpha)`: PC priors for a standard deviation or a precision with P(SD > u) = alpha (the defaults when no prior is written).
-
-- `y ~ dshash(mu, sigma, nu, tau)`: the sinh-arcsinh distribution (Jones & Pewsey 2009), equal to gamlss's `SHASHo`. `nu` sets the skewness and `tau` the tails (`tau < 1` heavier than normal). Its CDF is available, so `T()` and `dinterval` censoring work.
-- `y ~ dald(mu, sigma, tau)`: the asymmetric Laplace distribution, whose location `mu` is the `tau` quantile. It is the likelihood of Bayesian quantile regression (Yu & Moyeed 2001). The density has a kink at `y = mu`. Under ML, the location estimate minimizes the check loss, as `quantreg::rq()` does, but the objective has corners there. With `bayes = TRUE`, use `jaba_mcmc()`.
-
-Adaptive quadrature for `sr`: `jaba(..., sr = c("z1", "z2"), sr_adaptive = 10)` replaces the fixed `sr_grid` by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` centers each unit's grid at its posterior mode under the starting values, scales it by the posterior covariance there, and fits; the centers are then moved to the modes under the new estimates and the fit repeated until the log-likelihood changes by less than 1e-6 (usually 3–4 rounds, kept in `fit$adaptive_path`). An earlier version started from a Laplace fit, which diverged for the 2PL on LSAT6 (slopes to 1e45); starting from the starting values gives mirt's −2466.653 there. The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 5.5 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3 s, and on 5.13 (LMS) from 90 s to 14 s, with the same log-likelihoods. `random` variables stay in the Laplace layer. With one point per dimension (`sr_adaptive = 1`) `jaba_ml()` fits the Laplace approximation itself: with centers fixed within a round, one point gives a different and wrong estimate (a random-effect SD of 12.3 against 1.80 from `glmer`). A warning says when the centers have not settled after 10 rounds. In 0.7.0 `|> quadrature()` in `jaba_model()` is always adaptive. With the structured Laplace layer, each person's grid is centred and scaled at the posterior mean and SD of theta given the Laplace-layer mode (moment centring), and `jaba_elgm()` re-centres it at every outer node without retaping. Otherwise `jaba_elgm()` and `jaba_mcmc()` re-centre at the posterior mode for each value of the outer parameters.
+Adaptive quadrature for `sr`: `|> quadrature(points = 10)` in `jaba_model()` (inside jaba: `sr_adaptive = 10`) replaces a fixed grid by adaptive Gauss–Hermite quadrature with 10 points per dimension. `jaba_ml()` centers each unit's grid at its posterior mode under the starting values, scales it by the posterior covariance there, and fits; the centers are then moved to the modes under the new estimates and the fit repeated until the log-likelihood changes by less than 1e-6 (usually 3–4 rounds, kept in `fit$adaptive_path`). An earlier version started from a Laplace fit, which diverged for the 2PL on LSAT6 (slopes to 1e45); starting from the starting values gives mirt's −2466.653 there. The gain is largest with two or more `sr` dimensions per unit, where the fixed grid must be fine because each unit's posterior is narrow: on Mplus UG 6.6 the total time fell from 17.7 s to 5.5 s (log-likelihood −3446.3442 against −3446.3445 for a 70 × 70 grid), on 10.1 (two-level mixture) from 30 s to 3 s, and on 5.13 (LMS) from 90 s to 14 s, with the same log-likelihoods. `random` variables stay in the Laplace layer. With one point per dimension `jaba_ml()` fits the Laplace approximation itself: with centers fixed within a round, one point gives a different and wrong estimate (a random-effect SD of 12.3 against 1.80 from `glmer`). A warning says when the centers have not settled after 10 rounds. In 0.7.0 `|> quadrature()` in `jaba_model()` is always adaptive. With the structured Laplace layer, each person's grid is centred and scaled at the posterior mean and SD of theta given the Laplace-layer mode (moment centring), and `jaba_elgm()` re-centres it at every outer node without retaping. Otherwise `jaba_elgm()` and `jaba_mcmc()` re-centre at the posterior mode for each value of the outer parameters.
 
 Case-wise results: `jaba_casewise(fit, q = 7)` splits the marginal log-likelihood into one term per independent unit and differentiates each term with respect to the outer parameters. A unit is the smallest group of latent variables (`random`, `sr`, `marginalize`) that the data connect: the persons when each person has a theta, the schools when students are nested in schools. Each unit's integral uses adaptive Gauss–Hermite quadrature, centered at the unit's Laplace mode and scaled by its posterior covariance; `q = 1` is the Laplace approximation. The result holds the per-unit log-likelihoods, the scores, the EAPs and posterior SDs of the latent variables, and the individual parameter contributions (IPC, `par + n H^{-1} score_i`). `jaba_ipcr(fit, covariates)` regresses the IPCs on unit covariates (IPC regression, Arnold et al., 2020). Checks: for a 2PL the scores and EAPs equal `mirt::estfun()` and `mirt::fscores()` (differences below 1e-5); for a random-intercept model and a latent class model the per-unit log-likelihoods and scores equal the closed forms; in the Poisson growth model of Mplus UG 6.6 (two latent variables per person) the per-person terms sum to the fitted log-likelihood with q = 15. Latent variables with `map`, and units with many latent dimensions at large `q` (the grid has `q^d` points), are not supported.
 
@@ -300,19 +232,18 @@ Full scripts are in `inst/examples/`:
 
 | File | Content |
 |---|---|
-| `01_2pl_lsat7.R` | 2PL; θ by SR |
-| `02_lca_marginalize.R` | Latent classes; exact sum over `cls[i] ~ dcat()` |
-| `03_blavaan_cfa.R` | blavaan CFA, compared with lavaan |
-| `04_blavaan_sem.R` | blavaan SEM with equality constraints and residual covariances, compared with lavaan |
-| `05_seeds_bayes.R` | Seeds (BUGS Vol. I): EB, AGHQ k = 3, tmbstan (the k = 5 in the validation table below comes from the L5 tests) |
-| `06_blavaan_cfa_bayes.R` | Bayesian blavaan CFA: EB, EB+SIR, sparse-grid AGHQ, compared with blavaan's JAGS MCMC (same code and priors) |
+| `01_2pl_lsat7.R` | 2PL; θ by adaptive quadrature |
+| `02_lca_marginalize.R` | Latent classes; exact sum over `cls ~ categorical(p) \|> enumerate()` |
+| `05_seeds_bayes.R` | Seeds (BUGS Vol. I): EB, AGHQ k = 3, tmbstan, with a half-normal prior on the SD (the validation table below used the original gamma prior on the precision, and k = 5 comes from the L5 tests) |
+
+The blavaan examples (`03`, `04`, `06`) were removed in 0.7.0 with the BUGS front end.
 
 ## Validation (2026-12-03)
 
 | Example | Reference | −logLik difference | Parameter difference |
 |---|---|---|---|
 | LSAT7 2PL (SR, 140 midpoints) | mirt 1.47 (141 points, ±7) | about 4e−7 | a, b < 1e−4 |
-| HS CFA (`blavaan2bugs`) | lavaan 0.7.2 | < 1e−8 | 30 free parameters ≤ 2.1e−6 |
+| HS CFA (blavaan's JAGS export) | lavaan 0.7.2 | < 1e−8 | 30 free parameters ≤ 2.1e−6 |
 | PoliticalDemocracy SEM (two-stage start) | lavaan | Same to 3 printed decimals (1548.818); L5 test relative tolerance 1e−8 | Largest 1.2e−4 (residual covariance y2~~y4); fit takes about 140 seconds |
 
 Bayesian outer layer (Seeds, outer layer d = 5: α0, α1, α2, α12, log τ; posterior SDs):
@@ -331,7 +262,7 @@ How to read it:
 - **The gap comes mainly from the number of outer quadrature points.** Under the gamma(0.001, 0.001) prior, log τ has a long tail that k = 5 misses, and SIR recovers it.
 - **EB SDs are 10–30% too small**, in the same direction as the author's experience with other RTMB models.
 
-Bayesian blavaan CFA (HS, outer layer d = 30, blavaan's default priors; `06_blavaan_cfa_bayes.R`). The reference is blavaan's JAGS MCMC run on the same code (3 chains × 5000, about 70 seconds):
+Bayesian blavaan CFA (HS, outer layer d = 30, blavaan's default priors; the script `06_blavaan_cfa_bayes.R` was removed in 0.7.0). The reference is blavaan's JAGS MCMC run on the same code (3 chains × 5000, about 70 seconds):
 
 | Method | Time | Mean difference / JAGS posterior SD (max) | SD ratio (range) |
 |---|---|---|---|
@@ -339,7 +270,7 @@ Bayesian blavaan CFA (HS, outer layer d = 30, blavaan's default priors; `06_blav
 | EB+SIR (10000 proposals, ESS about 800) | about 1 min (including conversion to lavaan parameters) | 0.17 | 0.90–1.06 |
 | Sparse-grid AGHQ, level 3 (1,891 points) | 2.3 s; moments converted to lavaan parameters take about 20 s | 0.09 | 0.65–1.03 |
 
-(`06_blavaan_cfa_bayes.R`, 2026-12-03.)
+(2026-12-03.)
 
 - EB is most biased for the speed factor (the loading of x9 and the factor variance), because the posteriors of these parameters are skewed. After the SIR correction, the remaining differences are on the order of Monte Carlo error.
 - The sparse grid gives the most accurate means, with no sampling error; but it underestimates the SDs of skewed parameters (lowest 0.65 of JAGS, for a loading of the speed factor). A level-3 sparse grid is exact only for low-degree polynomials in u, so it cannot capture the second moments of skewed parameters. Recommendation: take means and log p(y) from the sparse grid, and intervals from SIR.
@@ -347,7 +278,7 @@ Bayesian blavaan CFA (HS, outer layer d = 30, blavaan's default priors; `06_blav
 
 Another set of validations from development is in the author's development directory (`nella/comparison/bugs_rtmb/`, not shipped with the package):
 
-- 28 BUGS examples from 6 books, compared with each book's ports;
+- 28 examples from 6 books, compared with each book's ports;
 - marginalization: LCA, DINA (compared with CDM), LGMM;
 - fair timing.
 
@@ -370,16 +301,12 @@ JABA_TEST_LEVEL=5 Rscript -e 'testthat::test_local(".")'
 
 ## Known limitations
 
-- **Ordinal indicators are not supported.** In blavaan only the Stan target supports ordinal indicators, not the JAGS export, so `blavaan2bugs()` handles only continuous indicators.
-- **Residual covariances have a non-differentiable point.** blavaan writes residual covariances with phantom variables: ρ = −1 + 2·parvec, loading sign(ρ)·sqrt(|ρ|θ). This is not differentiable at ρ = 0, and the default start is exactly at ρ = 0. For such models `jaba_ml()` automatically uses a two-stage start:
-  1. Fix ρ at 1e−4 and estimate the other parameters.
-  2. Use 0.8 times the residual correlation at the Laplace mode as the start for ρ, then estimate all parameters.
-- **`marginalize` takes one discrete variable**: either `z[i] ~ dcat()`, or K binary attributes `alpha[i, k] ~ dbern()` summed jointly over 2^K profiles (K <= 12). Two separate discrete variables per unit (for example a class and an attribute) are not supported; write them as one `dcat()` over the combined states.
-- **No Laplace variable inside a marginalized block.** If a `random` variable enters the declarations summed over the classes (for example the random intercept and slope of a growth mixture model), its integrand is a mixture with several modes and the Laplace approximation is wrong without warning (in a test, −logLik was 170 too large). jaba stops with an error. Put the variable in `sr` (exact, but each unit's grid is evaluated once per class), or integrate it analytically: for Gaussian outcomes, write `y[i, 1:T] ~ dmnorm(m[z[i], 1:T], cov = V[1:T, 1:T])` with the implied covariance, as lcmm does.
-- **Start of the Bayesian outer layer.** `jaba_elgm()`/`jaba_mcmc()` by default first run `jaba_ml()` (two-stage when blavaan has residual covariances), then find the mode again on the u scale.
+- **`marginalize` takes one discrete variable**: either one class per unit (`categorical()`), or K binary attributes per unit (`bernoulli(dim = c(n, K))`) summed jointly over 2^K profiles (K <= 12). Two separate discrete variables per unit (for example a class and an attribute) are not supported; write them as one `categorical()` over the combined states.
+- **No Laplace variable inside a marginalized block.** If a `random` variable enters the declarations summed over the classes (for example the random intercept and slope of a growth mixture model), its integrand is a mixture with several modes and the Laplace approximation is wrong without warning (in a test, −logLik was 170 too large). jaba stops with an error. Put the variable in `sr` (exact, but each unit's grid is evaluated once per class), or integrate it analytically: for Gaussian outcomes, write the outcome vector as `multi_normal()` with the implied covariance, as lcmm does.
+- **Start of the Bayesian outer layer.** `jaba_elgm()`/`jaba_mcmc()` by default first run `jaba_ml()`, then find the mode again on the u scale.
 - **With a Laplace layer, the outer Hessian uses numerical differences of the AD gradient** (in both `summary()` and AGHQ), because TMB has no Hessian for the Laplace approximation. Each parameter needs a step search first, about 4d to 2(max_shrink + 1)d gradient evaluations, which is slow when the outer d is large. Without a Laplace layer the Hessian is exact AD.
 - **Links rewritten to stable scales:** `ilogit` (and hand-written logistic), `phi`/`iprobit`, `icloglog`, `exp` and softmax. Other nonlinear expressions are computed literally, and extreme values may overflow.
-- **Build time.** jaba reads the BUGS code itself; up to 0.4.2 nimble parsed it, which dominated the build time of large models (TPPCM with 2400 persons: 6.8 seconds). Over the full test suite, parsing took 2.7 seconds with jaba's reader against 181 seconds with nimble. When model building takes more than 10 seconds, the grid range check in `jaba_ml()` looks only at the prior; for a full check set `check_grid = TRUE`.
+- **Build time.** jaba reads the model itself; up to 0.4.2 nimble parsed BUGS code for jaba, which dominated the build time of large models (TPPCM with 2400 persons: 6.8 seconds). Over the full test suite, parsing took 2.7 seconds with jaba's reader against 181 seconds with nimble. When model building takes more than 10 seconds, the grid range check in `jaba_ml()` looks only at the prior; for a full check set `check_grid = TRUE`.
 - **Taping time grows with the number of nodes.** Declarations that refer to themselves (for example a cumulative sum over categories, `eta[p, i, k] <- eta[p, i, k - 1] + ...`) are vectorized level by level, with one line per dependency depth; above 100 levels (for example a long time series) they fall back to one loop per row. Code with one loop per row (for example `dmnorm` with different parameters per row) cannot be fully vectorized.
 
 ## Possible future work

@@ -242,14 +242,12 @@ jaba fits the measurement module first (here a Rasch model with a free SD of `th
 
 ## Tutorials and examples
 
-[`tutorials/`](tutorials/README.md) compares jaba with tppcm/TAM, birtRcpp, birt, kits, GDINA, mclust and lcmm, and with 25 examples of the Mplus User's Guide (regression, Tobit, multinomial and zero-inflated models, path analysis, CFA, IRT, growth models, survival, LCA and LPA). Each compares the estimates, the standard errors and the time. [tppcm-random-items](tutorials/tppcm-random-items.md) is the three-layer TPPCM. Most comparison tutorials were written with the BUGS front end.
+[`tutorials/`](tutorials/README.md) compares jaba with tppcm/TAM, birtRcpp, birt, kits, GDINA, mclust and lcmm, and with 25 examples of the Mplus User's Guide (regression, Tobit, multinomial and zero-inflated models, path analysis, CFA, IRT, growth models, survival, LCA and LPA). Each compares the estimates, the standard errors and the time. [tppcm-random-items](tutorials/tppcm-random-items.md) is the three-layer TPPCM.
 
 ## Other front ends
 
-The same estimators take two other inputs.
-
-- BUGS code, as written for JAGS, WinBUGS and nimble, is read by jaba itself: `jaba_ml(code, data, latent = "theta")`. `cut()` works there too. `blavaan2bugs()` turns a model in lavaan syntax into BUGS code. The [quick start tutorial](tutorials/quickstart.md) ([Chinese](tutorials/quickstart-zh.md)) and [tutorials/details.md](tutorials/details.md) use this front end. The earlier line, with nimble parsing the BUGS code, continues as the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs).
-- `jaba_rtmb(f, parameters, sr = "theta", random = ...)` wraps a hand-written RTMB objective.
+- `jaba_rtmb(f, parameters, sr = "theta", random = ...)` wraps a hand-written RTMB objective, so the same estimators work on it.
+- BUGS code, as written for JAGS, WinBUGS and nimble, is read by the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs). From 0.7.0 `jaba()` takes only models from `jaba_model()`.
 
 ## Theoretical basis
 

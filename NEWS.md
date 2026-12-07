@@ -1,5 +1,30 @@
 # jaba 0.7.0 (development)
 
+## BUGS code moves to jabaBugs
+
+- `jaba()` takes only models from `jaba_model()`. BUGS code (`quote({ ... })`,
+  JAGS or WinBUGS text, files) stops with a message that points to the
+  separate package jabaBugs (https://github.com/jiewenTsai/jabaBugs). The
+  same holds for the one-step forms `jaba_ml(code, data)`, `jaba_elgm()`,
+  `jaba_mcmc()` and `jaba_vi()`.
+- The signature of `jaba()` is now `jaba(code, data, inits, lower, upper,
+  bayes, silent, method, ...)`. The arguments that only BUGS code needed
+  (`constants`, `fixed`, `random`, `sr`, `marginalize`, `pd_par`, `log_par`,
+  `sr_grid`, `integrate`, `map`, `dcat_sum_one`, `sr_adaptive`, `latent`)
+  are gone: in `jaba_model()` a pipe chooses the integration
+  (`|> quadrature()`, `|> grid()`, `|> laplace()`, `|> enumerate()`),
+  `|> fix()` fixes values, and sizes and constants go in `data`. Passing one
+  of them stops with a message saying so.
+- `blavaan2bugs()`, `blavaan_estimates()` and `blavaan_posterior()` are no
+  longer exported, and `cut()` inside BUGS code is no longer reachable from
+  `jaba()`. The BUGS reader stays inside the package: the tests and the
+  golden values use it through an internal option.
+- `inst/examples/` is rewritten in the embedded syntax; the three blavaan
+  examples are removed. `tutorials/compare-birt` drops the section that fitted
+  birt's JAGS code, and `tutorials/compare-mixtures` no longer fits the
+  analytic growth mixture, which needs a covariance matrix built from scalar
+  parameters (not yet possible in `jaba_model()`).
+
 ## Modular estimation and the embedded syntax
 
 - `jaba_model()` is exported: the embedded syntax is the main interface.
@@ -11,7 +36,7 @@
   after Murphy and Topel 1985), `"naive"`, `"sandwich"` (stacked M-estimator)
   and `"md"` (Mancl and DeRouen 2001 bias correction). `method = "bayes"` gives
   the cut posterior. `cut(feedback = TRUE)` prints how far the full model moves
-  the shared parameters. `cut()` also works in BUGS code.
+  the shared parameters.
 - New `jaba_pbmi()`: posterior bootstrap for the cut model.
 
 ## Three-layer models with a dense Laplace layer
