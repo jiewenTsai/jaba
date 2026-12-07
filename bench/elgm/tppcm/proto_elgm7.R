@@ -1002,6 +1002,102 @@ if (n_splito > 0) {
     say("  sd   %s", paste(sprintf("%.5f", sdv), collapse = " "))
   }
 }
+# 拆塊加條件最佳化（E33）：E27c 的條件平均用全域迴歸線性外推，平均參數隨 σ 非線性移動時偏掉（h1 偏 0.3 SD）。
+# 改成在粗格點（每個難方向 SPLITO_OPT 點）上真的解容易方向的條件眾數：白化座標 ze（S_E = Q_EE⁻¹ 的平方根），
+# Hessian 約為 I，用固定 Hessian 的 Newton（chord；Lange 定理 15.3.1）加中央差分梯度，再在條件眾數量完整的
+# 條件 Hessian（中央差分）。條件眾數、log det 與條件共變異用二次曲面內插到細格點；細格點在內插的條件眾數求值，
+# log 後驗加 −½ log det（容易方向的 Laplace；Tierney & Kadane 1986），平均與變異用全變異公式
+n_opt <- as.integer(Sys.getenv("SPLITO_OPT", "0"))
+if (n_splito > 0 && n_opt > 0) {
+  ne <- length(easy)
+  fd <- as.numeric(Sys.getenv("SPLITO_FD", "0.25"))
+  f_at <- function(dh, ze) tryCatch(fn_node(node_of(dh, ze))[1], error = function(e) NA_real_)
+  grad_fd <- function(dh, ze) {
+    sapply(seq_len(ne), \(j) {
+      e <- numeric(ne)
+      e[j] <- fd
+      (f_at(dh, ze + e) - f_at(dh, ze - e)) / (2 * fd)
+    })
+  }
+  hess_fd <- function(dh, ze, f0) {
+    hm <- matrix(0, ne, ne)
+    for (j in seq_len(ne)) {
+      ej <- numeric(ne)
+      ej[j] <- fd
+      hm[j, j] <- (f_at(dh, ze + ej) - 2 * f0 + f_at(dh, ze - ej)) / fd^2
+      for (l in seq_len(j - 1)) {
+        el <- numeric(ne)
+        el[l] <- fd
+        hm[j, l] <- (f_at(dh, ze + ej + el) - f_at(dh, ze + ej - el) - f_at(dh, ze - ej + el) +
+          f_at(dh, ze - ej - el)) / (4 * fd^2)
+        hm[l, j] <- hm[j, l]
+      }
+    }
+    hm
+  }
+  cond_opt <- function(dh) {
+    ze <- numeric(ne)
+    n_step <- 0
+    for (it in seq_len(8)) {
+      g <- grad_fd(dh, ze)
+      if (!all(is.finite(g))) return(NULL)
+      n_step <- it
+      if (max(abs(g)) < 1e-3) break
+      ze <- ze - g
+    }
+    f0 <- f_at(dh, ze)
+    hm <- hess_fd(dh, ze, f0)
+    ev <- eigen(hm, symmetric = TRUE, only.values = TRUE)$values
+    if (!is.finite(f0) || any(!is.finite(ev)) || min(ev) <= 0) return(NULL)
+    list(ze = ze, f = f0, h = hm, steps = n_step)
+  }
+  t1 <- tic()
+  axes_c <- lapply(seq_along(hard), \(m) seq(rng[1, m], rng[2, m], length.out = n_opt))
+  dc <- as.matrix(expand.grid(axes_c))
+  co <- parallel::mclapply(seq_len(nrow(dc)), \(r) cond_opt(dc[r, ]), mc.cores = cores, mc.preschedule = FALSE)
+  ok_c <- !vapply(co, is.null, logical(1))
+  sec_opt <- tic() - t1
+  say("splito-opt: %d coarse points (%d failed), %.1f s; chord steps %s", nrow(dc), sum(!ok_c), sec_opt,
+    paste(range(sapply(co[ok_c], \(x) x$steps)), collapse = "-"))
+  ze_c <- do.call(rbind, lapply(co[ok_c], \(x) x$ze))
+  ld_c <- sapply(co[ok_c], \(x) as.numeric(determinant(x$h)$modulus))
+  hinv_c <- do.call(rbind, lapply(co[ok_c], \(x) as.vector(solve(x$h))))
+  say("  conditional mode shift (whitened) range %s", paste(sprintf("[%.2f, %.2f]", apply(ze_c, 2, min),
+    apply(ze_c, 2, max)), collapse = " "))
+  say("  log det range [%.2f, %.2f]", min(ld_c), max(ld_c))
+  design <- function(zz) cbind(1, zz, zz^2, if (ncol(zz) > 1) zz[, 1] * zz[, 2])
+  xc <- design(dc[ok_c, , drop = FALSE])
+  xf <- design(dh_grid)
+  ze_f <- xf %*% qr.solve(xc, ze_c)
+  ld_f <- as.vector(xf %*% qr.solve(xc, ld_c))
+  hinv_f <- xf %*% qr.solve(xc, hinv_c)
+  nodes_o <- t(sapply(seq_len(nrow(dh_grid)), \(r) node_of(dh_grid[r, ], ze_f[r, ])))
+  t0 <- tic()
+  fo <- unlist(parallel::mclapply(seq_len(nrow(nodes_o)), \(r) {
+    tryCatch(fn_node(nodes_o[r, ])[1], error = function(e) NA_real_)
+  }, mc.cores = cores, mc.preschedule = TRUE))
+  sec <- tic() - t0
+  logpost <- -fo - 0.5 * ld_f
+  ok <- is.finite(logpost)
+  top <- max(logpost[ok])
+  p <- exp(logpost[ok] - top)
+  cell <- prod(sapply(axes, \(a) diff(a[1:2])))
+  log_ml <- top + log(sum(p) * cell) + ne / 2 * log(2 * pi) + log_det_e
+  p <- p / sum(p)
+  hh <- nodes_o[ok, , drop = FALSE]
+  mu <- colSums(p * hh)
+  cov_g <- crossprod(sqrt(p) * sweep(hh, 2, mu))
+  hinv_mean <- matrix(colSums(p * hinv_f[ok, , drop = FALSE]), ne)
+  var_e <- matrix(0, n_h, n_h)
+  var_e[easy, easy] <- b_e %*% hinv_mean %*% t(b_e)
+  sdv <- sqrt(diag(cov_g + var_e))
+  results[["splito opt"]] <- list(n = nrow(nodes_o) + nrow(dc), sec = sec + sec_opt + sec_probe, mean = mu,
+    sd = sdv, log_ml = log_ml)
+  say("splito-opt (log sigma on a %d x %d grid, conditional modes on %d x %d): probe %.1f s, opt %.1f s, grid %.1f s, log p(y) %.4f, non-finite %d",
+    n_splito, n_splito, n_opt, n_opt, sec_probe, sec_opt, sec, log_ml, sum(!ok))
+  say("  mean %s", paste(sprintf("%.5f", mu), collapse = " "))
+  say("  sd   %s", paste(sprintf("%.5f", sdv), collapse = " "))
+}
 # 外層重要性抽樣（E22）：提議分配沿特徵方向是二段 Student-t（尺度 σ± 乘 OIS_INFL，自由度 OIS_DF），
 # 由 E20 的探測得到 σ±（Berild et al. 2022 的 IS-INLA 想法；診斷用 PSIS 的 Pareto k，Vehtari et al. 2024）
 n_ois <- as.integer(Sys.getenv("OIS", "0"))

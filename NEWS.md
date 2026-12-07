@@ -1,3 +1,88 @@
+# jaba 0.7.0 (development)
+
+## Modular estimation and the embedded syntax
+
+- `jaba_model()` is exported: the embedded syntax is the main interface.
+- `b ~ normal(...) |> cut()` marks parameters fixed by the measurement module.
+  jaba fits that module first, moves its estimates into the data and fits the
+  rest. Standard errors: `cut(se = "corrected")` (default, two-step correction
+  after Murphy and Topel 1985), `"naive"`, `"sandwich"` (stacked M-estimator)
+  and `"md"` (Mancl and DeRouen 2001 bias correction). `method = "bayes"` gives
+  the cut posterior. `cut(feedback = TRUE)` prints how far the full model moves
+  the shared parameters. `cut()` also works in BUGS code.
+- New `jaba_pbmi()`: posterior bootstrap for the cut model.
+
+## Three-layer models with a dense Laplace layer
+
+- When item parameters sit in the Laplace layer next to adaptive quadrature
+  over theta (TPPCM with random item parameters), the Laplace block is dense
+  once theta is integrated out. A new structured Laplace layer (Louis'
+  identity for the Hessian, adjoint gradient) handles this case without
+  TMB's sparse Hessian tape. `control = list(laplace_engine = "auto")` picks
+  it when the block is dense and has at least 20 elements. Use
+  `"tmb"` or `"louis"` to choose. `louis_max_block` (default 12) bounds the
+  block size. The value and gradient equal TMB's to rounding. TPPCM, 400
+  persons and 10 items: `jaba_ml()` 198 s against 961 s with the same
+  estimate. 1000 persons and 30 items: gradient 2.6 s against 83 s.
+  `print()` names the engine. `jaba_elgm()` re-centres the quadrature at each
+  outer node without retaping. `jaba_mcmc(method = "stan")` keeps TMB.
+- Otherwise, a dense Laplace layer now uses TMB's compressed Hessian tape
+  (TPPCM 500 x 10: peak memory 8.8 GB to 2.5 GB).
+
+## Quadrature
+
+- `|> quadrature()` is always adaptive. Without points: 10 per dimension up
+  to 3 dimensions, 7 for 4, 4 from 5 on.
+- `jaba_ml()` checks the number of quadrature points by how many joint SEs
+  the estimate would move with more points, and redoes a one-dimensional fit
+  with twice the points when the shift exceeds 0.1 SE.
+- When the adaptive rounds diverge (an estimate running to infinity),
+  `jaba_ml()` names the parameters, refits on the fixed grid and returns
+  the better fit with a warning.
+- A warning when the fixed sr grid is too coarse for the posterior SD of
+  the latent variables (Bilodeau, Stringer and Tang 2026).
+- `options(jaba.inner_rule = "stroud7")`: degree-7 spherical rule for units
+  of 3 to 6 dimensions (opt-in).
+- Nested quadrature for three-level models in `jaba_casewise()` and
+  `weights =`, with posterior moments.
+
+## ELGM
+
+- The outer grid depends on the number of outer parameters: product k = 5
+  up to 3, product k = 3 up to 6, a sparse grid beyond (nested
+  Genz-Keister rule).
+- New checks in `$checks` and `print()`: tail probe along each parameter
+  (`tail_ratio`), sensitivity of the grid to the parameter order, grid minus
+  importance-sampling estimate in IS standard errors, Newton decrement at
+  the mode, and the classification of a Hessian that is not positive
+  definite (saddle, flat or noise).
+- `quantiles = "marginal"` uses re-adapted marginals, and quantiles come
+  from a CDF that ends at 1.
+
+## Convergence and inference
+
+- The Newton decrement (distance to the optimum in joint SEs) is the
+  common stopping rule. A fit that `nlminb()` does not report as converged
+  is accepted when it is within 0.001 joint SEs, after up to three Newton
+  steps.
+- `summary()` flags parameters whose Wald interval is too narrow
+  (`attr(, "wald_ratio")`).
+- `jaba_casewise()` adds the Kass and Steffey (1989) term
+  (`post_sd_total`, `outer_share`) and latent moment checks. Scores are
+  computed by two reverse passes (2PL, 1000 persons: 28.5 s to 6.3 s).
+- MCMC: Monte Carlo SEs by binned batch means, log-posterior checks, and
+  spread starting values for `jaba_stan()`.
+
+## Speed and robustness
+
+- `vcov()` and `summary()` no longer build an AD Hessian over grid sums of
+  3 or more dimensions (it ran out of memory), and probe log-scale edges
+  only where the curvature allows one (2PL: 15 s to 0.1 s).
+- TMB internals are reached only through accessors, and the functions
+  that evaluate the objective at many points restore TMB's state on exit.
+- Generated quantities no longer enter the objective. A Markov chain of
+  classes is refused with the reason.
+
 # jaba 0.6.1 (2026-12-05)
 
 - `jaba_ml()` and the other ML fits were slower in 0.6.0: the rerun of `nlminb()` with
