@@ -1,7 +1,7 @@
 # Tutorials
 
 Start with the [quick start](quickstart.md) ([中文](quickstart-zh.md)): regression, lmer and glmer
-models, Rasch, 2PL and latent classes with the simple interface `jaba_ml(code, data, latent = ...)`.
+models, Rasch, 2PL and latent classes in the embedded syntax, `jaba_model()` and `jaba()`.
 
 ## Comparison tutorials
 

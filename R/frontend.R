@@ -287,7 +287,8 @@ warn_many_fixed <- function(ir, fixed) {
     n_el <- length(unlist(lapply(ir_latent_rows(ir, v), \(g) ir_row_elems(ir, g))))
     if (n_el >= 50 && n_el >= 0.05 * n_data) {
       warning(sprintf(paste0("jaba: `%s` has %d elements and will be estimated one by one as parameters. ",
-        "If it is one value per person or group (a latent variable), add latent = \"%s\""), v, n_el, v),
+        "If it is one value per person or group (a latent variable), add latent = \"%s\" ",
+        "(in jaba_model(), a pipe such as `|> quadrature()` or `|> laplace()`)"), v, n_el, v),
         call. = FALSE)
     }
   }

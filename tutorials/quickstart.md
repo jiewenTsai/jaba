@@ -1,10 +1,10 @@
 # jaba quick start
 
-Write the model in BUGS (as for JAGS or R2jags), then fit it with one call. jaba integrates the latent variables (abilities, random effects, latent classes) out of the likelihood instead of sampling them, so the results equal those of `lm()`, `lmer()` or `mirt`, and are usually much faster than JAGS.
+Write the model with `jaba_model({ ... })`, then fit it with one call to `jaba()`. jaba integrates the latent variables (abilities, random effects, latent classes) out of the likelihood instead of sampling them. The results equal those of `lm()`, `lmer()` or `mirt`, and are usually much faster than JAGS.
 
-Write the BUGS code inside `quote({ ... })`; nimble is not needed. (`quote({ ... })` gives the same object, so older code still works when nimble is installed.)
+The statements are vectorized, in the style of PyMC and Stan. There are no `for` loops, and the order of the statements does not matter. The data are in long format, one row per observation.
 
-A Chinese version, tested with undergraduate readers, is in [quickstart-zh.md](quickstart-zh.md).
+A Chinese version is in [quickstart-zh.md](quickstart-zh.md).
 
 ## 0. Five terms
 
@@ -14,272 +14,249 @@ A Chinese version, tested with undergraduate readers, is in [quickstart-zh.md](q
 | Latent variable | One unobserved value per person (or group): an IRT ability, a random intercept, a latent class. More persons, more of them |
 | Integrate out | Instead of estimating each person's latent value, average over all its possible values, leaving only the parameters. `lmer()` and `mirt` do the same |
 | ML | Maximum likelihood: the parameter values under which the data are most probable. `lm()`, `lmer(REML = FALSE)` and `mirt()` are ML |
-| Prior | The distribution of a parameter, `b0 ~ dnorm(0, sd = 100)`. Under ML only its range is used (sigma is positive); Bayesian fitting (section 4) uses the values too. **Optional**: jaba adds default priors (end of section 1) |
+| Prior | The distribution of a parameter, `b0 ~ normal(0, 100)`. Under ML only its range is used (`half_normal` keeps an SD positive). Bayesian fitting (section 4) uses the values too |
 
 ## 1. First example: regression
 
 ```r
 library(jaba)
 
-code <- quote({
-  for (i in 1:N) {
-    mpg[i] ~ dnorm(b0 + b1 * wt[i] + b2 * hp[i], sd = sigma)
-  }
-  b0 ~ dnorm(0, sd = 100)
-  b1 ~ dnorm(0, sd = 100)
-  b2 ~ dnorm(0, sd = 100)
-  sigma ~ dunif(0, 100)
+cars <- list(mpg = mtcars$mpg, wt = mtcars$wt, hp = mtcars$hp)
+
+reg <- jaba_model({
+  b0 ~ normal(0, 100)
+  b1 ~ normal(0, 100)
+  b2 ~ normal(0, 100)
+  sigma ~ half_normal(100)
+  mpg ~ normal(b0 + b1 * wt + b2 * hp, sigma)
 })
 
-dat <- list(mpg = mtcars$mpg, wt = mtcars$wt, hp = mtcars$hp, N = nrow(mtcars))
-fit <- jaba_ml(code, dat)
+fit <- jaba(reg, data = cars, method = "ml")
 fit
 summary(fit)
 ```
 
 ```
-jaba ML fit: -logLik 74.326169, convergence 0, max |gradient| 2.4e-05, 0.00 s
+jaba ML fit: -logLik 74.326169, convergence 0, max |gradient| 6.3e-07, 0.00 s
   parameters (estimated):            b0, b1, b2, sigma
   summary() for estimates and standard errors
 ```
 
-−logLik 74.326 equals `logLik(lm(mpg ~ wt + hp, mtcars))`. A fit is good when `convergence` is 0 and `max |gradient|` is small (below 0.001); otherwise `fit` prints a note.
+−logLik 74.326 equals `logLik(lm(mpg ~ wt + hp, mtcars))`. A fit is good when `convergence` is 0 and `max |gradient|` is small (below 0.001). Otherwise `fit` prints a note.
 
-Three rules:
+Four rules:
 
-1. **One list for everything**: data, covariates and sizes such as `N`. jaba tells data (variables on the left of `~`) from constants. Factors become codes 1, 2, 3, ….
-2. **No starting values needed**: jaba picks them from the priors. If a fit fails, give some: `jaba_ml(code, dat, inits = list(b0 = 20))`.
-3. **Always write `sd =` in `dnorm`**: in BUGS, `dnorm(0, 1)` means precision 1 (1 / variance), not standard deviation 1.
-
-### Priors are optional
-
-The `b0 ~ dnorm(0, sd = 100)` lines can be left out; jaba adds default priors from where each parameter appears, and prints them:
-
-```
-  priors added (none written in the code; used only for their range under ML):
-    b0 ~ dnorm(0, sd = 60.3)   # wide normal: 10 x scale 6.03
-    sigma ~ dpc_sd(6.03, 0.01)   # PC prior: P(sigma > 6.03) = 0.01
-```
-
-| Where the parameter appears | Default prior |
-|---|---|
-| `sd =` of a distribution | PC prior (Simpson et al. 2017, the one INLA recommends): P(SD > U) = 0.01 |
-| second position of `dnorm(0, tau)` (precision) | the same PC prior, on the precision |
-| elsewhere (coefficients, intercepts) | wide normal N(0, sd = 10 U) |
-| probability of `dbern()`, `dbin()` | Uniform(0, 1) |
-| class proportions of `dcat()` | Dirichlet(1, ..., 1) |
-
-U is the scale of the data: the SD of the response when it is normal (6.03 for mpg), and 1 for logit, Poisson and similar models. ML results do not change (only "an SD is positive" is used). Bayesian fits use these priors; write your own in BUGS to replace them.
+1. `mpg` is in `data`, so it is observed. `b0`, `b1`, `b2` and `sigma` are not, so they are unknowns. Each unknown needs its own `~` line. A name that is neither in `data` nor declared stops with "`b0` is used before it is defined".
+2. One list for everything: data, covariates and sizes such as `n_subj`. A vector of the same length as `mpg` is used row by row.
+3. No starting values are needed. If a fit fails, give some: `jaba(reg, data = cars, method = "ml", inits = list(b0 = 20))`.
+4. `normal(mu, sigma)` takes the standard deviation, as in PyMC and Stan (not the precision of BUGS).
 
 ## 2. Models with latent variables
+
+A latent variable is an unknown with one value per person or group. Declare it with `dim =` and say how to integrate it out with a pipe:
+
+| Pipe | Integration |
+|---|---|
+| `\|> quadrature()` | Adaptive quadrature per person or group (10 points per dimension) |
+| `\|> laplace()` | Laplace approximation (crossed designs, many dimensions per person) |
+| `\|> enumerate()` | Exact sum over the values of a discrete unknown (latent classes) |
 
 ### Random intercept and slope (lmer)
 
 `lmer(Reaction ~ Days + (1 | Subject) + (0 + Days | Subject), REML = FALSE)`:
 
 ```r
-data(sleepstudy, package = "lme4")
+ss <- lme4::sleepstudy
+sleep <- list(rt = ss$Reaction, days = ss$Days, subj = as.integer(ss$Subject), n_subj = 18)
 
-code <- quote({
-  for (i in 1:N) {
-    rt[i] ~ dnorm(b0 + u0[subj[i]] + (b1 + u1[subj[i]]) * days[i], sd = sigma)
-  }
-  for (s in 1:S) {
-    u0[s] ~ dnorm(0, sd = tau0)
-    u1[s] ~ dnorm(0, sd = tau1)
-  }
-  b0 ~ dnorm(0, sd = 1000)
-  b1 ~ dnorm(0, sd = 1000)
-  sigma ~ dunif(0, 1000)
-  tau0 ~ dunif(0, 1000)
-  tau1 ~ dunif(0, 1000)
+sleep_model <- jaba_model({
+  b0 ~ normal(0, 1000)
+  b1 ~ normal(0, 1000)
+  sigma ~ half_normal(100)
+  tau0 ~ half_normal(100)
+  tau1 ~ half_normal(100)
+  u0 ~ normal(0, tau0, dim = n_subj) |> quadrature()
+  u1 ~ normal(0, tau1, dim = n_subj) |> quadrature()
+  rt ~ normal(b0 + u0[subj] + (b1 + u1[subj]) * days, sigma)
 })
 
-dat <- list(rt = sleepstudy$Reaction, days = sleepstudy$Days, subj = sleepstudy$Subject,
-  N = nrow(sleepstudy), S = 18)
-fit <- jaba_ml(code, dat)
+fit <- jaba(sleep_model, data = sleep, method = "ml")
 fit
 ```
 
 ```
-jaba ML fit: -logLik 876.001628, convergence 0, max |gradient| 1.3e-05, 0.32 s
+jaba ML fit: -logLik 876.001628, convergence 0, max |gradient| 0.00014, 1.22 s
   parameters (estimated):            b0, b1, sigma, tau0, tau1
   integrated out (quadrature, 10 pts): u0, u1
-    (u0 is latent because its distribution depends on unknown tau0)
-    (u1 is latent because its distribution depends on unknown tau1)
+  summary() for estimates and standard errors
 ```
 
-No `latent` argument was needed: the SD of `u0[s]` is the unknown `tau0`, so `u0` is a random effect and is integrated out. The result equals lmer (−876.002).
+`u0` has one value per subject (`dim = n_subj`), and `u0[subj]` picks the value of each row's subject. The result equals lmer (−876.002).
 
 ### Factor predictors and a Poisson GLMM (glmer)
 
-`glmer(TICKS ~ 0 + YEAR + (1 | BROOD), family = poisson)`. The simplest way to code a factor predictor is one intercept per level, `b[year[i]]`; the factor goes into the list as it is:
+`glmer(TICKS ~ 0 + YEAR + (1 | BROOD), family = poisson)`. The simplest way to code a factor predictor is one intercept per level, `b[year]`. The factor goes into the list as it is, and jaba uses its codes 1, 2, 3:
 
 ```r
-data(grouseticks, package = "lme4")
-brood <- droplevels(grouseticks$BROOD)
+gt <- lme4::grouseticks
+brood <- droplevels(gt$BROOD)
+ticks <- list(ticks = gt$TICKS, year = gt$YEAR, brood = brood, n_brood = nlevels(brood))
 
-code <- quote({
-  for (i in 1:N) {
-    ticks[i] ~ dpois(exp(b[year[i]] + u[brood[i]]))
-  }
-  for (k in 1:3) {
-    b[k] ~ dnorm(0, sd = 10)
-  }
-  for (g in 1:G) {
-    u[g] ~ dnorm(0, sd = tau)
-  }
-  tau ~ dunif(0, 10)
+ticks_model <- jaba_model({
+  b ~ normal(0, 10, dim = 3)
+  tau ~ half_normal(10)
+  u ~ normal(0, tau, dim = n_brood) |> quadrature()
+  ticks ~ poisson(log = b[year] + u[brood])
 })
 
-dat <- list(ticks = grouseticks$TICKS, year = grouseticks$YEAR, brood = brood,
-  N = nrow(grouseticks), G = nlevels(brood))
-fit <- jaba_ml(code, dat)
+fit <- jaba(ticks_model, data = ticks, method = "ml")
 ```
 
-For an intercept plus contrasts (as in `TICKS ~ YEAR`), add `b0`, fix the first level with `b[1] <- 0`, and write `for (k in 2:3) { b[k] ~ dnorm(0, sd = 10) }`.
+For an intercept plus contrasts (as in `TICKS ~ YEAR`), fix the first level at 0 with `|> fix()`:
 
-glmer's default (`nAGQ = 1`) is the Laplace approximation; jaba uses 10 quadrature points per group, which is more accurate, so the log-likelihoods can differ by a few tenths (−1014.89 here, glmer −1015.29). The estimates equal `glmer(..., nAGQ = 10)` (tau 1.2754 in both), but glmer's log-likelihood with `nAGQ > 1` omits a constant (it prints −549.39), so compare it with neither.
+```r
+  b0 ~ normal(0, 10)
+  d ~ normal(0, 10, dim = 3) |> fix(c(0, NA, NA))
+  ticks ~ poisson(log = b0 + d[year] + u[brood])
+```
+
+glmer's default (`nAGQ = 1`) is the Laplace approximation. jaba uses 10 quadrature points per group, which is more accurate, so the log-likelihoods can differ by a few tenths (−1014.89 here, glmer −1015.29). The estimates equal `glmer(..., nAGQ = 10)` (tau 1.2754 in both). glmer's log-likelihood with `nAGQ > 1` omits a constant (it prints −549.39), so do not compare with it.
 
 ### IRT: Rasch and 2PL
 
-```r
-y <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 persons x 5 items
-
-# Rasch: all slopes 1; estimate the difficulties b and the SD of ability
-code <- quote({
-  for (p in 1:P) {
-    theta[p] ~ dnorm(0, sd = s_theta)
-    for (j in 1:J) {
-      y[p, j] ~ dbern(ilogit(theta[p] - b[j]))
-    }
-  }
-  for (j in 1:J) {
-    b[j] ~ dnorm(0, sd = 2)
-  }
-  s_theta ~ dunif(0, 10)
-})
-fit <- jaba_ml(code, list(y = y, P = nrow(y), J = ncol(y)))
-```
-
-`s_theta` is unknown, so `theta` is integrated out automatically.
-
-In the 2PL the slopes `a` are estimated, so the SD of ability must be fixed at 1 (otherwise `a` and the SD cannot be told apart). Then `theta[p] ~ dnorm(0, sd = 1)` is fully known, and jaba cannot see that `theta` is latent. **Say so with `latent =`**:
+The responses go in long format: `y`, `person` and `item`, one row per response.
 
 ```r
-code <- quote({
-  for (p in 1:P) {
-    theta[p] ~ dnorm(0, sd = 1)
-    for (j in 1:J) {
-      y[p, j] ~ dbern(ilogit(a[j] * (theta[p] - b[j])))
-    }
-  }
-  for (j in 1:J) {
-    a[j] ~ dlnorm(0, sdlog = 1)
-    b[j] ~ dnorm(0, sd = 2)
-  }
+y_wide <- as.matrix(mirt::expand.table(mirt::LSAT7))   # 1000 persons x 5 items
+n_person <- nrow(y_wide)
+n_item <- ncol(y_wide)
+lsat7 <- list(
+  y = as.vector(y_wide),
+  person = rep(seq_len(n_person), times = n_item),
+  item = rep(seq_len(n_item), each = n_person),
+  n_person = n_person,
+  n_item = n_item
+)
+
+# Rasch: all slopes 1, estimate the difficulties b and the SD of ability
+rasch <- jaba_model({
+  b ~ normal(0, 2, dim = n_item)
+  s_theta ~ half_normal(2)
+  theta ~ normal(0, s_theta, dim = n_person) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item])
 })
-fit <- jaba_ml(code, list(y = y, P = nrow(y), J = ncol(y)), latent = "theta")
+fit <- jaba(rasch, data = lsat7, method = "ml")
 ```
 
-Without it, jaba warns:
+−logLik 2664.901, as `mirt(..., "Rasch")`.
 
+In the 2PL the slopes are estimated, so the SD of ability is fixed at 1 (otherwise the slopes and the SD cannot be told apart). The slopes are positive, so the model writes them as `exp(log_a)`:
+
+```r
+twopl <- jaba_model({
+  log_a ~ normal(0, 1, dim = n_item)
+  b ~ normal(0, 2, dim = n_item)
+  theta ~ normal(0, 1, dim = n_person) |> quadrature()
+  y ~ bernoulli(logit = exp(log_a[item]) * (theta[person] - b[item]))
+})
+fit <- jaba(twopl, data = lsat7, method = "ml")
 ```
-Warning: jaba: `theta` has 1000 elements and will be estimated one by one as parameters.
-If it is one value per person or group (a latent variable), add latent = "theta"
-```
 
-Several latent variables: `latent = c("theta", "eta")`.
+−logLik 2658.806 (mirt 2658.805).
 
-### When to write `latent`
-
-jaba recognizes three kinds of latent variables by itself:
-
-1. Those whose distribution involves another unknown: `u[s] ~ dnorm(0, sd = tau)`.
-2. Discrete ones: `z[i] ~ dcat(pi[1:K])` (latent classes).
-3. Missing values of a variable that has a `~` line.
-
-Only a per-person unknown with a fully known distribution, such as `theta[p] ~ dnorm(0, sd = 1)` in the 2PL, needs `latent`. When in doubt, read the list that `fit` prints: per-person quantities belong under `integrated out` or `summed over classes`, not `parameters`.
+Without the pipe, `theta` would be 1000 parameters estimated one by one. jaba warns that `theta` has 1000 elements and will be estimated one by one. When in doubt, read the list that `fit` prints: per-person quantities belong under `integrated out` or `summed over classes`, not `parameters`.
 
 ### Latent class analysis
 
 ```r
-code <- quote({
-  for (i in 1:N) {
-    z[i] ~ dcat(pi[1:2])
-    for (j in 1:J) {
-      y[i, j] ~ dbern(p[z[i], j])     # probability that class z[i] answers item j correctly
-    }
-  }
-  pi[1:2] ~ ddirch(alpha[1:2])        # class proportions, summing to 1
-  for (k in 1:2) {
-    for (j in 1:J) {
-      p[k, j] ~ dunif(0, 1)
-    }
-  }
+lca <- jaba_model({
+  pi ~ dirichlet(c(1, 1))                        # class proportions, summing to 1
+  p ~ uniform(0, 1, dim = c(2, n_item))          # probability that class k answers item j correctly
+  z ~ categorical(pi, dim = n_person) |> enumerate()
+  y ~ bernoulli(p = p[z[person], item])
 })
-fit <- jaba_ml(code, list(y = y, N = nrow(y), J = ncol(y), alpha = c(1, 1)),
-  inits = list(p = matrix(c(0.3, 0.7), 2, ncol(y))))
+fit <- jaba(lca, data = lsat7, method = "ml", inits = list(p = matrix(c(0.3, 0.7), 2, n_item)))
 post_class(fit)   # each person's class probabilities (1000 x 2)
 ```
 
-`z` is discrete, so jaba sums over the two classes exactly. The starting values of `p` make the classes differ at the start; with identical starts the fit stays at "both classes equal". Class labels are arbitrary: read `p` to see which class is which.
+`z` is discrete, so `enumerate()` sums over the two classes exactly. The starting values of `p` make the classes differ at the start. With identical starts the fit stays at "both classes equal". Class labels are arbitrary: read `p` to see which class is which.
 
-`alr(pi[1])` in `summary(fit)` is log(pi[1] / pi[2]), the unconstrained scale used for fitting; `jaba_values(fit)$pi` gives the proportions.
+`alr(pi)` in `summary(fit)` is log(pi[1] / pi[2]), the unconstrained scale used for fitting. `jaba_values(fit)$pi` gives the proportions (0.318 and 0.682 here).
 
-With many classes or a small class, some probabilities often end at 0 or 1. `fit` then notes that the gradient is not near 0, and `summary()` names the parameters whose SEs are NA. The other SEs are usable; fewer classes or Bayesian fitting (section 4) usually remove the problem.
+With many classes or a small class, some probabilities often end at 0 or 1. `fit` then notes that the gradient is not near 0, and `summary()` names the parameters whose SEs are NA. The other SEs are usable. Fewer classes or Bayesian fitting (section 4) usually remove the problem.
 
 ## 3. Results
 
 | Function | What it gives |
 |---|---|
 | `fit` | −logLik, convergence, and how each unknown was handled |
-| `summary(fit)` | Estimates (`est`) and SEs (`se`). Positive parameters (such as `a`) are fitted on the log scale; `est_orig` and `se_orig` are on the original scale |
-| `jaba_values(fit)` | All parameters on the original scale, in the shapes of the BUGS code |
+| `summary(fit)` | Estimates (`est`) and SEs (`se`). Parameters with a `lognormal` prior are fitted on the log scale and shown as `log(a[1])`. `est_orig` and `se_orig` are on the original scale |
+| `jaba_values(fit)` | All parameters on the original scale, in the shapes of the model (`p` is a 2 x 5 matrix) |
 | `logLik(fit)`, `AIC(fit)` | Model comparison |
 | `jaba_fit_indices(fit, n = persons)` | AIC, BIC, sample-size adjusted BIC |
 | `post_class(fit)` | Latent class models: class probabilities per person |
-| `jaba_casewise(fit)$eap` | Each person's latent value (EAP); `$post_sd` its posterior SD |
+| `jaba_casewise(fit)$eap` | Each person's latent value (EAP). `$post_sd` is its posterior SD |
 
 ## 4. Bayesian fitting
 
-ML gives each parameter one best value and an SE. Bayesian fitting gives each parameter a whole posterior distribution; now the prior values matter, so write priors you believe (`sd = 100` means "almost no opinion"). Same code and arguments; replace `jaba_ml` by one of:
+ML gives each parameter one best value and an SE. Bayesian fitting gives each parameter a whole posterior distribution. Now the prior values matter, so write priors you believe (`normal(0, 1000)` means "almost no opinion"). The model stays the same. Change `method`:
 
-| Function | How | When |
+| `method` | How | When |
 |---|---|---|
-| `jaba_elgm(code, dat)` | Quadrature: points placed around the posterior mode, no sampling | The default choice: fast and deterministic |
-| `jaba_mcmc(code, dat)` | Sampling: 4 chains of random-walk Metropolis over the parameters | To check `jaba_elgm()`, or for very skewed posteriors |
+| `"bayes"` (`jaba_elgm()`) | Quadrature: points placed around the posterior mode, no sampling | The default choice: fast and deterministic |
+| `"mcmc"` (`jaba_mcmc()`) | Sampling: 4 chains of random-walk Metropolis over the parameters | To check `"bayes"`, or for very skewed posteriors |
+| `"stan"` | NUTS by tmbstan | The same check with a better sampler |
 
-ELGM is the name of the method (extended latent Gaussian model, Stringer et al. 2023); the output title reads `ELGM, AGHQ (k = 3)`, AGHQ being how the points are placed. Unlike JAGS, `jaba_mcmc()` samples only the parameters; the latent variables stay integrated out.
+ELGM is the name of the method (extended latent Gaussian model, Stringer et al. 2023). The output title reads `ELGM, AGHQ (k = 3)`, AGHQ being how the points are placed. Unlike JAGS, the latent variables stay integrated out. Settings of the estimator follow `method`, for example `jaba(model, data = dat, method = "mcmc", iter = 20000)`.
 
-The same three can be reached from `jaba()` with `method`: `jaba(code, dat, method = "ml")`, `method = "bayes"` (= `jaba_elgm()`), `method = "mcmc"` (= `jaba_mcmc()`), or `method = "stan"` (NUTS by tmbstan). Settings of the estimator follow, for example `jaba(code, dat, method = "mcmc", iter = 20000)`.
+sleepstudy with a random intercept:
+
+```r
+sleep_ri <- jaba_model({
+  b0 ~ normal(0, 1000)
+  b1 ~ normal(0, 1000)
+  sigma ~ half_normal(100)
+  tau ~ half_normal(100)
+  u ~ normal(0, tau, dim = n_subj) |> quadrature()
+  rt ~ normal(b0 + u[subj] + b1 * days, sigma)
+})
+fit_b <- jaba(sleep_ri, data = sleep, method = "bayes")
+fit_b
+```
 
 ```
 jaba ELGM, AGHQ (k = 3)
-  log evidence log p(y) -918.3841 (includes the priors)
-   par   mean      sd    q025   q500   q975
-    b0 251.38 10.1122 231.531 251.35 271.23
-    b1  10.47  0.8055   8.882  10.47  12.05
- sigma  31.24  1.7380  27.957  31.18  34.77
-   tau  39.87  7.2689  27.369  39.22  55.89
+  parameters (posterior):            b0, b1, sigma, tau
+  integrated out (quadrature, 10 pts, re-centred at each value): u
+  log evidence log p(y) -914.3606 (includes the priors)
+  0.23 s
+   par   mean      sd   q025   q500   q975
+    b0 251.38 10.0695 231.64 251.38 271.11
+    b1  10.47  0.8053   8.89  10.47  12.05
+ sigma  31.23  1.7378  27.96  31.18  34.77
+   tau  39.65  7.2243  27.27  39.03  55.58
 ```
 
-(sleepstudy with a random intercept.) `mean` and `sd` are the posterior mean and SD; `q025` and `q975` bound the 95% credible interval; `log evidence` compares Bayesian models (larger is better).
+`mean` and `sd` are the posterior mean and SD. `q025` and `q975` bound the 95% credible interval. `log evidence` compares Bayesian models (larger is better). The output goes on with checks: the distance to the mode, and the grid against importance sampling.
 
-- **Positive parameters** (priors such as `dlnorm`, `dgamma`) are fitted on the log scale and shown as `log(a[1])`; a second table gives them on the original scale. Report that table: `exp()` of the mean of `log(a[1])` is not the posterior mean of `a[1]`.
-- **Many parameters** (more than 6, such as the 10 of a 5-item 2PL): a product grid would have 3^10 = 59,049 points, so jaba switches to a sparse grid (a few hundred points) with a message, and fills in the quantiles from SIR draws.
-- **MCMC convergence**: `ess` (effective sample size over the 4 chains) should be at least 400 and `rhat` below 1.01; the output says so when they are not. Increase `iter`: `jaba_mcmc(code, dat, iter = 20000)`. Trace plot: `plot(fit$draws[fit$chain == 1, 1], type = "l")`.
+- Parameters with a `lognormal` prior (such as a slope `a`) are fitted on the log scale and shown as `log(a[1])`. A second table gives them on the original scale. Report that table: `exp()` of the mean of `log(a[1])` is not the posterior mean of `a[1]`.
+- Many parameters (more than 6, such as the 10 of a 5-item 2PL): a product grid would have 3^10 = 59,049 points, so jaba switches to a sparse grid (a few hundred points) with a message, and fills in the quantiles from SIR draws.
+- MCMC convergence: `ess` (effective sample size over the 4 chains) should be at least 400 and `rhat` below 1.01. The output says so when they are not. Increase `iter`: `jaba(sleep_ri, data = sleep, method = "mcmc", iter = 20000)`. Trace plot: `plot(fit$draws[fit$chain == 1, 1], type = "l")`.
 
 ### One model, several fits
 
-Every `jaba_ml(code, dat)` builds the model again (seconds for large models). Build it once with `jaba()`, which takes the same arguments but does not fit (its printout ends with `not fitted yet`):
+Every `jaba(model, data = , method = )` builds the model again (seconds for large models). Without `method`, `jaba()` builds it once and does not fit (its printout ends with `not fitted yet`):
 
 ```r
-mod <- jaba(code, dat, latent = "theta")
+mod <- jaba(sleep_ri, data = sleep)
 fit_ml <- jaba_ml(mod)
 fit_b <- jaba_elgm(mod)   # rebuilds once with the priors added (it says so)
 ```
 
 ## 5. Choosing the integration method (advanced)
 
-For continuous latent variables, jaba uses adaptive quadrature (10 points per dimension) when the persons (or groups) are independent and each has one or two latent dimensions, and the Laplace approximation otherwise (crossed designs, many dimensions per person). Discrete ones are summed exactly. To choose yourself: `latent = list(random = "u", sr = "theta")` (`sr` is quadrature, `random` is Laplace, `marginalize` is the exact sum). The full set of layer arguments (`fixed`, `random`, `sr`, `marginalize`, `sr_grid`, ...) is described in the README.
+For each person-level unknown, `quadrature()` is the first choice when the persons (or groups) are independent and each has a few latent dimensions. `laplace()` is for crossed designs, many dimensions per person, or effects with much information each (random items, groups, raters). `enumerate()` sums a discrete unknown exactly. `grid(nodes = )`, `vi()`, `cut()` and `fix()` are described in the [README](../README.md#writing-a-model), together with the full list of distributions.
+
+## Other front ends
+
+jaba also reads BUGS code (`quote({ ... })` with `for` loops, `dnorm(mu, sd = )`) and fits it with `jaba_ml(code, data, latent = ...)`, where jaba decides which unknowns are latent and adds default priors when none are written. That front end is described in [details.md](details.md).
