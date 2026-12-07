@@ -191,6 +191,16 @@ louis_expander <- function(plan, start, par) {
   list(idx = idx, x_tmpl = x_tmpl)
 }
 
+# DataEval 用的讀值函數。磁帶的 C++ 端會一直抓住傳給 DataEval 的 R 函數，直到磁帶本身被釋放；
+# 這個函數的環境鏈如果走得到磁帶（例如寫在 louis_obj() 裡面，環境往上就是放著 tp_l 等磁帶的框架），
+# 就形成 GC 收不到的循環，刪掉物件後整條磁帶都不會釋放（400 × 10 每建一次多 0.55 GB）。
+# 在頂層定義，環境只有 le 與 nm，le 的父環境是 emptyenv()
+le_getter <- function(le, nm) {
+  force(le)
+  force(nm)
+  function(d) le[[nm]]
+}
+
 # 結構化 Laplace 的目標函數物件（取代 adaptive_obj_atomic(inline = TRUE) 的 TMB 物件）。
 # 介面和 jaba 用到的 TMB 物件部分相同：fn、gr、par、env（parList、map、random = integer(0)）
 louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block = 12, plan = NULL) {
@@ -293,8 +303,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   le$omega <- matrix(0, n_tp, n_cc * n_cc)
   f_loc <- function(z) {
     "[<-" <- RTMB::ADoverload("[<-")
-    x <- RTMB::DataEval(function(d) le$x, z[1])
-    u <- RTMB::DataEval(function(d) le$u, z[1])
+    x <- RTMB::DataEval(le_getter(le, "x"), z[1])
+    u <- RTMB::DataEval(le_getter(le, "u"), z[1])
     for (cc in seq_len(n_cc)) x[col_idx[[cc]]] <- x[col_idx[[cc]]] + z[cc]
     f_rows(unpack(x, u))[seq_len(n_tp)]
   }
@@ -307,7 +317,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   gt <- new.env(parent = emptyenv())
   build_grad_tapes <- function() {
     tp_tau <- RTMB::MakeTape(function(z) {
-      hm <- RTMB::DataEval(function(d) le$omega, z[1])
+      hm <- RTMB::DataEval(le_getter(le, "omega"), z[1])
       sm <- tp_h(z)
       rowSums(matrix(sm, n_tp, n_cc * n_cc) * hm)
     }, z0)
@@ -320,7 +330,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   tp_oh <- tp_og$jacfun()
   le$w_o <- matrix(0, n_x, n_x)
   tp_ot <- RTMB::MakeTape(function(x) {
-    wm <- RTMB::DataEval(function(d) le$w_o, x[1])
+    wm <- RTMB::DataEval(le_getter(le, "w_o"), x[1])
     sum(matrix(tp_oh(x), n_x, n_x) * wm)
   }, x_now)$jacfun()
   set_point <- function(x, t) {
@@ -337,8 +347,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     "[<-" <- RTMB::ADoverload("[<-")
     x <- RTMB::AD(x_now)
     x[xl] <- y
-    u <- RTMB::DataEval(function(d) le$u, y[1])
-    w <- RTMB::DataEval(function(d) le$w, y[1])
+    u <- RTMB::DataEval(le_getter(le, "u"), y[1])
+    w <- RTMB::DataEval(le_getter(le, "w"), y[1])
     sum(w * f_rows(unpack(x, u))[seq_len(n_tp)])
   }
   tp_wh <- RTMB::MakeTape(f_w, x_now[xl])$jacfun()$jacfun(sparse = TRUE)

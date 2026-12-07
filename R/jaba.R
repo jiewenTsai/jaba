@@ -695,6 +695,7 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
       }
     }
   }
+  stop_if_tape_open(caller)
   opt$n_nan_eval <- n_nan_eval
   opt$nan_guard <- first_bad
   opt$refine_convergence <- refine_code
@@ -868,6 +869,7 @@ check_start_objective <- function(model, par, caller, stop_on_fail = TRUE) {
   if (!is.finite(val) && eng_reset_inner(obj)) {
     val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
   }
+  if (!is.finite(val)) stop_if_tape_open(caller)
   if (is.finite(val) || !stop_on_fail) return(invisible(val))
   labs <- outer_labels(model)
   shown <- paste(sprintf("%s = %.3g", labs, par)[seq_len(min(12, length(par)))], collapse = ", ")

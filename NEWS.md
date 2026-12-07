@@ -43,6 +43,13 @@
   at the floating-point limit (a variance tried at its lower bound took
   20 s per evaluation). TPPCM 400 x 10: 275 s to 61 s, -logLik 4827.7883 to
   4827.7851 (40 points per person: 4827.7851), no refit with 20 points.
+- `dpcm()`, `dtppcm()` and `dcatlogit()` sum over categories by a
+  log-sum-exp shifted by the mean logit instead of `RTMB::logspace_add()`,
+  whose higher derivatives are costly on the tape. Values and gradients are
+  the same to 1e-15. TPPCM 400 x 10: one value and gradient 0.78 s to
+  0.48 s, `jaba_ml()` 67.6 s to 43.1 s (quiet machine, one core). A row
+  whose logits span more than about 900 would overflow; a non-finite or
+  single logit falls back to `logspace_add()`.
 - `jaba_elgm()` and the other Bayesian fits now use the structured Laplace
   layer too (the automatic choice skipped it for models built with priors),
   and each outer node re-centres at the posterior moments. TPPCM 400 x 10,
@@ -114,6 +121,19 @@
   parameters: `jaba_casewise()` 10.7 s to 5.0 s, same values to 1e-13.
 - TMB internals are reached only through accessors, and the functions
   that evaluate the objective at many points restore TMB's state on exit.
+- The structured Laplace layer no longer keeps its tapes after the fit is
+  removed. The readers passed to `RTMB::DataEval()` could reach the tapes
+  through their environment, a cycle that R's garbage collector cannot
+  break, so every object built in a session stayed in memory (TPPCM
+  400 x 10: 0.55 GB more per object; now flat over five build-and-drop
+  cycles). This mattered most in simulations that fit many data sets in
+  one R process.
+- When TMB fails while building the sparse Hessian of a Laplace layer (for
+  example out of memory), the objective quietly becomes `NaN` and RTMB's
+  tape is left recording, so later matrix assignments in the session turn
+  into AD values. `jaba_ml()` and the other fits now stop with an error that
+  says so and suggests `laplace_engine = "louis"`, instead of failing later
+  with an unrelated message.
 - Generated quantities no longer enter the objective. A Markov chain of
   classes is refused with the reason.
 

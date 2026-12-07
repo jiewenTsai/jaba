@@ -100,3 +100,26 @@ test_that("resetting the inner start sets the random effects to zero", {
   expect_true(eng_reset_inner(obj))
   expect_true(all(eng_last_par(obj)[eng_random_index(obj)] == 0))
 })
+
+test_that("tape_left_open() sees RTMB's tape context only while a tape is recorded", {
+  expect_false(tape_left_open())
+  seen <- NA
+  tp <- RTMB::MakeTape(function(x) {
+    seen <<- tape_left_open()
+    sum(x^2)
+  }, c(1, 2))
+  expect_true(seen)
+  expect_false(tape_left_open())
+  expect_silent(stop_if_tape_open("jaba_ml"))
+})
+
+test_that("the DataEval readers of louis cannot reach the tapes", {
+  # 閉包的環境鏈走得到磁帶時，刪掉 louis 物件後磁帶不會釋放（R/louis.R 的 le_getter()）
+  le <- new.env(parent = emptyenv())
+  le$x <- 1:3
+  getter <- le_getter(le, "x")
+  expect_identical(getter(0), 1:3)
+  expect_setequal(ls(environment(getter)), c("le", "nm"))
+  expect_identical(parent.env(environment(getter)), asNamespace("jaba"))
+  expect_identical(parent.env(le), emptyenv())
+})

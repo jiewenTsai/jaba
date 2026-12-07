@@ -84,6 +84,24 @@ eng_with_inner_start <- function(obj, u0, expr) {
   expr
 }
 
+# RTMB 的錄帶情境是否還開著。有記載：RTMB::ADoverload("[<-") 在沒有情境時回傳 base 的 `[<-`
+# （不用 RTMB:::ad_context()）。TMB 內層 newton() 第一次用到稀疏 Hessian（spHess，延遲建立）時，
+# 建到一半失敗（例如記憶體不夠）會讓 fn() 靜靜地回 NaN，而 RTMB 的錄帶情境停在開著：
+# 之後這個 R session 裡一般矩陣的指定都變成 advector，錯誤在別處才冒出來
+# （E40；最小例子：RTMB 2.0，3000 維稠密的 Laplace 區塊、ulimit -v 1.5 GB）
+tape_left_open <- function() {
+  !identical(RTMB::ADoverload("[<-"), get("[<-", envir = baseenv()))
+}
+
+# 在 jaba 自己沒有錄帶的地方發現情境開著：停下來，說明原因，不讓後面的計算在錄帶狀態下繼續
+stop_if_tape_open <- function(caller) {
+  if (!tape_left_open()) return(invisible())
+  stop(caller, ": TMB failed while building the sparse Hessian of the Laplace layer (often memory: ",
+    "std::bad_alloc), and RTMB's tape was left recording. Every later computation in this R session is ",
+    "unreliable: restart R. For a dense Laplace layer (for example random item parameters next to quadrature ",
+    "over theta) use control = list(laplace_engine = \"louis\"), or fewer quadrature points.", call. = FALSE)
+}
+
 # 內層的起點歸零（從上一次的隨機效果開始找眾數失敗時）。實作細節：last.par、last.par.best
 eng_reset_inner <- function(obj) {
   rnd <- eng_random_index(obj)
