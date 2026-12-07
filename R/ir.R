@@ -51,7 +51,9 @@ ir_decl <- function(id, type, lhs, rhs, dist, truncated, code, grid, env, target
     list(value = rhs)
   }
   static_names <- c(idx_names, setdiff(ls(env), targets))
-  grid_env <- c(as.list(as.data.frame(grid)), list())
+  # 索引式子在格點上逐列求值：sid[i, k - 1] 要的是每列一個值，不是 R 矩陣取子集的交叉乘積
+  # （compare-kits：P 500 時交叉乘積是 n_rows² 個元素，建物件吃掉 40 GB 以上）
+  grid_env <- c(as.list(as.data.frame(grid)), list(`[` = ir_elementwise_bracket))
   lhs_ref <- ir_ref(lhs, grid_env, env, static_names, n_rows)
   rhs_refs <- lapply(unlist(lapply(rhs_args, ir_index_refs), recursive = FALSE),
     ir_ref, grid_env = grid_env, env = env, static_names = static_names, n_rows = n_rows)
@@ -60,6 +62,19 @@ ir_decl <- function(id, type, lhs, rhs, dist, truncated, code, grid, env, target
   list(id = id, type = type, kind = NA_character_, target = lhs_ref$var, lhs = lhs,
     rhs = rhs, dist = dist, truncated = truncated, code = code,
     index_names = idx_names, grid = grid, n_rows = n_rows, refs = c(list(lhs_ref), rhs_refs, bare_refs))
+}
+
+# 格點上的 x[i, j]：x 是陣列、每一軸都給了索引、長度是 1 或同一個 n（n > 1）時逐元素取 x[cbind(i, j)]；
+# 其他情況（向量、有空軸、長度不一）照 R 的 [
+ir_elementwise_bracket <- function(x, ...) {
+  idx <- tryCatch(list(...), error = function(e) NULL)
+  d <- dim(x)
+  if (!is.null(idx) && !is.null(d) && length(d) > 1 && length(idx) == length(d) &&
+    all(vapply(idx, is.numeric, logical(1)))) {
+    n <- max(lengths(idx))
+    if (n > 1 && all(lengths(idx) %in% c(1, n))) return(x[do.call(cbind, lapply(idx, rep_len, n))])
+  }
+  base::`[`(x, ...)
 }
 
 # 一個參考（v 或 v[...]）在格點上的各軸索引。每軸是：
