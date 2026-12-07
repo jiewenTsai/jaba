@@ -2,7 +2,7 @@
 # 設計見讀書筆記 doc3（doc3_modular_design.md）§4。第一期只做兩步 ML（doc3 的 A、B）：
 #   第一步：從同一份模式碼切出測量模組（§4.2 的規則），估 ψ̂ 與它的共變異 Σ₁₁；
 #   第二步：ψ 移進 data，估其餘參數 β；
-#   SE：兩步修正 V₂ + V₂ H₂₁ Σ₁₁ H₁₂ V₂（cut(se = "corrected")，預設）、堆疊三明治（"sandwich"，doc3 §3.2）、
+#   SE：預設 cut(se = "auto") 依獨立單位數在下列三種中選（cut_se_auto）。兩步修正 V₂ + V₂ H₂₁ Σ₁₁ H₁₂ V₂（"corrected"）、堆疊三明治（"sandwich"，doc3 §3.2）、
 #   加上 Mancl–DeRouen 修正的三明治（"md"，doc3 §3.2b），或不修正（"naive"）。
 # 為什麼內部一定是兩步：兩步估計解 ∂ℓ₁/∂ψ = 0 與 ∂ℓ/∂β = 0。若有單一目標函數同時給出這兩條，
 # 交叉二階導數要對稱，即 ∂²ℓ/∂β∂ψ = 0（兩模組不耦合，cut 與完整模式本來就相同）。
@@ -268,9 +268,10 @@ cut_modules <- function(model, data, latent_arg = NULL) {
     if (length(vals) > 1) stop(sprintf("jaba_model: cut(%s =) must be the same for every variable", a), call. = FALSE)
     if (length(vals) == 0) default else vals[[1]]
   }
-  se <- setting("se", "corrected")
-  if (!is.character(se) || length(se) != 1 || !se %in% c("corrected", "sandwich", "md", "naive")) {
-    stop(paste0("jaba_model: cut(se =) is \"corrected\" (two-step corrected SE, the default), \"sandwich\" ",
+  se <- setting("se", "auto")
+  if (!is.character(se) || length(se) != 1 || !se %in% c("auto", "corrected", "sandwich", "md", "naive")) {
+    stop(paste0("jaba_model: cut(se =) is \"auto\" (the default: chosen by the number of independent units), ",
+      "\"corrected\" (two-step corrected SE), \"sandwich\" ",
       "(stacked sandwich, also for the same data in both steps), \"md\" (the sandwich with the ",
       "Mancl-DeRouen correction for few units) or \"naive\""), call. = FALSE)
   }
@@ -447,6 +448,11 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
   fit2 <- fit_step(mods$m2, data2)
   cov_naive <- vcov(fit2)
   cov_out <- cov_naive
+  auto <- NULL
+  if (mods$se == "auto") {
+    auto <- cut_se_auto(fit1, fit2)
+    mods$se <- auto$se
+  }
   cross <- NULL
   cov_corrected <- NULL
   sandwich <- NULL
@@ -464,15 +470,46 @@ jaba_cut <- function(model, data, constants, inits, method, est_args, silent, bu
     # Mancl–DeRouen 的偏誤修正（doc3 §3.2b）；未修正的三明治留在 sandwich$cov
     sandwich$md <- cut_md_cov(mods, fit1, fit2, cr, sandwich)
     cov_out <- sandwich$md$cov
+    # auto：槓桿太大時 MD 修正過頭（V6b），退回兩步修正
+    if (!is.null(auto) && !is.null(sandwich$md$leverage) && max(sandwich$md$leverage) > 0.75) {
+      auto$se <- "corrected"
+      auto$reason <- sprintf("%s; largest unit leverage %.2f is above 0.75, so the corrected SE is used",
+        auto$reason, max(sandwich$md$leverage))
+      mods$se <- "corrected"
+      cov_out <- cov_corrected
+    }
   }
   # 修正後的共變異放進 fit$cov：summary()、vcov() 照常讀（同加權配適的三明治共變異）
   if (mods$se != "naive") fit2$cov <- unname(cov_out)
-  fit2$modular <- list(method = "two_step", se = mods$se, psi = psi, psi_hat = vals1[psi], stage1 = fit1,
+  fit2$modular <- list(method = "two_step", se = mods$se, se_auto = auto, psi = psi, psi_hat = vals1[psi], stage1 = fit1,
     cov_naive = cov_naive, cov_corrected = cov_corrected, sandwich = sandwich, cross_hessian = cross,
     added = mods$added, module1 = mods$m1, module2 = mods$m2,
     refit = list(mods = mods, data = data, run = run, start_of = start_of))
   class(fit2) <- c("jaba_cut", class(fit2))
   fit2
+}
+
+# cut(se = "auto")：依獨立單位數選 SE（D15，doc3 §3.2b 與 V3、V6b 的結果）。
+#   100 個單位以上：堆疊三明治（同一份資料兩步的交叉項 C 也算進去）；
+#   20 到 99：三明治加 Mancl–DeRouen 修正，最大槓桿超過 0.75 時退回兩步修正（在 cut_fit 裡判斷）；
+#   不到 20：兩步修正，並建議 jaba_pbmi()（少群集時三明治偏小，MD 修正過頭）。
+#   找不到單位（例如沒有潛在變數）時用兩步修正
+cut_se_auto <- function(fit1, fit2) {
+  um <- tryCatch(cut_unit_map(fit1, fit2), error = function(e) NULL)
+  if (is.null(um) || is.null(um$n2) || um$n2 < 1) {
+    return(list(se = "corrected", n_unit = NA_integer_,
+      reason = "no independent units found, so the two-step corrected SE is used"))
+  }
+  n <- um$n2
+  if (n >= 100) {
+    return(list(se = "sandwich", n_unit = n, reason = sprintf("%d independent units (100 or more): stacked sandwich", n)))
+  }
+  if (n >= 20) {
+    return(list(se = "md", n_unit = n,
+      reason = sprintf("%d independent units (20 to 99): sandwich with the Mancl-DeRouen correction", n)))
+  }
+  list(se = "corrected", n_unit = n, reason = sprintf(paste0("%d independent units (fewer than 20): two-step ",
+    "corrected SE; jaba_pbmi() gives bootstrap intervals that also cover stage-2 uncertainty"), n))
 }
 
 # 第一步替潛在變數加了尺度參數時，提示保留 marker 指標單位的寫法（R/dsl.R 的 jaba_model 說明）
@@ -493,6 +530,7 @@ print.jaba_cut <- function(x, ...) {
     "naive SEs (stage-1 uncertainty ignored)")
   cat(sprintf("jaba cut() fit: %s estimated from the measurement module only, then fixed; %s\n",
     paste(md$psi, collapse = ", "), se_txt))
+  if (!is.null(md$se_auto)) cat(sprintf("  se = \"auto\": %s\n", md$se_auto$reason))
   if (length(md$added) > 0) {
     cat(sprintf("  added by jaba for the scale set in stage 1: %s\n", paste(md$added, collapse = ", ")))
     cut_marker_note(md$added)

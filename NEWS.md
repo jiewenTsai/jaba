@@ -5,7 +5,9 @@
 - `jaba_model()` is exported: the embedded syntax is the main interface.
 - `b ~ normal(...) |> cut()` marks parameters fixed by the measurement module.
   jaba fits that module first, moves its estimates into the data and fits the
-  rest. Standard errors: `cut(se = "corrected")` (default, two-step correction
+  rest. Standard errors: `cut(se = "auto")` (default: `"sandwich"` with 100 or
+  more independent units, `"md"` with 20 to 99 unless a unit's leverage is
+  above 0.75, otherwise `"corrected"`), `"corrected"` (two-step correction
   after Murphy and Topel 1985), `"naive"`, `"sandwich"` (stacked M-estimator)
   and `"md"` (Mancl and DeRouen 2001 bias correction). `method = "bayes"` gives
   the cut posterior. `cut(feedback = TRUE)` prints how far the full model moves
@@ -32,6 +34,11 @@
   objective. The inner solver starts from a first-order prediction of the
   mode (implicit function theorem). TPPCM 400 x 10 with random item
   parameters: 339 s to 275 s, same estimate.
+- The inner Newton of the structured Laplace layer damps each direction by
+  its own diagonal (Marquardt scaling) and falls back to the common scale
+  only when that fails. With an outer SD at its lower bound, the common scale
+  had damped every other direction about 1e8 times too much: TPPCM 2000 x 20
+  at `sigma_b = 1e-8`, 200 steps and failure before, 13 steps now.
 - With the structured Laplace layer, the adaptive grid of each person is now
   centred and scaled at the posterior mean and SD of theta given the
   Laplace-layer mode (Naylor-Smith moment centring), not at the joint mode

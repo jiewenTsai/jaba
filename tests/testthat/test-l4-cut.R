@@ -35,13 +35,14 @@ test_that("cut() splits the model into a measurement module and a structural ste
   # 第二步：b 不再宣告（在 data 裡），θ 多一個位置參數
   expect_false(any(startsWith(m2, "b ~")))
   expect_true(any(grepl("mu = cut_loc_theta + u[school]", m2, fixed = TRUE)))
-  expect_equal(mods$se, "corrected")
+  expect_equal(mods$se, "auto")
 })
 
 test_that("cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs", {
   dat <- cut_rasch_data()
+  # se = "corrected" 明寫：預設 "auto" 在 30 校時選 "md"（SE 0.075、0.093、0.069），這裡檢查兩步修正本身
   m <- jaba_model({
-    b ~ normal(0, 5, dim = n_item) |> cut()
+    b ~ normal(0, 5, dim = n_item) |> cut(se = "corrected")
     gamma ~ normal(0, 5)
     tau ~ half_normal(2)
     sw ~ half_normal(2)
@@ -333,6 +334,22 @@ test_that("cut(se = \"sandwich\") matches the bootstrap of the two-step estimato
   expect_equal(se_md[["beta"]], se[["beta"]], tolerance = 0.02)
   out <- paste(capture.output(print(fit_md)), collapse = "\n")
   expect_match(out, "Mancl-DeRouen")
+  # 預設 se = "auto"：301 個獨立單位（100 以上）選堆疊三明治，SE 和 se = "sandwich" 相同
+  m_auto <- jaba_model({
+    nu ~ normal(0, 10, dim = n_ind) |> cut()
+    lambda ~ normal(0, 10, dim = n_ind) |> cut()
+    sigma ~ half_normal(10, dim = n_ind) |> cut()
+    beta ~ normal(0, 10)
+    eta1 ~ normal(0, 1, dim = n) |> laplace()
+    eta2 ~ normal(beta * eta1, 1, dim = n) |> laplace()
+    y ~ normal(nu[ind] + lambda[ind] * (f1[ind] * eta1[person] + f2[ind] * eta2[person]), sigma[ind])
+  })
+  fit_auto <- jaba(m_auto, data = dat, method = "ml")
+  expect_equal(fit_auto$modular$se, "sandwich")
+  expect_equal(fit_auto$modular$se_auto$n_unit, nh)
+  expect_equal(sqrt(diag(vcov(fit_auto))), se)
+  out_auto <- paste(capture.output(print(fit_auto)), collapse = "\n")
+  expect_match(out_auto, "se = \"auto\": 301 independent units")
   expect_match(out, "marker indicator")
   # 301 人時槓桿小，不提示；槓桿 > 0.75（Fay & Graubard 的上限 b）才提示
   expect_lt(max(md$leverage), 0.75)

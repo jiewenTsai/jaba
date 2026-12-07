@@ -223,7 +223,8 @@ jaba fits the measurement module first (here a Rasch model with a free SD of `th
 
 | `se` | Method | When |
 |---|---|---|
-| `"corrected"` (default) | Two-step correction (Murphy and Topel 1985) | About 10 independent units, or with `jaba_pbmi()` |
+| `"auto"` (default) | Chosen by the number of independent units | `"sandwich"` with 100 or more, `"md"` with 20 to 99 (`"corrected"` if a unit's leverage is above 0.75), `"corrected"` with fewer than 20 |
+| `"corrected"` | Two-step correction (Murphy and Topel 1985) | About 10 independent units, or with `jaba_pbmi()` |
 | `"naive"` | Second step only, measurement estimates treated as known | For comparison |
 | `"sandwich"` | Stacked M-estimator | Many independent units |
 | `"md"` | Sandwich with the Mancl and DeRouen (2001) small-sample correction | About 20 to 40 clusters |
