@@ -453,16 +453,21 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # 阻尼是逐元素的 Marquardt 縮放 tau * max(|H_ii|, 1)（Marquardt 1963）。用 max|H_ii| 當共同尺度時，
   # SD 在下界 1e-8 的方向 H_ii 約 1e16，其他方向等於加了 1e8 倍的阻尼，每步幾乎不動，
   # tau 也一直大於 0，浮點極限停止不會觸發（TPPCM 2000 × 20，200 步失敗；逐元素 13 步停下，lab-log E63）
+  # 對角小、非對角大而且 H 不正定時，逐元素的位移可能 12 次都不夠，這時退回共同尺度 max|H_ii| 再試一輪
   newton_step <- function(h_psi, g_psi, tau = 0) {
-    scale <- pmax(abs(diag(h_psi)), 1)
-    for (attempt in seq_len(12)) {
-      h_try <- if (tau > 0) h_psi + diag(tau * scale, k) else h_psi
-      r <- tryCatch(chol(h_try), error = function(e) NULL)
-      if (!is.null(r)) {
-        step <- backsolve(r, forwardsolve(t(r), g_psi))
-        if (all(is.finite(step)) && sum(step * g_psi) > 0) return(list(step = step, tau = tau))
+    abs_diag <- abs(diag(h_psi))
+    scales <- list(pmax(abs_diag, 1), max(abs_diag, 1))
+    for (scale in scales) {
+      tau_try <- tau
+      for (attempt in seq_len(12)) {
+        h_try <- if (tau_try > 0) h_psi + diag(tau_try * scale, k) else h_psi
+        r <- tryCatch(chol(h_try), error = function(e) NULL)
+        if (!is.null(r)) {
+          step <- backsolve(r, forwardsolve(t(r), g_psi))
+          if (all(is.finite(step)) && sum(step * g_psi) > 0) return(list(step = step, tau = tau_try))
+        }
+        tau_try <- if (tau_try == 0) 1e-8 else tau_try * 10
       }
-      tau <- if (tau == 0) 1e-8 else tau * 10
     }
     NULL
   }
