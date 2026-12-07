@@ -131,3 +131,17 @@ test_that("jaba_ml gives the same fit with louis and TMB", {
   expect_equal(sqrt(diag(vcov(fit_lo))), sqrt(diag(vcov(fit_tmb))), tolerance = 1e-5)
   expect_output(print(fit_lo), "structured")
 })
+
+test_that("louis re-centred values equal TMB's re-centred tape with exact centres", {
+  m <- louis_2pl()
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_lo <- with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode))
+  rc_lo <- louis_recentred(m, o_lo)
+  rc_tmb <- recentred_ff(m, pp$par, pp$q, inner = "exact")
+  set.seed(5)
+  for (i in 1:3) {
+    p_i <- pp$par + rnorm(length(pp$par), 0, 0.15)
+    expect_equal(rc_lo$fn(p_i), rc_tmb$fn(p_i), tolerance = 1e-9)
+  }
+})
