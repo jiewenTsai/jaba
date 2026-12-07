@@ -132,6 +132,40 @@ test_that("jaba_ml gives the same fit with louis and TMB", {
   expect_output(print(fit_lo), "structured")
 })
 
+test_that("the importance-sampling correction of the Laplace layer matches TMB's joint density", {
+  m <- louis_2pl()
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_tmb <- with(pp, adaptive_obj_atomic(m, par, q, lap, lp, hess, start, pos, mode, inline = TRUE))
+  o_lo <- with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode))
+  p <- pp$par + 0.1
+  k <- o_lo$jaba_louis$k
+  set.seed(7)
+  z <- matrix(rnorm(k * 20), k)
+  eps <- cbind(z, -z)
+  # 逐區塊的抽樣全是 0：平移 δ = 0，c 就是提議 N(ψ̂, H⁻¹) 的 IS
+  r <- o_lo$is_corr(p, matrix(0, k, 2), eps)
+  # 同一組 ψ 在 TMB 物件上：env$f 是 −log 聯合密度（外層值固定在 p）
+  o_tmb$fn(p)
+  env <- o_tmb$env
+  lp_t <- env$last.par
+  rnd <- env$random
+  h <- as.matrix(env$spHess(lp_t, random = TRUE))
+  j_hat <- env$f(lp_t, order = 0)
+  lw <- apply(eps, 2, \(e) {
+    x <- lp_t
+    x[rnd] <- lp_t[rnd] + backsolve(chol(h), e)
+    -(env$f(x, order = 0) - j_hat) + 0.5 * sum(e^2)
+  })
+  c_tmb <- max(lw) + log(mean(exp(lw - max(lw))))
+  expect_equal(r$c, c_tmb, tolerance = 1e-7)
+  expect_gt(r$ess, 0.5)
+  expect_error(louis_control(list(laplace_is = 5)), "at least 20")
+  expect_error(louis_control(list(laplace_is = -1)), "laplace_is")
+  expect_equal(louis_control(list(laplace_is = 401))$n_is, 404L)
+  expect_equal(names(strip_jaba_control(list(rel.tol = 1e-8, laplace_is = 400))), "rel.tol")
+})
+
 test_that("louis re-centred values equal TMB's re-centred tape with exact centres", {
   m <- louis_2pl()
   m$quad_tape <- "lse"

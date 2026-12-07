@@ -58,6 +58,13 @@
   definite (saddle, flat or noise).
 - `quantiles = "marginal"` uses re-adapted marginals, and quantiles come
   from a CDF that ends at 1.
+- New `jaba_elgm(control = list(laplace_is = 400))`: corrects the Laplace
+  layer by importance sampling (draws from its Gaussian, shifted block by
+  block), at the mode and one SD either side along each outer parameter, and
+  adds the fitted quadratic to the log posterior at every grid point. Needs
+  the structured Laplace layer; off by default. With 1000 persons and 30
+  random item parameters the bias of the mean of log sigma_a falls from 0.18
+  to 0.04-0.05 posterior SDs (three seeds; reference by MCMC).
 
 ## Convergence and inference
 

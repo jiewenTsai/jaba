@@ -26,11 +26,16 @@ louis_control <- function(control) {
   if (!is.numeric(max_block) || length(max_block) != 1 || !is.finite(max_block) || max_block < 1) {
     stop("control$louis_max_block must be a positive number", call. = FALSE)
   }
-  list(engine = engine, max_block = as.integer(max_block))
+  n_is <- control$laplace_is %||% 0
+  if (!is.numeric(n_is) || length(n_is) != 1 || !is.finite(n_is) || n_is < 0) {
+    stop("control$laplace_is must be a number of draws (0 = no correction)", call. = FALSE)
+  }
+  if (n_is > 0 && n_is < 20) stop("control$laplace_is: use at least 20 draws (400 is a usual choice)", call. = FALSE)
+  list(engine = engine, max_block = as.integer(max_block), n_is = 4L * as.integer(ceiling(n_is / 4)))
 }
 
 # jaba 自己的 control 選項：傳給 nlminb 之前拿掉
-jaba_control_names <- c("laplace_engine", "louis_max_block")
+jaba_control_names <- c("laplace_engine", "louis_max_block", "laplace_is")
 strip_jaba_control <- function(control) control[setdiff(names(control), jaba_control_names)]
 
 # 結構檢查與列單位的配置。回傳 list(ok, why, ...)；ok = FALSE 時 why 說明原因
@@ -527,6 +532,91 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     g_par <- as.vector(rowsum(g_x[sel], ex$idx[sel], reorder = TRUE))
     matrix(g_par, 1)
   }
+  # ψ 層 Laplace 的重要性抽樣修正（jaba_elgm(control = list(laplace_is = M))；原型 E19、E21、E23–E25）。
+  # 在外層值 p、目前的 θ 中心：log ∫ exp(−J(ψ)) dψ = Laplace + c，c = log mean_m exp(−J(ψ_m) + J(ψ̂) + |ε_m|²/2)，
+  # ψ_m = ψ̂ + δ + H⁻¹ᐟ² ε_m（提議分配 N(ψ̂ + δ, H⁻¹)；Kuk 1999；Skaug & Fournier 2006 式 13、14）。
+  # 180 維的提議直接放在 ψ̂，權重很不均（E19：ESS/M 0.4% 到 2.5%）。平移 δ 先由逐區塊的條件 IS 估
+  # （其他區塊固定在 ψ̂，提議 N(ψ̂_b, H_bb⁻¹)），ESS 約提高 3 倍（E23）。每列只讀一個區塊，所以所有區塊的
+  # 抽樣可以放進同一次求值，再逐區塊換掉那個區塊的列（a 只改那些單位）
+  ll_all <- function(x) {
+    ll <- matrix(0, n_lse, n_t)
+    for (t in seq_len(n_t)) {
+      set_point(x, t)
+      ll[, t] <- tp_l(z0)
+    }
+    ll
+  }
+  lse_rows <- function(a) {
+    mx <- apply(a, 1, max)
+    mx + log(rowSums(exp(a - mx)))
+  }
+  log_mean_w <- function(lw) {
+    lw[!is.finite(lw)] <- -Inf
+    top <- max(lw)
+    if (!is.finite(top)) return(list(c = NA_real_, ess = 0, w = rep(0, length(lw))))
+    w <- exp(lw - top)
+    list(c = top + log(mean(w)), ess = sum(w)^2 / sum(w^2) / length(w), w = w / sum(w))
+  }
+  blk_psi <- lapply(seq_len(plan$n_blk), \(b) match(blocks[[b]][psi_loc[[b]]], psi_x))
+  blk_rows <- lapply(seq_len(plan$n_blk), \(b) which(ru_b == b))
+  is_corr <- function(p, eps_blk, eps_full) {
+    st <- inner(p)
+    if (!st$ok) return(NULL)
+    x_hat <- st$ev$x
+    psi_hat <- x_hat[psi_x]
+    h_psi <- st$h[seq_len(k), seq_len(k)]
+    r_full <- tryCatch(chol(h_psi), error = function(e) NULL)
+    r_blk <- lapply(blk_psi, \(i) tryCatch(chol(h_psi[i, i, drop = FALSE]), error = function(e) NULL))
+    if (is.null(r_full) || any(vapply(r_blk, is.null, logical(1)))) return(NULL)
+    ll_hat <- ll_all(x_hat)
+    a_hat <- as.matrix(agg_p %*% ll_hat) + lc0
+    m_hat <- lse_rows(a_hat)
+    o_hat <- as.numeric(tp_o(x_hat))
+    j_hat <- -(log_det_u + sum(m_hat)) - o_hat
+    n_b <- plan$n_blk
+    m_b <- ncol(eps_blk)
+    lw_b <- matrix(-Inf, n_b, m_b)
+    d_draw <- matrix(0, k, m_b)
+    for (m in seq_len(m_b)) {
+      d <- numeric(k)
+      for (b in seq_len(n_b)) {
+        i <- blk_psi[[b]]
+        d[i] <- backsolve(r_blk[[b]], eps_blk[i, m])
+      }
+      d_draw[, m] <- d
+      x_m <- x_hat
+      x_m[psi_x] <- psi_hat + d
+      ll_m <- ll_all(x_m)
+      for (b in seq_len(n_b)) {
+        i <- blk_psi[[b]]
+        r <- blk_rows[[b]]
+        pu <- ru_p[r]
+        a_b <- a_hat[pu, , drop = FALSE] - ll_hat[r, , drop = FALSE] + ll_m[r, , drop = FALSE]
+        x_b <- x_hat
+        x_b[psi_x[i]] <- psi_hat[i] + d[i]
+        dj <- -(sum(lse_rows(a_b)) - sum(m_hat[pu])) - (as.numeric(tp_o(x_b)) - o_hat)
+        lw_b[b, m] <- -dj + 0.5 * sum(eps_blk[i, m]^2)
+      }
+    }
+    delta <- numeric(k)
+    ess_blk <- numeric(n_b)
+    for (b in seq_len(n_b)) {
+      lm <- log_mean_w(lw_b[b, ])
+      ess_blk[b] <- lm$ess
+      if (lm$ess > 0) delta[blk_psi[[b]]] <- as.vector(d_draw[blk_psi[[b]], , drop = FALSE] %*% lm$w)
+    }
+    m_f <- ncol(eps_full)
+    lw <- numeric(m_f)
+    for (m in seq_len(m_f)) {
+      x_m <- x_hat
+      x_m[psi_x] <- psi_hat + delta + backsolve(r_full, eps_full[, m])
+      ll_m <- ll_all(x_m)
+      j_m <- -(log_det_u + sum(lse_rows(as.matrix(agg_p %*% ll_m) + lc0))) - as.numeric(tp_o(x_m))
+      lw[m] <- -(j_m - j_hat) + 0.5 * sum(eps_full[, m]^2)
+    }
+    lm <- log_mean_w(lw)
+    list(c = lm$c, ess = lm$ess, ess_blk = min(ess_blk))
+  }
   env <- new.env()
   env$map <- plan$map[setdiff(names(plan$map), sr)]
   env$random <- integer(0)
@@ -571,7 +661,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     f()
   }
   obj <- list(par = par, fn = fn, gr = gr, env = env, n_fallback = uq$n_fallback, jaba_laplace = TRUE,
-    jaba_hess_compress = FALSE, with_centre = with_centre, jaba_louis = list(n_block = plan$n_blk,
+    jaba_hess_compress = FALSE, with_centre = with_centre, is_corr = is_corr, jaba_louis = list(n_block = plan$n_blk,
       block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse))
   obj$fn(par)
   obj
@@ -609,16 +699,65 @@ louis_dispatch <- function(model, par, q, lap, lp, hess, start, pos, mode) {
 louis_recentred <- function(model, lo) {
   lap <- model$obj
   sr <- model$layers$sr
-  fn <- function(x) {
-    tryCatch(eng_with_state(lap, {
+  at_centre <- function(x, f) {
+    eng_with_state(lap, {
       lap$fn(x)
       lp <- eng_last_par(lap)
       rnd <- eng_random_index(lap)
       rnd_names <- names(lp)[rnd]
       pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
       hess <- eng_inner_hessian(lap, lp)
-      lo$with_centre(lp[rnd][pos], hess[pos, pos], \() as.numeric(lo$fn(x)))
-    }), error = function(e) NaN)
+      lo$with_centre(lp[rnd][pos], hess[pos, pos], f)
+    })
   }
-  list(fn = fn, inner = "exact", louis = TRUE)
+  fn <- function(x) tryCatch(at_centre(x, \() as.numeric(lo$fn(x))), error = function(e) NaN)
+  is_corr <- function(x, eps_blk, eps_full) {
+    tryCatch(at_centre(x, \() lo$is_corr(x, eps_blk, eps_full)), error = function(e) NULL)
+  }
+  list(fn = fn, inner = "exact", louis = TRUE, is_corr = is_corr, k = lo$jaba_louis$k)
+}
+
+# jaba_elgm(control = list(laplace_is = M))：ψ 層 Laplace 的 IS 修正 c(u) 加到每個格點的 log 後驗（E24、E25）。
+# c 只在眾數與每個外層方向 ±1 後驗 SD（u 尺度）共 2d + 1 點算，配二次式
+# c(u) ≈ g'(u − m) + ½ Σ c2_j (u_j − m_j)²。各點用同一組 ε，正負成對：共同亂數讓差分穩定（E19）。
+# 常數 c(m) 的水準隨抽樣種子變動大（E19：0.6），不加進 log p(y)，只放在 $checks$laplace_is。
+# 1000 人 30 題：log σ_a 平均的偏差從 0.18 SD 降到 0.04 到 0.05 SD（三個種子，E25）
+laplace_is_correction <- function(model, u_mode, h_u, tr, n_draw, cores = 1L) {
+  rc <- model$recentred
+  if (!isTRUE(rc$louis)) {
+    stop("jaba_elgm: control = list(laplace_is = ) needs the structured Laplace layer; this model uses TMB's ",
+      "(see laplace_engine in ?jaba_ml)", call. = FALSE)
+  }
+  k <- rc$k
+  local_seed(20261207)
+  z_b <- matrix(stats::rnorm(k * n_draw / 4), k)
+  z_f <- matrix(stats::rnorm(k * n_draw / 2), k)
+  eps_blk <- cbind(z_b, -z_b)
+  eps_full <- cbind(z_f, -z_f)
+  d <- length(u_mode)
+  sd_u <- sqrt(diag(solve(h_u)))
+  pts <- rbind(u_mode, do.call(rbind, lapply(seq_len(d), \(j) {
+    e <- numeric(d)
+    e[j] <- sd_u[j]
+    rbind(u_mode + e, u_mode - e)
+  })))
+  run <- function(r) rc$is_corr(tr$to_x(pts[r, ]), eps_blk, eps_full)
+  res <- if (cores > 1 && .Platform$OS.type == "unix") {
+    parallel::mclapply(seq_len(nrow(pts)), run, mc.cores = cores, mc.preschedule = FALSE)
+  } else {
+    lapply(seq_len(nrow(pts)), run)
+  }
+  c_pt <- vapply(res, \(x) if (is.list(x) && isTRUE(is.finite(x$c))) x$c else NA_real_, numeric(1))
+  if (anyNA(c_pt)) {
+    warning("jaba_elgm: the importance-sampling correction of the Laplace layer failed at ", sum(is.na(c_pt)),
+      " of ", length(c_pt), " points; no correction is applied", call. = FALSE)
+    return(NULL)
+  }
+  c_plus <- c_pt[2 * seq_len(d)]
+  c_minus <- c_pt[2 * seq_len(d) + 1]
+  g <- (c_plus - c_minus) / (2 * sd_u)
+  c2 <- (c_plus - 2 * c_pt[1] + c_minus) / sd_u^2
+  list(c_fit = function(u) sum(g * (u - u_mode)) + 0.5 * sum(c2 * (u - u_mode)^2), c_mode = c_pt[1], slope = g,
+    curvature = c2, shift_sd = as.vector(solve(h_u, g)) / sd_u, ess = min(vapply(res, \(x) x$ess, numeric(1))),
+    ess_blk = min(vapply(res, \(x) x$ess_blk, numeric(1))), n_draw = n_draw)
 }

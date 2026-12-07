@@ -176,7 +176,10 @@ refreeze_adaptive <- function(model, par) {
 #'   grid beyond (with a message).
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
-#' @param control Extra `nlminb()` settings for finding the mode.
+#' @param control Extra `nlminb()` settings for finding the mode, and jaba's
+#'   own options: `laplace_engine` and `louis_max_block` (see [jaba_ml()]),
+#'   and `laplace_is`, the number of importance-sampling draws for correcting
+#'   the Laplace layer (default 0, no correction; see Details).
 #' @param max_points Refuse grids with more points than this.
 #' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
 #'   `"skew"`, `"marginal"` or `"sir"` (see Details).
@@ -219,6 +222,22 @@ refreeze_adaptive <- function(model, par) {
 #' catches differences of about 0.15 or more; smaller grid errors (0.06 for a
 #' 2PL with 16 outer parameters) need more draws.
 #' The draws use a fixed seed and leave the random-number state unchanged.
+#'
+#' With a dense Laplace layer of many dimensions (for example random item
+#' parameters with `theta` by `quadrature()`), the Laplace approximation
+#' can shift the posterior of the outer parameters, typically the SD of the
+#' random effects. `control = list(laplace_is = 400)` corrects it by
+#' importance sampling (Kuk, 1999; Skaug and Fournier, 2006): at the mode and
+#' one posterior SD either side along each outer parameter, the error of the
+#' Laplace approximation is estimated with `laplace_is` draws from the
+#' Gaussian of the Laplace layer, shifted block by block towards the exact
+#' conditional mean. A quadratic in the outer parameters fitted to these
+#' 2d + 1 values is added to the log posterior at every grid point. The
+#' constant is left out of `$log_ml`, because it varies more between seeds
+#' than the slope does. It needs the structured Laplace layer
+#' (`laplace_engine = "louis"`). `$checks$laplace_is` reports the slope,
+#' the curvature, how far the correction moves the mode (in posterior SDs)
+#' and the smallest effective sample size per draw.
 #'
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
 #'   aghq object (`$quad`), the log evidence (`$log_ml`) and the checks
