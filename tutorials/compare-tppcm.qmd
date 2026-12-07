@@ -155,10 +155,10 @@ model$timing
 - **Same model, same answer.** jaba's log-likelihood equals TAM's with 61 nodes to 1e-3. The
   slopes agree within 0.006, the difficulties within 0.0013 and the SEs of the slopes within
   0.0012. TAM's default 21 nodes give a log-likelihood about 0.1 lower.
-- **TAM is faster overall; the estimation itself is not.** jaba's `jaba_ml()` takes about as
-  long as TAM, but building the model takes about 8 seconds, mostly nimble parsing the BUGS
-  model (about 53 nodes per person, 2400 persons). The standard errors use the exact AD Hessian,
-  because the model has no Laplace layer.
+- **TAM is faster.** jaba's `jaba_ml()` takes about twice as long as TAM with 61 nodes,
+  and building the model adds about 2 seconds: reading the BUGS code, generating the RTMB
+  objective and taping it (about 53 nodes per person, 2400 persons). The standard errors use
+  the exact AD Hessian, because the model has no Laplace layer.
 - **jaba changes the model by changing BUGS lines.** The GPCM is `a[i, l] <- alpha[i]`; the
   Rank-1 product form is `a[i, l] <- alpha[i] * gam[l]` with `gam[1] <- 1`. The latter is not
   a linear design, so tppcm fits it with `xxirt_tppcm()`, not TAM. Score tests, M2 and

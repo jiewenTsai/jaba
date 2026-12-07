@@ -61,10 +61,10 @@ pars_tam$items
 ```
 
            disc1    disc2     disc3       diff1     diff2    diff3
-    sc1 2.939533 3.807944 1.2420395 -0.57193408 0.7801964 2.803969
-    sc2 2.258541 1.626056 0.6794044 -0.26412244 0.9861548 2.870408
-    sc3 2.562865 2.273913 1.0316029 -0.05487383 0.9105259 1.799356
-    sc4 2.053564 2.619344 1.1773781 -1.01603734 0.3618031 1.815605
+    sc1 2.939531 3.807956 1.2420716 -0.57193347 0.7801965 2.803938
+    sc2 2.258538 1.626055 0.6794084 -0.26412155 0.9861553 2.870399
+    sc3 2.562861 2.273906 1.0316166 -0.05487263 0.9105261 1.799350
+    sc4 2.053567 2.619345 1.1773837 -1.01603684 0.3618038 1.815602
 
 ## jaba
 
@@ -172,17 +172,17 @@ knitr::kable(timing, digits = 2)
 
 | step                          | TAM_21_nodes | TAM_61_nodes | jaba |
 |:------------------------------|-------------:|-------------:|-----:|
-| build (parse, generate, tape) |           NA |           NA | 8.33 |
-| estimate                      |         0.73 |         0.98 | 0.61 |
-| standard errors               |           NA |           NA | 0.96 |
-| total                         |         0.73 |         0.98 | 9.89 |
+| build (parse, generate, tape) |           NA |           NA | 2.07 |
+| estimate                      |         0.32 |         0.74 | 1.40 |
+| standard errors               |           NA |           NA | 1.12 |
+| total                         |         0.32 |         0.74 | 4.59 |
 
 ``` r
 model$timing
 ```
 
        parse generate     tape 
-       6.691    1.002    0.360 
+       0.710    0.412    0.361 
 
 ## What to take away
 
@@ -190,11 +190,10 @@ model$timing
   61 nodes to 1e-3. The slopes agree within 0.006, the difficulties
   within 0.0013 and the SEs of the slopes within 0.0012. TAM’s default
   21 nodes give a log-likelihood about 0.1 lower.
-- **TAM is faster overall; the estimation itself is not.** jaba’s
-  `jaba_ml()` takes about as long as TAM, but building the model takes
-  about 8 seconds, mostly nimble parsing the BUGS model (about 53 nodes
-  per person, 2400 persons). The standard errors use the exact AD
-  Hessian, because the model has no Laplace layer.
+- **TAM is faster.** jaba's `jaba_ml()` takes about twice as long as TAM with 61 nodes,
+  and building the model adds about 2 seconds: reading the BUGS code, generating the RTMB
+  objective and taping it (about 53 nodes per person, 2400 persons). The standard errors use
+  the exact AD Hessian, because the model has no Laplace layer.
 - **jaba changes the model by changing BUGS lines.** The GPCM is
   `a[i, l] <- alpha[i]`; the Rank-1 product form is
   `a[i, l] <- alpha[i] * gam[l]` with `gam[1] <- 1`. The latter is not a
