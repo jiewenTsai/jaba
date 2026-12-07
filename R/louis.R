@@ -450,8 +450,11 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # 逐次放大。起點的 J 不是有限值時，改從建物件時的 ψ，再從 0 開始（TMB 的內層也會換起點重試）。
   # |g| 沒降到 inner_tol 就算失敗（回 NaN），不在沒收斂的點回函數值。options(jaba.louis_debug = TRUE) 印出原因
   psi_build <- x_now[psi_x]
+  # 阻尼是逐元素的 Marquardt 縮放 tau * max(|H_ii|, 1)（Marquardt 1963）。用 max|H_ii| 當共同尺度時，
+  # SD 在下界 1e-8 的方向 H_ii 約 1e16，其他方向等於加了 1e8 倍的阻尼，每步幾乎不動，
+  # tau 也一直大於 0，浮點極限停止不會觸發（TPPCM 2000 × 20，200 步失敗；逐元素 13 步停下，lab-log E63）
   newton_step <- function(h_psi, g_psi, tau = 0) {
-    scale <- max(abs(diag(h_psi)), 1)
+    scale <- pmax(abs(diag(h_psi)), 1)
     for (attempt in seq_len(12)) {
       h_try <- if (tau > 0) h_psi + diag(tau * scale, k) else h_psi
       r <- tryCatch(chol(h_try), error = function(e) NULL)
