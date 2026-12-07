@@ -5,8 +5,8 @@ models, Rasch, 2PL and latent classes in the embedded syntax, `jaba_model()` and
 
 ## Comparison tutorials
 
-Each tutorial fits one model twice: with a specialized package and with jaba, from a BUGS
-model. It compares the estimates, the standard errors and the time, and shows which layer each
+Each tutorial fits one model twice: with a specialized package and with jaba, from a model
+in jaba's embedded syntax (`jaba_model()`). It compares the estimates, the standard errors and the time, and shows which layer each
 unknown goes in.
 
 | Tutorial | Other package | Model | Estimator there |
