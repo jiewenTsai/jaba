@@ -213,6 +213,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # 共用格點（實驗中：options(jaba.louis_shared = TRUE)）：每個單位一維時，所有單位用同一組 2q 個節點，
   # 中心是各單位眾數的平均，尺度是邊際 SD（後驗變異的平均加眾數的變異）。這是 TAM 這類 EM 的固定節點
   # （Bock & Aitkin, 1981, doi:10.1007/BF02293801）。
+  # 不當預設：TPPCM N 400 × J 40 時共用 20 節點的估計值離適應格點 0.84 個聯合 SE，quad_check（共用 10 對 20）
+  # 抓不到（lab-log E69）。J 10 時 0.04 SE（E62）。題數多、每人後驗窄時非適應格點不夠（Bilodeau 等）。
   # 節點相同時，資料相同的列（例如同一題、同一類別）是同一個函數，磁帶只算一個代表（louis_dedup()）。
   # 節點不隨單位調整，要蓋住所有單位的眾數，所以用適應格點的兩倍。點數跟著 q 走，adaptive_ml() 的
   # q 對 2q 檢查才真的比到 2q 對 4q；非適應格點在每單位資料變多時會偏（Bilodeau, Stringer & Tang, 2026,
