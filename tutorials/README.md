@@ -19,6 +19,12 @@ unknown goes in.
 | [compare-mixtures.md](compare-mixtures.md) | mclust, lcmm | latent profile analysis; growth mixture model | EM; ML with analytic random effects |
 | [compare-mplus.md](compare-mplus.md) | Mplus 8.8 | 25 User's Guide examples (regression, CFA, IRT, growth, mixtures, multilevel, missing data) and what jaba cannot do | ML, EM, numerical integration |
 
+## Three-layer models
+
+- [tppcm-random-items.md](tppcm-random-items.md): the TPPCM with random item parameters.
+  `theta` by adaptive quadrature, item parameters by Laplace, their means and SDs by ML or
+  ELGM. Compares the two Laplace engines (`laplace_engine = "louis"` and `"tmb"`).
+
 The `.qmd` files are the sources; render one with `quarto render compare-tppcm.qmd`. They need
 the other packages installed (`TAM`, `CDM`, `tppcm`, `birtRcpp`, `birt`, `kits`, `GDINA`, `mclust`, `lcmm`). Times are
 from one run on one machine and only their relative sizes are meaningful.
