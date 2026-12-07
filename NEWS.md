@@ -1,4 +1,4 @@
-# jaba 0.7.0 (development)
+# jaba 0.7.0
 
 ## BUGS code moves to jabaBugs
 
