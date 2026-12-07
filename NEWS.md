@@ -26,6 +26,12 @@
   estimate. 1000 persons and 30 items: gradient 2.6 s against 83 s.
   `print()` names the engine. `jaba_elgm()` re-centres the quadrature at each
   outer node without retaping. `jaba_mcmc(method = "stan")` keeps TMB.
+- Without `start`, `jaba_ml()` with the structured Laplace layer first fits
+  the hyperparameters with the Laplace-layer mode held at its start value
+  (the second step of a two-step fit) and keeps that start when it lowers the
+  objective. The inner solver starts from a first-order prediction of the
+  mode (implicit function theorem). TPPCM 400 x 10 with random item
+  parameters: 339 s to 275 s, same estimate.
 - Otherwise, a dense Laplace layer now uses TMB's compressed Hessian tape
   (TPPCM 500 x 10: peak memory 8.8 GB to 2.5 GB).
 

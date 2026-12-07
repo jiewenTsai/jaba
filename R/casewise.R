@@ -1197,6 +1197,14 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
         m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
       }
     }
+    # louis：使用者沒給起點時，先把超參數配到起點的內層眾數上（hyper_fit()），目標函數變小才換。
+    # TPPCM 隨機題目 400 × 10：內層求解 141 次降到約一半（E37）
+    if (r == 1 && is.null(start) && !is.null(m_r$obj$hyper_fit)) {
+      f0 <- tryCatch(as.numeric(m_r$obj$fn(fit$par)), error = function(e) NA_real_)
+      p1 <- m_r$obj$hyper_fit(fit$par, model$lower %||% -Inf, model$upper %||% Inf)
+      f1 <- if (is.null(p1)) NA_real_ else tryCatch(as.numeric(m_r$obj$fn(p1)), error = function(e) NA_real_)
+      if (isTRUE(f1 < f0)) fit$par <- p1
+    }
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
       # 常見原因是記憶體：新中心的 L 有非對角項時，SR 的磁帶可能大好幾倍（TMB 印出 std::bad_alloc 後回 NaN）

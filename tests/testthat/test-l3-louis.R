@@ -122,8 +122,10 @@ test_that("control checks laplace_engine and louis_max_block and keeps them from
 
 test_that("jaba_ml gives the same fit with louis and TMB", {
   m <- louis_2pl(n = 150)
-  fit_lo <- suppressWarnings(jaba_ml(m, control = list(laplace_engine = "louis")))
-  fit_tmb <- suppressWarnings(jaba_ml(m, control = list(laplace_engine = "tmb")))
+  # 同一個起點：louis 在沒給起點時會先跑 hyper_fit()，TMB 不會，起點不同就不是在比引擎
+  start <- m$obj$par
+  fit_lo <- suppressWarnings(jaba_ml(m, start = start, control = list(laplace_engine = "louis")))
+  fit_tmb <- suppressWarnings(jaba_ml(m, start = start, control = list(laplace_engine = "tmb")))
   expect_equal(fit_lo$laplace_engine, "louis")
   expect_equal(fit_tmb$laplace_engine, "tmb")
   expect_equal(fit_lo$nll, fit_tmb$nll, tolerance = 1e-8)

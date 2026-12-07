@@ -133,6 +133,39 @@ louis_blocks <- function(plan, f_rows, unpack, x0, u1) {
   list(ok = TRUE, blocks = blocks, phi_l = phi_l, n_psi_blk = tabulate(plan$blk_psi, plan$n_blk))
 }
 
+# 共用格點時找出相同的列單位：所有單位放在同一個節點時，讀同一個區塊、資料也相同的列（例如同一題、同一類別）
+# 是同一個函數。在兩個擾動過的點（各元素不同的外層值，兩個不同的節點）比函數值，值相同、區塊相同的列合併，
+# 磁帶只留第一個（make_unit_f() 的單位編號 0 表示不算）。合併後在一個點核對代表列與其他項。
+# 合併不到一半或核對不過時回 NULL（不合併）
+louis_dedup <- function(model, plan, f_full, unpack, x0, u_mat) {
+  n_lse <- plan$n_lse
+  n_t <- ncol(u_mat)
+  j <- seq_along(x0)
+  x1 <- x0 + 0.1 * sin(1.7 * j + 0.3)
+  x2 <- x0 + 0.1 * cos(2.3 * j + 0.1)
+  t1 <- max(1L, ceiling(n_t / 3))
+  t2 <- max(1L, ceiling(2 * n_t / 3))
+  eval_full <- function(f, n, x, t) RTMB::MakeTape(function(y) f(unpack(y, u_mat[, t]))[seq_len(n + 1)], x0)(x)
+  v1 <- eval_full(f_full, n_lse, x1, t1)
+  v2 <- eval_full(f_full, n_lse, x2, t2)
+  if (!all(is.finite(v1)) || !all(is.finite(v2))) return(NULL)
+  sig <- paste(plan$ru_b, signif(v1[seq_len(n_lse)], 12), signif(v2[seq_len(n_lse)], 12))
+  uid <- match(sig, unique(sig))
+  n_uq <- max(uid)
+  if (n_uq > n_lse / 2) return(NULL)
+  first <- match(seq_len(n_uq), uid)
+  r_of <- plan$ru_gid
+  has <- !is.na(r_of)
+  gid_red <- r_of
+  gid_red[has] <- ifelse(first[uid[r_of[has]]] == r_of[has], uid[r_of[has]], 0L)
+  f_red <- tryCatch(model$make_unit_f(gid_red, n_uq), error = function(e) NULL)
+  if (is.null(f_red)) return(NULL)
+  v_red <- tryCatch(eval_full(f_red, n_uq, x1, t1), error = function(e) NULL)
+  want <- c(v1[first], v1[n_lse + 1])
+  if (is.null(v_red) || !isTRUE(max(abs(v_red - want)) <= 1e-9 * max(1, abs(want)))) return(NULL)
+  list(uid = uid, f = f_red)
+}
+
 # 外層參數（obj$par）和完整向量 x（nm_other 依序攤平）的對應，照 map（NA 固定在起始值，相同水準共用一個值）
 louis_expander <- function(plan, start, par) {
   idx <- integer(plan$n_x)
@@ -167,7 +200,24 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   if (!plan$ok) stop("louis: ", plan$why, call. = FALSE)
   ul <- sr_unit_info(model)$ul
   n_unit <- ul$n_unit
-  uq <- unit_quadrature(mode, hess[pos, pos], ul$elem_unit, n_unit, q)
+  # 共用格點（實驗中：options(jaba.louis_shared = TRUE)）：每個單位一維時，所有單位用同一組 2q 個節點，
+  # 中心是各單位眾數的平均，尺度是邊際 SD（後驗變異的平均加眾數的變異）。這是 TAM 這類 EM 的固定節點
+  # （Bock & Aitkin, 1981, doi:10.1007/BF02293801）。
+  # 節點相同時，資料相同的列（例如同一題、同一類別）是同一個函數，磁帶只算一個代表（louis_dedup()）。
+  # 節點不隨單位調整，要蓋住所有單位的眾數，所以用適應格點的兩倍。點數跟著 q 走，adaptive_ml() 的
+  # q 對 2q 檢查才真的比到 2q 對 4q；非適應格點在每單位資料變多時會偏（Bilodeau, Stringer & Tang, 2026,
+  # Bernoulli, doi:10.3150/25-bej1884），這個檢查不能省
+  shared <- isTRUE(getOption("jaba.louis_shared")) && all(tabulate(ul$elem_unit, n_unit) == 1)
+  if (shared) q <- 2L * as.integer(q)
+  share_centre <- function(mode, h) {
+    if (!shared) return(list(mode = mode, h = h))
+    hd <- as.vector(Matrix::diag(h))
+    hd <- hd[is.finite(hd) & hd > 0]
+    v <- mean(1 / hd) + mean((mode - mean(mode))^2)
+    list(mode = rep(mean(mode), length(mode)), h = Matrix::Diagonal(x = rep(1 / v, length(mode))))
+  }
+  sc <- share_centre(mode, hess[pos, pos])
+  uq <- unit_quadrature(sc$mode, sc$h, ul$elem_unit, n_unit, q)
   u_mat <- uq$u_mat
   log_c <- uq$log_c
   n_t <- uq$n_t
@@ -179,7 +229,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   sr_off <- cumsum(c(0, sr_len))
   n_x <- plan$n_x
   n_lse <- plan$n_lse
-  f_rows <- model$make_unit_f(plan$ru_gid, n_lse)
+  f_full <- model$make_unit_f(plan$ru_gid, n_lse)
   unpack <- function(x, u) {
     "[<-" <- RTMB::ADoverload("[<-")
     pl <- start
@@ -198,8 +248,14 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   ex <- louis_expander(plan, start, par)
   cur <- eng_par_list(lap, par, lp)
   x_now <- unlist(lapply(nm_other, \(v) as.vector(cur[[v]])), use.names = FALSE)
-  bl <- louis_blocks(plan, f_rows, unpack, x_now, u_mat[, 1])
+  bl <- louis_blocks(plan, f_full, unpack, x_now, u_mat[, 1])
   if (!bl$ok) stop("louis: ", bl$why, call. = FALSE)
+  # 磁帶上的列：共用格點時是相同列的代表（n_tp 個），uid 把完整的列對到代表；否則就是所有列
+  dd <- if (shared && !isFALSE(getOption("jaba.louis_dedup"))) louis_dedup(model, plan, f_full, unpack, x_now, u_mat)
+  uid <- if (is.null(dd)) seq_len(n_lse) else dd$uid
+  n_tp <- max(uid)
+  f_rows <- if (is.null(dd)) f_full else dd$f
+  rep_row <- match(seq_len(n_tp), uid)
   blocks <- bl$blocks
   n_cc <- max(lengths(blocks))
   psi_x <- plan$psi_x
@@ -216,6 +272,10 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     cmap[, cc] <- xl_of_x[e_c[ru_b]]
   }
   rows_c <- lapply(seq_len(n_cc), \(cc) which(!is.na(cmap[, cc])))
+  # 磁帶上的代表列；逐列的權重加總到代表列（沒有合併時不動）
+  cmap_tp <- cmap[rep_row, , drop = FALSE]
+  rows_c_tp <- lapply(seq_len(n_cc), \(cc) which(!is.na(cmap_tp[, cc])))
+  agg_tp <- function(m) if (is.null(dd)) m else rowsum(m, uid, reorder = TRUE)
   # 每個區塊內座標要移動的 x 元素
   col_idx <- lapply(seq_len(n_cc), \(cc) {
     unlist(lapply(blocks, \(e) if (length(e) >= cc) e[cc] else integer(0)), use.names = FALSE)
@@ -227,13 +287,13 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   le <- new.env(parent = emptyenv())
   le$x <- x_now
   le$u <- u_mat[, 1]
-  le$omega <- matrix(0, n_lse, n_cc * n_cc)
+  le$omega <- matrix(0, n_tp, n_cc * n_cc)
   f_loc <- function(z) {
     "[<-" <- RTMB::ADoverload("[<-")
     x <- RTMB::DataEval(function(d) le$x, z[1])
     u <- RTMB::DataEval(function(d) le$u, z[1])
     for (cc in seq_len(n_cc)) x[col_idx[[cc]]] <- x[col_idx[[cc]]] + z[cc]
-    f_rows(unpack(x, u))[seq_len(n_lse)]
+    f_rows(unpack(x, u))[seq_len(n_tp)]
   }
   z0 <- numeric(n_cc)
   tp_l <- RTMB::MakeTape(f_loc, z0)
@@ -246,12 +306,12 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     tp_tau <- RTMB::MakeTape(function(z) {
       hm <- RTMB::DataEval(function(d) le$omega, z[1])
       sm <- tp_h(z)
-      rowSums(matrix(sm, n_lse, n_cc * n_cc) * hm)
+      rowSums(matrix(sm, n_tp, n_cc * n_cc) * hm)
     }, z0)
     gt$tp_t2 <- tp_tau$jacfun()
   }
   # o：其他所有項，輸入是完整的 x（θ 節點用哪一個都一樣，o 和 θ 無關）
-  tp_o <- RTMB::MakeTape(function(x) f_rows(unpack(x, u_mat[, 1]))[n_lse + 1], x_now)
+  tp_o <- RTMB::MakeTape(function(x) f_rows(unpack(x, u_mat[, 1]))[n_tp + 1], x_now)
   tp_o$simplify("eliminate")
   tp_og <- tp_o$jacfun()
   tp_oh <- tp_og$jacfun()
@@ -268,36 +328,53 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # 函數值與內層 Newton 只要每個區塊的 Σ_r π_rt S_r：純量 Σ_r w_r ℓ_r（權重 w 用 DataEval 換）對 x_L 的 Hessian
   # 是區塊對角，稀疏 Hessian 用著色，掃描次數約等於區塊大小，不取回逐列的 Hessian（原型 E08 的做法；
   # 區塊共用 z 時加權和會混在一起，所以這裡的輸入是 x_L 本身）。列只讀 x_L，其餘元素用常數即可
-  le$w <- numeric(n_lse)
+  le$w <- numeric(n_tp)
   f_w <- function(y) {
     "[<-" <- RTMB::ADoverload("[<-")
     x <- RTMB::AD(x_now)
     x[xl] <- y
     u <- RTMB::DataEval(function(d) le$u, y[1])
     w <- RTMB::DataEval(function(d) le$w, y[1])
-    sum(w * f_rows(unpack(x, u))[seq_len(n_lse)])
+    sum(w * f_rows(unpack(x, u))[seq_len(n_tp)])
   }
   tp_wh <- RTMB::MakeTape(f_w, x_now[xl])$jacfun()$jacfun(sparse = TRUE)
 
   inc <- is.finite(log_c)
   lc0 <- ifelse(inc, log_c, -Inf)
   row_of <- function(t) (t - 1) * n_unit + ru_p
-  # 一次走過所有節點：a（單位 × 節點）、D（(單位, 節點) × x_L）、逐列 Hessian（need_s 時）
+  merged <- !is.null(dd)
+  # D 的每個非零位置（節點 t、列 r、區塊內座標 cc）先算好：d_dst 是 D 的線性索引，d_src 是磁帶輸出
+  # （代表列 × cc × 節點的陣列）的線性索引，每次求值一次指定。每個 (單位, 節點) 列裡同一欄只有一列寫入
+  n_dr <- n_unit * n_t
+  d_idx <- lapply(seq_len(n_cc), \(cc) {
+    r <- rows_c[[cc]]
+    tt <- rep(seq_len(n_t), each = length(r))
+    list(dst = rep(ru_p[r], n_t) + (tt - 1) * n_unit + (rep(cmap[r, cc], n_t) - 1) * n_dr,
+      src = rep(uid[r], n_t) + (cc - 1) * n_tp + (tt - 1) * n_tp * n_cc)
+  })
+  d_dst <- unlist(lapply(d_idx, `[[`, "dst"), use.names = FALSE)
+  d_src <- unlist(lapply(d_idx, `[[`, "src"), use.names = FALSE)
+  rm(d_idx)
+  # 合併時：單位 × 代表列的次數矩陣（稠密，小），a = A_tp ll_tp；代表列的區塊
+  a_tp <- if (merged) as.matrix(agg_p %*% Matrix::sparseMatrix(i = seq_len(n_lse), j = uid, x = 1,
+    dims = c(n_lse, n_tp)))
+  blk_tp <- ifelse(is.na(ru_b[rep_row]), 0L, ru_b[rep_row])
+  # 一次走過所有節點：a（單位 × 節點）、D（(單位, 節點) × x_L）、代表列的逐列 Hessian（need_s 或合併時；
+  # 合併後代表列很少，逐列 Hessian 便宜，Louis Hessian 直接用它，不用加權和的稀疏 Hessian 磁帶）
   eval_x <- function(x, need_s = TRUE) {
-    a <- matrix(0, n_unit, n_t)
-    d_mat <- matrix(0, n_unit * n_t, n_xl)
-    s_list <- if (need_s) vector("list", n_t)
+    keep_s <- need_s || merged
+    ll_tp <- matrix(0, n_tp, n_t)
+    jm_tp <- array(0, c(n_tp, n_cc, n_t))
+    s_tp <- if (keep_s) vector("list", n_t)
     for (t in seq_len(n_t)) {
       set_point(x, t)
-      ll <- tp_l(z0)
-      a[, t] <- as.vector(agg_p %*% ll)
-      jm <- matrix(tp_j(z0), n_lse, n_cc)
-      for (cc in seq_len(n_cc)) {
-        r <- rows_c[[cc]]
-        d_mat[cbind(row_of(t)[r], cmap[r, cc])] <- jm[r, cc]
-      }
-      if (need_s) s_list[[t]] <- matrix(tp_h(z0), n_lse, n_cc * n_cc)
+      ll_tp[, t] <- tp_l(z0)
+      jm_tp[, , t] <- tp_j(z0)
+      if (keep_s) s_tp[[t]] <- matrix(tp_h(z0), n_tp, n_cc * n_cc)
     }
+    a <- if (merged) a_tp %*% ll_tp else as.matrix(agg_p %*% ll_tp)
+    d_mat <- matrix(0, n_dr, n_xl)
+    d_mat[d_dst] <- jm_tp[d_src]
     a <- a + lc0
     mx <- apply(a, 1, max)
     m_p <- mx + log(rowSums(exp(a - mx)))
@@ -310,23 +387,24 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     j_val <- -(log_det_u + sum(m_p)) - o_val
     g_x <- -o_g
     g_x[xl] <- g_x[xl] - colSums(pi_v * d_mat)
-    list(x = x, a = a, m_p = m_p, pi_m = pi_m, pi_v = pi_v, d_mat = d_mat, dc = dc, s_list = s_list, j = j_val,
+    list(x = x, a = a, m_p = m_p, pi_m = pi_m, pi_v = pi_v, d_mat = d_mat, dc = dc, s_tp = s_tp, j = j_val,
       g = g_x, o_g = o_g)
   }
-  # x_L × x_L 的 Hessian（Louis），加上 o 的 Hessian。逐列 Hessian 沒算時用加權和的稀疏 Hessian 磁帶
+  # x_L × x_L 的 Hessian（Louis），加上 o 的 Hessian。Σ_r π_rt S_r 在代表列上算：權重先加總到代表列。
+  # 逐列 Hessian 沒算時用加權和的稀疏 Hessian 磁帶
   hess_xl <- function(ev) {
     h_bd <- matrix(0, n_xl, n_xl)
-    if (is.null(ev$s_list)) {
+    w_tp <- agg_tp(ev$pi_m[ru_p, , drop = FALSE])
+    if (is.null(ev$s_tp)) {
       for (t in seq_len(n_t)) {
         le$u <- u_mat[, t]
-        le$w <- ev$pi_m[cbind(ru_p, t)]
+        le$w <- as.vector(w_tp[, t])
         tp_wh$force.update()
         h_bd <- h_bd + as.matrix(tp_wh(ev$x[xl]))
       }
-    }
-    for (t in seq_along(ev$s_list)) {
-      w_r <- ev$pi_m[cbind(ru_p, t)]
-      sw <- rowsum(w_r * ev$s_list[[t]], ifelse(is.na(ru_b), 0L, ru_b), reorder = TRUE)
+    } else {
+      s_sum <- Reduce(`+`, lapply(seq_len(n_t), \(t) w_tp[, t] * ev$s_tp[[t]]))
+      sw <- rowsum(s_sum, blk_tp, reorder = TRUE)
       blk_ids <- as.integer(rownames(sw))
       for (ib in seq_along(blk_ids)) {
         b <- blk_ids[ib]
@@ -375,12 +453,27 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     if (isTRUE(getOption("jaba.louis_debug"))) message("louis inner: ", why)
     list(ok = FALSE, why = why)
   }
+  # 內層的起點：上一個收斂的眾數加隱函數的一階外推 Δψ = −H_ψψ⁻¹ J_ψx Δx（外層從那裡移動 Δx；
+  # J_ψx 和 gr() 的 J_xψ 是同一個矩陣）。外層小步移動時，Newton 少走一兩步
+  predict_psi <- function(x) {
+    st <- memo$st_ok
+    if (is.null(st)) return(NULL)
+    dx <- x - st$ev$x
+    dx[psi_x] <- 0
+    j_xpsi <- -st$o_h[, psi_x, drop = FALSE]
+    j_xpsi[xl, ] <- st$h[, seq_len(k), drop = FALSE]
+    v <- as.vector(crossprod(j_xpsi, dx))
+    d <- tryCatch(solve(st$h[seq_len(k), seq_len(k)], v), error = function(e) NULL)
+    if (is.null(d) || !all(is.finite(d))) return(NULL)
+    st$ev$x[psi_x] - d
+  }
   inner <- function(p) {
     key <- as.numeric(p)
     if (!is.null(memo$key) && identical(memo$key, key)) return(memo$st)
     x <- x_of(p)
     ev <- NULL
-    for (psi0 in list(memo$psi, psi_build, numeric(k))) {
+    starts <- Filter(Negate(is.null), list(predict_psi(x), memo$psi, psi_build, numeric(k)))
+    for (psi0 in starts) {
       x[psi_x] <- psi0
       ev <- eval_x(x, need_s = FALSE)
       if (is.finite(ev$j) && all(is.finite(ev$g[psi_x]))) break
@@ -390,7 +483,10 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     } else {
       inner_newton(ev)
     }
-    if (st$ok) memo$psi <- st$ev$x[psi_x]
+    if (st$ok) {
+      memo$psi <- st$ev$x[psi_x]
+      memo$st_ok <- st
+    }
     memo$key <- key
     memo$st <- st
     st
@@ -407,7 +503,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
         if (!fresh) hh <- hess_xl(ev)
         return(list(ok = TRUE, ev = ev, h = hh$h, o_h = hh$o_h, iters = it))
       }
-      if (!fresh && g_max > 0.1 * g_prev) {
+      # 合併後 Hessian 便宜（逐列 Hessian 只算代表列）：每步重算，走完整的 Newton
+      if (!fresh && (merged || g_max > 0.1 * g_prev)) {
         hh <- hess_xl(ev)
         fresh <- TRUE
       }
@@ -459,7 +556,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     st <- inner(p)
     if (!st$ok) return(matrix(NaN, 1, length(p)))
     # 梯度要逐列的 Hessian：在內層眾數補算一次（同一點，π 與 D 不變）
-    if (is.null(st$ev$s_list)) {
+    if (is.null(st$ev$s_tp)) {
       st$ev <- eval_x(st$ev$x)
       memo$st <- st
     }
@@ -487,7 +584,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     t2 <- numeric(n_xl)
     t4 <- numeric(n_xl)
     for (t in seq_len(n_t)) {
-      s_t <- ev$s_list[[t]]
+      s_t <- ev$s_tp[[t]][uid, , drop = FALSE]
       pi_r <- ev$pi_m[cbind(ru_p, t)]
       tau[, t] <- as.vector(agg_p %*% rowSums(s_t * w_rows))
       # U_r：π_rt (W d_pt) 在列的區塊上（區塊內座標）
@@ -502,12 +599,13 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       }
       sv <- matrix(0, n_lse, n_cc)
       for (dd in seq_len(n_cc)) sv <- sv + s_t[, (dd - 1) * n_cc + seq_len(n_cc), drop = FALSE] * u_r[, dd]
-      le$omega <- pi_r * w_rows
+      le$omega <- agg_tp(pi_r * w_rows)
       set_point(x, t)
-      t2m <- matrix(gt$tp_t2(z0), n_lse, n_cc)
+      t2m <- matrix(gt$tp_t2(z0), n_tp, n_cc)
       for (cc in seq_len(n_cc)) {
+        r_tp <- rows_c_tp[[cc]]
+        t2 <- add_at(t2, cmap_tp[r_tp, cc], t2m[r_tp, cc])
         r <- rows_c[[cc]]
-        t2 <- add_at(t2, cmap[r, cc], t2m[r, cc])
         t4 <- add_at(t4, cmap[r, cc], 2 * sv[r, cc])
       }
     }
@@ -542,7 +640,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     ll <- matrix(0, n_lse, n_t)
     for (t in seq_len(n_t)) {
       set_point(x, t)
-      ll[, t] <- tp_l(z0)
+      ll[, t] <- tp_l(z0)[uid]
     }
     ll
   }
@@ -635,7 +733,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # 換 θ 的求積中心（各單位的眾數與 Hessian），磁帶不重錄（節點用 DataEval 取）。
   # with_centre() 換中心、算 f()、再換回來：ELGM 的節點各自重新放點時用（louis_recentred()）
   set_centre <- function(mode_new, h_new) {
-    uq_new <- unit_quadrature(mode_new, h_new, ul$elem_unit, n_unit, q)
+    sc_new <- share_centre(mode_new, h_new)
+    uq_new <- unit_quadrature(sc_new$mode, sc_new$h, ul$elem_unit, n_unit, q)
     if (uq_new$n_t != n_t) stop("louis: the number of quadrature points changed", call. = FALSE)
     u_mat <<- uq_new$u_mat
     log_c <<- uq_new$log_c
@@ -660,9 +759,29 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     set_centre(mode_new, h_new)
     f()
   }
+  # 外層的起點（adaptive_ml() 第一輪用）：在 p 解內層眾數 ψ̂，固定 ψ̂，只對外層最大化其他項 o（例如 ψ 的分布），
+  # 也就是把超參數配到 ψ̂ 上（兩階段估計的第二步，不修正 ψ̂ 的抽樣變異）。o 不含的外層參數不動
+  hyper_fit <- function(p, lower = -Inf, upper = Inf) {
+    st <- inner(p)
+    if (!st$ok) return(NULL)
+    psi_hat <- st$ev$x[psi_x]
+    sel <- ex$idx > 0
+    x_at <- function(q) {
+      x <- x_of(q)
+      x[psi_x] <- psi_hat
+      x
+    }
+    f <- function(q) -as.numeric(tp_o(x_at(q)))
+    g <- function(q) -as.vector(rowsum(as.vector(tp_og(x_at(q)))[sel], ex$idx[sel], reorder = TRUE))
+    opt <- tryCatch(stats::nlminb(as.numeric(p), f, g, lower = lower, upper = upper), error = function(e) NULL)
+    if (is.null(opt) || !is.finite(opt$objective) || !all(is.finite(opt$par))) return(NULL)
+    stats::setNames(opt$par, names(p))
+  }
   obj <- list(par = par, fn = fn, gr = gr, env = env, n_fallback = uq$n_fallback, jaba_laplace = TRUE,
-    jaba_hess_compress = FALSE, with_centre = with_centre, is_corr = is_corr, jaba_louis = list(n_block = plan$n_blk,
-      block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse))
+    jaba_hess_compress = FALSE, with_centre = with_centre, is_corr = is_corr, hyper_fit = hyper_fit,
+    jaba_louis = list(n_block = plan$n_blk,
+      block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse,
+      n_tape_rows = n_tp, shared_q = if (shared) q))
   obj$fn(par)
   obj
 }
