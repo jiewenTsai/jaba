@@ -125,7 +125,7 @@ refreeze_adaptive <- function(model, par) {
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
 #'   so it suits small `d`. Its error falls in steps: k = 2 and 3 are in the
 #'   same rate class as k = 1 (rate class floor((k + 2) / 3); Bilodeau,
-#'   Stringer and Tang, 2026), with a smaller constant; k = 4 to 6 are one
+#'   Stringer and Tang, 2024), with a smaller constant; k = 4 to 6 are one
 #'   class better. So compare k = 3 with k = 5, not with k = 4. INLA's CCD
 #'   design is also in the class of k = 1 to 3.
 #' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad,
