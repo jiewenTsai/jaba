@@ -703,13 +703,17 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
       paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
   }
   sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
+  # u → x 是單調的，但只有上界時 x = upper − exp(u) 是遞減：轉回後要排序，q025 才不會和 q975 對調
+  # （jaba.torch 研究組 2026-12-07 回報，normal(..., upper = 0) 這類只有上界的參數）
   q_mat <- t(vapply(seq_along(qu), \(j) {
-    vapply(qu[[j]], \(qq) {
+    q_x <- vapply(qu[[j]], \(qq) {
       if (!is.finite(qq)) return(NA_real_)
       u <- u_mode
       u[j] <- qq
       tr$to_x(u)[j]
     }, numeric(1))
+    if (all(is.finite(q_x))) q_x <- sort(q_x)
+    q_x
   }, numeric(3)))
   data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = q_mat[, 1], q500 = q_mat[, 2], q975 = q_mat[, 3],
     row.names = NULL)
