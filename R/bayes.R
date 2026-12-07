@@ -252,6 +252,13 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
       hc$n_fixed), call. = FALSE)
   }
   hess <- -hc$h
+  # 最後補一步 Newton（converge.R 的 newton_polish()）：外層目標很平時 nlminb 只把眾數定到約 1e-5。
+  # Hessian 已經算好，只多一次 fn 與 gr；格點的中心與尺度用補完後的眾數
+  pol <- newton_polish(\(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u), opt$par, hc$h)
+  if (pol$moved) {
+    opt$par <- pol$par
+    opt$objective <- pol$objective
+  }
   # ψ 層 Laplace 的重要性抽樣修正（control$laplace_is，見 louis.R 的 laplace_is_correction()）：
   # 二次式 c(u) 加到格點節點的 log 後驗；眾數與格點的位置、尺度不變
   n_is <- louis_control(control)$n_is

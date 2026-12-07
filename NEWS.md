@@ -154,6 +154,13 @@
   common stopping rule. A fit that `nlminb()` does not report as converged
   is accepted when it is within 0.001 joint SEs, after up to three Newton
   steps.
+- One last Newton step with the Hessian already at hand. `jaba_elgm()`
+  takes it at the outer mode every time. `jaba_ml()` takes it when
+  `nlminb()` does not report convergence. The step is kept when the Newton
+  decrement falls, not when the objective falls, because on a flat
+  objective the change in the objective is at rounding level. Small 2PL
+  ELGM: decrement 2.45e-5 to 2.27e-10. `$checks$newton_decrement` reports
+  the decrement after the step.
 - `summary()` flags parameters whose Wald interval is too narrow
   (`attr(, "wald_ratio")`).
 - `jaba_casewise()` adds the Kass and Steffey (1989) term

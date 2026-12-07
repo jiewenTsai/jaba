@@ -139,6 +139,7 @@
 "test-l2-shash-ald.R","dshash matches gamlss.dist SHASHo (density, regression ML, censoring CDF)",2,5,1610.43311871381,1588.13165423237
 "test-l2-simplex.R","a ddirch probability vector in fixed is estimated on the simplex",1,2,219.722457733622,220.148010813889
 "test-l2-simplex.R","a ddirch probability vector in fixed is estimated on the simplex",2,2,221.490272078677,221.925925047557
+"test-l3-anvl.R","control$backend is checked without anvl",1,1,26.6650715313254,26.6279667560941
 "test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",1,3,291.854248180276,281.611408834597
 "test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",2,3,291.854248180276,281.611408834597
 "test-l3-bayes-simple.R","ELGM quantiles: skewness-corrected grid moments agree with aghq marginals and cost no extra evaluations",3,3,291.854248180276,281.611408834597
@@ -160,7 +161,7 @@
 "test-l3-extensions.R","SIR draws from jaba_elgm reproduce a skewed conjugate posterior",1,1,6.69314718055995,6.69344818306496
 "test-l3-grid-fixes.R","two SR layers integrate together whatever their order",1,3,85.8809034298948,86.018196596521
 "test-l3-grid-fixes.R","two SR layers integrate together whatever their order",2,3,85.8809034298948,86.018196596521
-"test-l3-heywood.R","diverging adaptive rounds fall back to the fixed grid and name the running parameters",1,8,394.264014097233,394.820010255751
+"test-l3-heywood.R","diverging adaptive rounds fall back to the fixed grid and name the running parameters",1,8,393.674696113004,394.253408675242
 "test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",1,7,306.289106836852,304.325484290781
 "test-l3-integration.R","a mixture with an sr effect inside marginalize equals the analytic dmnorm form",2,7,306.289106836852,304.325484290781
 "test-l3-integration.R","joint marginalization of K dbern attributes equals the 2^K-profile dcat form",1,12,282.564403355256,282.224872317704
@@ -254,46 +255,46 @@
 "test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",3,10,2428.81313039841,2430.68692493786
 "test-l4-cut.R","cut() on a correctly specified multilevel Rasch gives the full-model estimates and SEs",4,4,2086.81032416005,2086.88754653964
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",1,5,384.700613006645,384.553922331418
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",2,2,330.609699179868,330.438597019798
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",3,2,325.082257193872,325.035220277276
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",4,2,323.786944582902,323.794610512008
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",5,2,324.706140512045,324.752432349189
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",6,2,325.709314043325,325.663796051254
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",7,2,323.820050157164,323.845125221338
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",8,2,324.288002874966,324.296054113704
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",9,2,325.416414059833,325.552408048675
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",10,2,324.894510963958,324.82490914755
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",11,2,324.53019198765,324.531771682225
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",12,2,325.508036312616,325.478928434903
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",13,2,324.245018569063,324.311087481567
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",14,2,327.540350343509,327.415073669786
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",15,2,327.023150185674,327.252484429231
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",16,2,325.832949798619,325.773996185696
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",17,2,326.017578265872,326.102895432411
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",18,2,329.338433407937,329.33941141909
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",19,2,325.129598836287,325.061301731721
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",20,2,323.473952795017,323.482202862908
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",21,2,324.084161711741,324.074255892345
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",22,2,324.184106637849,324.247287279059
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",23,2,324.84169174496,324.842560888223
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",24,2,323.905986528024,323.973798680721
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",25,2,324.685976137882,324.660971906655
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",26,2,325.358895767654,325.427339830819
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",27,2,325.978664528807,325.892347565708
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",28,2,326.014915398885,325.945298914708
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",29,2,325.375045782791,325.493120695836
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",30,2,328.504261478573,328.504913552534
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",31,2,324.581557600778,324.610817637421
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",32,2,326.275888588796,326.174111795569
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",33,2,326.829669530952,327.029996421825
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",34,2,326.460071136546,326.34964350512
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",35,2,326.891780833985,327.011505227881
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",36,2,325.136261135327,325.209748574911
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",37,2,324.19644253938,324.255730011998
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",38,2,327.10301748942,327.019108659879
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",39,2,323.905925017912,323.910349564859
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",40,2,324.043147376601,324.092681669076
-"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",41,2,324.786755786062,324.73559216765
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",2,2,330.60970473228,330.43860292279
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",3,2,325.082256789493,325.035219920024
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",4,2,323.78694891562,323.794614840292
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",5,2,324.706144035096,324.75243583614
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",6,2,325.709309939567,325.663791990702
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",7,2,323.820054489881,323.845129535896
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",8,2,324.288000138274,324.296051372261
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",9,2,325.416411734263,325.552405613185
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",10,2,324.894511875139,324.824910142551
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",11,2,324.530198692652,324.531778388027
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",12,2,325.508032208858,325.478924358198
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",13,2,324.245014075429,324.311082937401
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",14,2,327.54035724706,327.415080688117
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",15,2,327.023150204342,327.252484295682
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",16,2,325.832946813504,325.773993261354
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",17,2,326.017582354147,326.102899452956
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",18,2,329.338429481755,329.339407494841
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",19,2,325.129602489796,325.061305454027
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",20,2,323.473952760864,323.482202823884
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",21,2,324.084165013583,324.074259203654
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",22,2,324.184111115999,324.247291710422
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",23,2,324.841685736777,324.842554881381
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",24,2,323.905986546692,323.973798644236
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",25,2,324.685969417395,324.660965213611
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",26,2,325.358893878559,325.427337882856
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",27,2,325.978664866142,325.892347998511
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",28,2,326.014910267386,325.945293840229
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",29,2,325.375043272862,325.49311810571
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",30,2,328.504250146545,328.504902221865
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",31,2,324.58156430578,324.610824320379
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",32,2,326.275883506168,326.174106802288
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",33,2,326.829673224592,327.029999979956
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",34,2,326.460065767223,326.349638244474
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",35,2,326.89177843576,327.011502745631
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",36,2,325.136264957434,325.209752335163
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",37,2,324.196441803718,324.255729217677
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",38,2,327.103010987728,327.019102271009
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",39,2,323.905923785216,323.910348330497
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",40,2,324.043147314187,324.092681566002
+"test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",41,2,324.78675304937,324.735589483121
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",42,5,387.196345280199,386.918265731112
 "test-l4-cut.R","cut() with method = ""bayes"" gives the exact cut posterior of a normal model",43,NA,NA,NA
 "test-l4-cut.R","cut(se = ""sandwich"") matches the bootstrap of the two-step estimator (HolzingerSwineford1939)",1,18,5743.06563404637,5668.69327338364
