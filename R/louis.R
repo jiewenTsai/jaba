@@ -348,71 +348,106 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     x
   }
   # 內層：ψ 的 Newton（Louis Hessian），步長減半保證 J 下降。逐列 Hessian 最貴：Hessian 固定沿用，
-  # 中間步只算函數值與梯度；收斂變慢（|g| 沒有降到上一步的十分之一）或步長失敗時才重算。最後在眾數重算一次
+  # 中間步只算函數值與梯度；收斂變慢（|g| 沒有降到上一步的十分之一）或步長失敗時才重算。
+  # 離眾數遠時 Hessian 可能不正定：Cholesky 失敗或步長不是下降方向時，對角加 ridge（Levenberg 式阻尼），
+  # 逐次放大。起點的 J 不是有限值時，改從建物件時的 ψ，再從 0 開始（TMB 的內層也會換起點重試）。
+  # |g| 沒降到 inner_tol 就算失敗（回 NaN），不在沒收斂的點回函數值。options(jaba.louis_debug = TRUE) 印出原因
+  psi_build <- x_now[psi_x]
+  newton_step <- function(h_psi, g_psi, tau = 0) {
+    scale <- max(abs(diag(h_psi)), 1)
+    for (attempt in seq_len(12)) {
+      h_try <- if (tau > 0) h_psi + diag(tau * scale, k) else h_psi
+      r <- tryCatch(chol(h_try), error = function(e) NULL)
+      if (!is.null(r)) {
+        step <- backsolve(r, forwardsolve(t(r), g_psi))
+        if (all(is.finite(step)) && sum(step * g_psi) > 0) return(list(step = step, tau = tau))
+      }
+      tau <- if (tau == 0) 1e-8 else tau * 10
+    }
+    NULL
+  }
+  louis_fail <- function(why) {
+    if (isTRUE(getOption("jaba.louis_debug"))) message("louis inner: ", why)
+    list(ok = FALSE, why = why)
+  }
   inner <- function(p) {
     key <- as.numeric(p)
     if (!is.null(memo$key) && identical(memo$key, key)) return(memo$st)
     x <- x_of(p)
-    x[psi_x] <- memo$psi
-    ev <- eval_x(x, need_s = FALSE)
-    ok <- is.finite(ev$j)
-    hh <- if (ok) hess_xl(ev)
+    ev <- NULL
+    for (psi0 in list(memo$psi, psi_build, numeric(k))) {
+      x[psi_x] <- psi0
+      ev <- eval_x(x, need_s = FALSE)
+      if (is.finite(ev$j) && all(is.finite(ev$g[psi_x]))) break
+    }
+    st <- if (!is.finite(ev$j) || !all(is.finite(ev$g[psi_x]))) {
+      louis_fail("the objective is not finite at any starting point")
+    } else {
+      inner_newton(ev)
+    }
+    if (st$ok) memo$psi <- st$ev$x[psi_x]
+    memo$key <- key
+    memo$st <- st
+    st
+  }
+  inner_newton <- function(ev) {
+    hh <- hess_xl(ev)
     fresh <- TRUE
+    tau <- 0
     g_prev <- Inf
-    it <- 0
-    while (ok && it < 100) {
-      it <- it + 1
+    for (it in seq_len(200)) {
       g_psi <- ev$g[psi_x]
       g_max <- max(abs(g_psi))
-      if (!is.finite(g_max)) {
-        ok <- FALSE
-        break
+      if (g_max < inner_tol) {
+        if (!fresh) hh <- hess_xl(ev)
+        return(list(ok = TRUE, ev = ev, h = hh$h, o_h = hh$o_h, iters = it))
       }
-      if (g_max < inner_tol) break
       if (!fresh && g_max > 0.1 * g_prev) {
         hh <- hess_xl(ev)
         fresh <- TRUE
       }
-      step <- tryCatch(solve(hh$h[seq_len(k), seq_len(k)], g_psi), error = function(e) NULL)
-      if (is.null(step) || !all(is.finite(step))) {
-        ok <- FALSE
-        break
-      }
+      ns <- newton_step(hh$h[seq_len(k), seq_len(k)], g_psi, tau)
+      if (is.null(ns)) return(louis_fail(sprintf("no descent step (|g| %.3g)", g_max)))
       lam <- 1
       improved <- FALSE
       for (half in seq_len(30)) {
         x_new <- ev$x
-        x_new[psi_x] <- ev$x[psi_x] - lam * step
+        x_new[psi_x] <- ev$x[psi_x] - lam * ns$step
         ev_new <- eval_x(x_new, need_s = FALSE)
-        if (is.finite(ev_new$j) && ev_new$j <= ev$j + 1e-10 * abs(ev$j)) {
+        if (is.finite(ev_new$j) && all(is.finite(ev_new$g[psi_x])) && ev_new$j <= ev$j + 1e-10 * abs(ev$j)) {
           improved <- TRUE
           break
         }
         lam <- lam / 2
       }
       if (!improved) {
-        if (fresh) break
-        hh <- hess_xl(ev)
-        fresh <- TRUE
+        if (!fresh) {
+          hh <- hess_xl(ev)
+          fresh <- TRUE
+          next
+        }
+        # Hessian 剛重算過仍走不下去：加大阻尼（步長往梯度方向轉、變短）
+        tau <- if (ns$tau == 0) 1e-4 else ns$tau * 100
+        if (tau > 1e8) return(louis_fail(sprintf("the line search failed (|g| %.3g)", g_max)))
         next
       }
+      tau <- if (ns$tau > 0) ns$tau / 100 else 0
+      if (tau < 1e-8) tau <- 0
       g_prev <- g_max
       ev <- ev_new
       fresh <- FALSE
     }
-    if (ok && !fresh) hh <- hess_xl(ev)
-    st <- if (ok) list(ok = TRUE, ev = ev, h = hh$h, o_h = hh$o_h, iters = it) else list(ok = FALSE)
-    if (ok) memo$psi <- ev$x[psi_x]
-    memo$key <- key
-    memo$st <- st
-    st
+    louis_fail(sprintf("no convergence in 200 steps (|g| %.3g)", max(abs(ev$g[psi_x]))))
   }
   fn <- function(p = obj$par) {
     st <- inner(p)
     if (!st$ok) return(NaN)
     h_psi <- st$h[seq_len(k), seq_len(k)]
     ld <- determinant(h_psi, logarithm = TRUE)
-    if (ld$sign <= 0) return(NaN)
+    if (ld$sign <= 0) {
+      louis_fail("the Hessian at the inner mode is not positive definite")
+      return(NaN)
+    }
     st$ev$j + 0.5 * as.numeric(ld$modulus) - k / 2 * log(2 * pi)
   }
   gr <- function(p = obj$par) {
