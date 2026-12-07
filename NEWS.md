@@ -32,6 +32,17 @@
   objective. The inner solver starts from a first-order prediction of the
   mode (implicit function theorem). TPPCM 400 x 10 with random item
   parameters: 339 s to 275 s, same estimate.
+- With the structured Laplace layer, the adaptive grid of each person is now
+  centred and scaled at the posterior mean and SD of theta given the
+  Laplace-layer mode (Naylor-Smith moment centring), not at the joint mode
+  of the Laplace layer and theta. The joint mode inflated the item slopes
+  (about 1.5 times in TPPCM 400 x 10), so the grids were about 30% too
+  narrow and 10 points per person were not enough. The object is built once
+  per number of points; each round only moves the grid. Early outer steps
+  move the grid every 3 steps. The inner solver stops at once when it stalls
+  at the floating-point limit (a variance tried at its lower bound took
+  20 s per evaluation). TPPCM 400 x 10: 275 s to 61 s, -logLik 4827.7883 to
+  4827.7851 (40 points per person: 4827.7851), no refit with 20 points.
 - Otherwise, a dense Laplace layer now uses TMB's compressed Hessian tape
   (TPPCM 500 x 10: peak memory 8.8 GB to 2.5 GB).
 

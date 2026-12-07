@@ -1184,9 +1184,14 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   choice <- quad_tape_choice(model, model$sr_adaptive)
   model$quad_tape <- choice$tape
   mem_gb <- choice$gb
+  # louis：同一個點數的物件只建一次，之後每輪只換求積中心（動差中心，不重錄磁帶）。TMB 的物件每輪重建
+  obj_keep <- NULL
   for (r in seq_len(max_rounds)) {
     m_r <- base
-    m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
+    # 動差中心關掉時（options(jaba.louis_moments = FALSE)）中心要靠重建物件換到新的聯合眾數，不重用
+    reuse <- r > 1 && !is.null(obj_keep) && identical(obj_keep$q_req, model$sr_adaptive) &&
+      !isFALSE(getOption("jaba.louis_moments"))
+    m_r$obj <- if (reuse) obj_keep else adaptive_obj(model, fit$par, model$sr_adaptive)
     if (r == 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 起始值下各單位的眾數或曲率壞掉（求積的目標函數是 NaN）：先用 Laplace 估一次，從那裡開始求積
       lap_fit <- tryCatch(suppressWarnings(jaba_ml(base, start = fit$par, control = control)),
@@ -1205,6 +1210,9 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       f1 <- if (is.null(p1)) NA_real_ else tryCatch(as.numeric(m_r$obj$fn(p1)), error = function(e) NA_real_)
       if (isTRUE(f1 < f0)) fit$par <- p1
     }
+    # louis：建物件時的中心是 (ψ, θ) 的聯合眾數，換成 ψ̂ 下的後驗動差（moment_centre()，L05）
+    louis_moments(m_r$obj, fit$par)
+    if (r == 1) fit$par <- louis_warmup(m_r$obj, fit$par, model$lower %||% -Inf, model$upper %||% Inf)
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
       # 常見原因是記憶體：新中心的 L 有非對角項時，SR 的磁帶可能大好幾倍（TMB 印出 std::bad_alloc 後回 NaN）
@@ -1225,6 +1233,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     fit <- withCallingHandlers(jaba_ml(m_r, start = fit$par, control = control), warning = function(w) {
       if (grepl("cannot be negative", conditionMessage(w))) invokeRestart("muffleWarning")
     })
+    if (!is.null(m_r$obj$moment_centre)) obj_keep <- m_r$obj
     ll_path[paste0("round", r)] <- -fit$nll
     par_path[[r]] <- fit$par
     if (abs(-fit$nll - prev) < max(tol, 1e-9 * abs(fit$nll))) {
@@ -1290,6 +1299,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     if (dim_u > 1) {
       q_low <- max(2, ceiling(q / 2))
       obj_low <- tryCatch(adaptive_obj(model, fit$par, q_low), error = function(e) NULL)
+      if (!is.null(obj_low)) louis_moments(obj_low, fit$par)
       nll_low <- if (is.null(obj_low)) NA_real_ else tryCatch(as.numeric(obj_low$fn(fit$par)), error = function(e) NA_real_)
       se_low <- shift_se(obj_low)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low, shift_se = se_low)
@@ -1305,6 +1315,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       }
     } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
       obj_2q <- tryCatch(adaptive_obj(model, fit$par, 2 * q), error = function(e) NULL)
+      if (!is.null(obj_2q)) louis_moments(obj_2q, fit$par)
       nll_2q <- if (is.null(obj_2q)) NA_real_ else tryCatch(as.numeric(obj_2q$fn(fit$par)), error = function(e) NA_real_)
       se_2q <- shift_se(obj_2q)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q, shift_se = se_2q)

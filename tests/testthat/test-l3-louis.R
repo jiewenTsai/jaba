@@ -122,7 +122,9 @@ test_that("control checks laplace_engine and louis_max_block and keeps them from
 
 test_that("jaba_ml gives the same fit with louis and TMB", {
   m <- louis_2pl(n = 150)
-  # 同一個起點：louis 在沒給起點時會先跑 hyper_fit()，TMB 不會，起點不同就不是在比引擎
+  # 同一個起點：louis 在沒給起點時會先跑 hyper_fit()，TMB 不會，起點不同就不是在比引擎。
+  # 同一個中心：louis 預設換成動差中心，TMB 用聯合眾數，這裡比的是引擎，先關掉
+  withr::local_options(jaba.louis_moments = FALSE)
   start <- m$obj$par
   fit_lo <- suppressWarnings(jaba_ml(m, start = start, control = list(laplace_engine = "louis")))
   fit_tmb <- suppressWarnings(jaba_ml(m, start = start, control = list(laplace_engine = "tmb")))
@@ -132,6 +134,26 @@ test_that("jaba_ml gives the same fit with louis and TMB", {
   expect_equal(fit_lo$par, fit_tmb$par, tolerance = 1e-5)
   expect_equal(sqrt(diag(vcov(fit_lo))), sqrt(diag(vcov(fit_tmb))), tolerance = 1e-5)
   expect_output(print(fit_lo), "structured")
+})
+
+test_that("moment centring brings a coarse grid closer to a fine one than the joint mode does", {
+  m <- louis_2pl(n = 150)
+  m$quad_tape <- "lse"
+  pp <- louis_parts(m)
+  o_5 <- with(pp, louis_obj(m, par, 5, lap, lp, hess, start, pos, mode))
+  o_40 <- with(pp, louis_obj(m, par, 40, lap, lp, hess, start, pos, mode))
+  f_joint <- as.numeric(o_5$fn(pp$par))
+  expect_true(o_5$moment_centre(pp$par))
+  f_mom <- as.numeric(o_5$fn(pp$par))
+  # 40 點的參考也換成動差中心（點數夠多時兩種中心都收斂到同一個值）
+  o_40$moment_centre(pp$par)
+  f_ref <- as.numeric(o_40$fn(pp$par))
+  # 實測（起始值、150 人 6 題）：5 點聯合眾數 4.2e-3、動差 2.5e-3；8 點 2.8e-5 對 3.3e-6
+  expect_lt(abs(f_mom - f_ref), abs(f_joint - f_ref))
+  # 換中心不重錄：點數與磁帶列數不變，梯度仍和數值微分一致
+  g <- as.vector(o_5$gr(pp$par))
+  g_num <- numDeriv::grad(\(p) as.numeric(o_5$fn(p)), pp$par)
+  expect_equal(g, g_num, tolerance = 1e-5)
 })
 
 test_that("the importance-sampling correction of the Laplace layer matches TMB's joint density", {

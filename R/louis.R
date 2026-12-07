@@ -208,6 +208,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   # q 對 2q 檢查才真的比到 2q 對 4q；非適應格點在每單位資料變多時會偏（Bilodeau, Stringer & Tang, 2026,
   # Bernoulli, doi:10.3150/25-bej1884），這個檢查不能省
   shared <- isTRUE(getOption("jaba.louis_shared")) && all(tabulate(ul$elem_unit, n_unit) == 1)
+  q_req <- q
   if (shared) q <- 2L * as.integer(q)
   share_centre <- function(mode, h) {
     if (!shared) return(list(mode = mode, h = h))
@@ -216,6 +217,8 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     v <- mean(1 / hd) + mean((mode - mean(mode))^2)
     list(mode = rep(mean(mode), length(mode)), h = Matrix::Diagonal(x = rep(1 / v, length(mode))))
   }
+  # 目前的中心（各單位的位置與精度，共用格點之前）：moment_centre() 算不出動差的單位沿用它
+  cur_centre <- list(mode = mode, h = hess[pos, pos])
   sc <- share_centre(mode, hess[pos, pos])
   uq <- unit_quadrature(sc$mode, sc$h, ul$elem_unit, n_unit, q)
   u_mat <- uq$u_mat
@@ -510,6 +513,19 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
       }
       ns <- newton_step(hh$h[seq_len(k), seq_len(k)], g_psi, tau)
       if (is.null(ns)) return(louis_fail(sprintf("no descent step (|g| %.3g)", g_max)))
+      # 停滯就早點判失敗：Newton 減量 g'H⁻¹g（Boyd & Vandenberghe, 2004, §9.5.1）的一半是預期的 J 下降量，
+      # 小於 J 的浮點解析度、|g| 又沒有下降時，再走也是同一個點（每一步結果相同），原本跑滿 200 步才失敗。
+      # 外層把變異數試到下界（σ = 1e-8）時先驗精度是 1e16，ψ 的捨入誤差乘上它，|g| 停在 0.5 左右：
+      # 一個點 20 秒（E39）。只在 Hessian 剛重算、沒有阻尼時判斷；原本會收斂的求值不受影響
+      dec <- sum(ns$step * g_psi)
+      if (isTRUE(getOption("jaba.louis_debug_inner"))) {
+        message(sprintf("louis inner it %d |g| %.3g dec %.3g J %.10g fresh %s tau %.2g", it, g_max, dec, ev$j,
+          fresh, ns$tau))
+      }
+      if (fresh && ns$tau == 0 && dec / 2 < 64 * .Machine$double.eps * max(1, abs(ev$j)) &&
+        g_max > 0.5 * g_prev) {
+        return(louis_fail(sprintf("stalled at the floating-point limit of the objective (|g| %.3g)", g_max)))
+      }
       lam <- 1
       improved <- FALSE
       for (half in seq_len(30)) {
@@ -736,6 +752,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     sc_new <- share_centre(mode_new, h_new)
     uq_new <- unit_quadrature(sc_new$mode, sc_new$h, ul$elem_unit, n_unit, q)
     if (uq_new$n_t != n_t) stop("louis: the number of quadrature points changed", call. = FALSE)
+    cur_centre <<- list(mode = mode_new, h = h_new)
     u_mat <<- uq_new$u_mat
     log_c <<- uq_new$log_c
     log_det_u <<- sum(uq_new$log_det)
@@ -746,8 +763,9 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   }
   with_centre <- function(mode_new, h_new, f) {
     saved <- list(u_mat = u_mat, log_c = log_c, log_det_u = log_det_u, inc = inc, lc0 = lc0, key = memo$key,
-      st = memo$st)
+      st = memo$st, cur = cur_centre)
     on.exit({
+      cur_centre <<- saved$cur
       u_mat <<- saved$u_mat
       log_c <<- saved$log_c
       log_det_u <<- saved$log_det_u
@@ -758,6 +776,29 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
     })
     set_centre(mode_new, h_new)
     f()
+  }
+  # 動差中心（Naylor & Smith, 1982；Rabe-Hesketh, Skrondal & Pickles, 2005, 式 7 與 §2.2）：在外層值 p 解內層
+  # 眾數 ψ̂，用目前格點在 ψ̂ 的後驗權重 π 算每個單位 θ 的後驗平均與共變異，換成新中心，不重錄磁帶。
+  # 建物件時的中心取自 (ψ, θ) 的聯合眾數。ψ 的 Laplace 是對 θ 積掉之後的函數做的，ψ̂ 和聯合眾數的 ψ 不同：
+  # TPPCM 隨機題目 400 × 10，聯合眾數的斜率約大 1.5 倍，格點窄約 30%，10 點的 -logLik 偏 0.49；
+  # 換成動差中心後 10 點只差 3.5e-5（L05，研究線報告）。重複 iters 次，每次用上一次的格點
+  # 目前只做每個單位一維（每人一個 θ）；多維單位沿用聯合眾數的中心（還沒有模式能測）
+  moment_centre <- function(p, iters = 2L) {
+    eu <- ul$elem_unit
+    if (any(tabulate(eu, n_unit) != 1)) return(invisible(FALSE))
+    for (it in seq_len(iters)) {
+      st <- inner(p)
+      if (!st$ok) return(invisible(FALSE))
+      pw <- st$ev$pi_m[eu, , drop = FALSE]
+      m <- rowSums(pw * u_mat)
+      v <- rowSums(pw * (u_mat - m)^2)
+      # 算不出來的單位沿用目前的中心
+      ok <- is.finite(m) & is.finite(v) & v > 0
+      m[!ok] <- cur_centre$mode[!ok]
+      h_new <- ifelse(ok, 1 / v, as.vector(Matrix::diag(cur_centre$h)))
+      set_centre(m, Matrix::Diagonal(x = h_new))
+    }
+    invisible(TRUE)
   }
   # 外層的起點（adaptive_ml() 第一輪用）：在 p 解內層眾數 ψ̂，固定 ψ̂，只對外層最大化其他項 o（例如 ψ 的分布），
   # 也就是把超參數配到 ψ̂ 上（兩階段估計的第二步，不修正 ψ̂ 的抽樣變異）。o 不含的外層參數不動
@@ -779,6 +820,7 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   }
   obj <- list(par = par, fn = fn, gr = gr, env = env, n_fallback = uq$n_fallback, jaba_laplace = TRUE,
     jaba_hess_compress = FALSE, with_centre = with_centre, is_corr = is_corr, hyper_fit = hyper_fit,
+    moment_centre = moment_centre, q_req = q_req,
     jaba_louis = list(n_block = plan$n_blk,
       block_size = max(lengths(blocks)), k = k, n_outer_in_blocks = length(bl$phi_l), n_row_units = n_lse,
       n_tape_rows = n_tp, shared_q = if (shared) q))
@@ -787,6 +829,34 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
 }
 
 is_louis <- function(obj) !is.null(obj$jaba_louis)
+
+# louis 物件換成動差中心（moment_centre()）；不是 louis 物件或算不出來時不動，回 FALSE。
+# options(jaba.louis_moments = FALSE) 關掉（比較用）
+louis_moments <- function(obj, p) {
+  if (is.null(obj$moment_centre) || isFALSE(getOption("jaba.louis_moments"))) return(FALSE)
+  isTRUE(tryCatch(obj$moment_centre(p), error = function(e) FALSE))
+}
+
+# adaptive_ml() 第一輪之前的暖身：louis 換中心不重錄磁帶（約 0.3 秒），所以起點的格點不必配到收斂。
+# 外層走幾步（nlminb，iter.max 小）就換一次動差中心，直到外層幾乎不動，再交給正式的輪。
+# 這是 Rabe-Hesketh, Skrondal & Pickles (2005, J. Econometrics, doi:10.1016/j.jeconom.2004.08.017)
+# 「走一步 Newton 再重新置中」的做法。TPPCM 隨機題目 400 × 10：第 1 輪在起點格點上配到收斂要 84 秒，
+# 停在 -logLik 偏 21 的地方（E39）。失敗時回傳原起點
+louis_warmup <- function(obj, p, lower = -Inf, upper = Inf, max_burst = 10L, steps = 3L, tol = 1e-3) {
+  if (is.null(obj$moment_centre) || isFALSE(getOption("jaba.louis_moments"))) return(p)
+  p0 <- p
+  for (b in seq_len(max_burst)) {
+    opt <- tryCatch(suppressWarnings(stats::nlminb(p, obj$fn, obj$gr, lower = lower, upper = upper,
+      control = list(iter.max = steps, eval.max = 4L * steps))), error = function(e) NULL)
+    if (is.null(opt) || !is.finite(opt$objective) || !all(is.finite(opt$par))) break
+    move <- max(abs(opt$par - p) / pmax(1, abs(p)))
+    p <- stats::setNames(opt$par, names(p0))
+    if (!louis_moments(obj, p)) break
+    if (move < tol) break
+  }
+  f_new <- tryCatch(as.numeric(obj$fn(p)), error = function(e) NA_real_)
+  if (is.finite(f_new)) p else p0
+}
 
 # adaptive_obj() 的分派：結構化 Laplace 或 TMB。回傳 NULL 時用 TMB。
 # laplace_engine = "auto"：Laplace 區塊積掉 θ 之後是稠密的（TMB 要用壓縮的 Hessian 磁帶，見
