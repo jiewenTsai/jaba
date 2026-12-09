@@ -568,7 +568,7 @@ parse_model <- function(code, constants, data, inits) {
     stop(sprintf("jaba: the loop size %s is not given; add it to `data`, for example %s = nrow(...)",
       paste(absent, collapse = ", "), absent[1]), call. = FALSE)
   }
-  ir <- bugs_ir(code, c(constants, data), inits)
+  ir <- ir_compile(code, c(constants, data), inits)
   list(ir = ir, sec = proc.time()[["elapsed"]] - t0)
 }
 

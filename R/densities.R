@@ -179,12 +179,22 @@ vec_fun <- list(
     # 向量 x 沿欄循環：(i, j) 元素是 x_i × 1(i = j)
     RTMB::AD(base::diag(length(x))) * x
   },
-  logdet = function(x) ad_logdet(x)
+  logdet = function(x) ad_logdet(x),
+  log_mix = function(w, ll1, ll2) {
+    RTMB::logspace_add(log(w) + ll1, log(1 - w) + ll2)
+  }
 )
+
+# 自動將所有 vec_dist 綁定為 lpdf_<dist>（供 jaba.ir mixture() 展開式使用）
+for (.dn in names(vec_dist)) {
+  vec_fun[[paste0("lpdf_", .dn)]] <- vec_dist[[.dn]]
+}
+rm(.dn)
 
 # 可以逐元素向量化的函數
 elementwise_fns <- c("+", "-", "*", "/", "^", "(", "exp", "log", "sqrt", "expit", "ilogit", "logit",
-  ".lse_n", "icloglog", "cloglog", "phi", "iprobit", "probit", "pow", "lgamma", "gamma", "abs", "pnorm", "tanh", "atanh", "step", "nimStep", "sign")
+  ".lse_n", "icloglog", "cloglog", "phi", "iprobit", "probit", "pow", "lgamma", "gamma", "abs", "pnorm", "tanh", "atanh", "step", "nimStep", "sign",
+  "log_mix", paste0("lpdf_", names(vec_dist)))
 
 
 # 多列版：x 是 n × p 矩陣，回傳每列的對數密度

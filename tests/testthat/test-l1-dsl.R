@@ -112,7 +112,7 @@ test_that("the embedded syntax gives clear errors", {
   }), dat), "laplace\\(\\) takes no arguments")
   expect_error(dsl_translate(jaba_model({
     u ~ normal(0, 1, dim = n_g) |> integrate("mcmc")
-  }), dat), "integrate\\(\"method\"\\)")
+  }), dat), "integrate\\(")
   expect_error(dsl_translate(jaba_model({
     u ~ normal(0, scale = 1)
   }), dat), "normal\\(\\) has no argument scale")

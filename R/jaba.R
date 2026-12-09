@@ -134,6 +134,8 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   of [jaba_vi()]).
 #' @return An object of class `jaba_model`; with `method`, the fit (`jaba_fit`
 #'   or `jaba_bayes`).
+#' @rawNamespace import(jaba.ir, except = c(jaba))
+#' @export jaba_model
 #' @export
 jaba <- function(code, data = list(), constants = list(), inits = list(), fixed = character(),
                  random = character(), sr = character(), marginalize = character(),
