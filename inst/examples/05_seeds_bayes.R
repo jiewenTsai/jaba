@@ -1,27 +1,23 @@
-# Seeds（BUGS Vol. I）：logistic 隨機截距。外層 5 個參數（α0、α1、α2、α12、log τ）
+# Seeds（BUGS Vol. I）：logistic 隨機截距。外層 5 個參數（α0、α1、α2、α12、σ）
 # 三種貝氏外層互相比較：EB（AGHQ k = 1）、AGHQ k = 3（ELGM）、tmbstan（NUTS，b 也抽樣，當作黃金標準）
 library(jaba)
-code <- quote({
-  alpha0 ~ dnorm(0.0, 1.0E-6)
-  alpha1 ~ dnorm(0.0, 1.0E-6)
-  alpha2 ~ dnorm(0.0, 1.0E-6)
-  alpha12 ~ dnorm(0.0, 1.0E-6)
-  tau ~ dgamma(1.0E-3, 1.0E-3)
-  for (i in 1:N) {
-    b[i] ~ dnorm(0.0, tau)
-    logit(p[i]) <- alpha0 + alpha1 * x1[i] + alpha2 * x2[i] + alpha12 * x1[i] * x2[i] + b[i]
-    r[i] ~ dbin(p[i], n[i])
-  }
-})
 seeds <- list(
   r = c(10, 23, 23, 26, 17, 5, 53, 55, 32, 46, 10, 8, 10, 8, 23, 0, 3, 22, 15, 32, 3),
   n = c(39, 62, 81, 51, 39, 6, 74, 72, 51, 79, 13, 16, 30, 28, 45, 4, 12, 41, 30, 51, 7),
   x1 = c(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1),
-  x2 = c(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1)
+  x2 = c(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1),
+  n_plate = 21
 )
-mod <- jaba(code, data = seeds[c("r")], constants = c(list(N = 21), seeds[c("n", "x1", "x2")]),
-  inits = list(alpha0 = 0, alpha1 = 0, alpha2 = 0, alpha12 = 0, tau = 1, b = rep(0, 21)),
-  fixed = c("alpha0", "alpha1", "alpha2", "alpha12", "tau"), random = "b", log_par = "tau", bayes = TRUE)
+model <- jaba_model({
+  alpha0 ~ normal(0, 10)
+  alpha1 ~ normal(0, 10)
+  alpha2 ~ normal(0, 10)
+  alpha12 ~ normal(0, 10)
+  sigma ~ half_normal(1)
+  b ~ normal(0, sigma, dim = n_plate) |> laplace()
+  r ~ binomial(n, logit = alpha0 + alpha1 * x1 + alpha2 * x2 + alpha12 * x1 * x2 + b)
+})
+mod <- jaba(model, data = seeds, bayes = TRUE)
 mod
 fit_eb <- jaba_elgm(mod, k = 1)
 fit_eb

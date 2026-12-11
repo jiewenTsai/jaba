@@ -259,3 +259,36 @@ test_that("marginalizing a Markov chain of classes is refused with the reason", 
   dat <- list(y = matrix(rnorm(12), 4, 3), N = 4, T = 3, alpha = c(1, 1), delta = c(0.5, 0.5))
   expect_error(jaba(hmm, data = dat, latent = list(sum = "z"), method = "ml"), "Markov chain")
 })
+
+test_that("a data matrix indexed by loop variables is read row by row, not as a cross product", {
+  # compare-kits：beta[sid[i, k - 1]] 曾被當成 sid 的子矩陣（n_rows² 個元素），P 500 時建物件吃掉 40 GB 以上
+  x <- matrix(1:6, 2, 3)
+  expect_equal(ir_elementwise_bracket(x, c(1, 2, 2), c(1, 3, 2)), c(1L, 6L, 4L))
+  expect_equal(ir_elementwise_bracket(x, 2, 1:3), c(2L, 4L, 6L))
+  expect_equal(ir_elementwise_bracket(1:5, 2:3), 2:3)
+  code <- quote({
+    for (p in 1:P) {
+      z[p] ~ dnorm(0, sd = 1)
+      for (i in 1:J) {
+        for (k in 1:2) {
+          eta[p, i, k] <- z[p] - beta[sid[i, k]]
+        }
+        y[p, i] ~ dbern(ilogit(eta[p, i, 1] + eta[p, i, 2]))
+      }
+    }
+    for (s in 1:S) {
+      beta[s] ~ dnorm(0, sd = 3)
+    }
+  })
+  set.seed(1)
+  n_p <- 200
+  sid <- matrix(c(1, 2, 3, 3, 4, 5), 3, 2)
+  y <- matrix(rbinom(n_p * 3, 1, 0.5), n_p, 3)
+  b <- jaba(code, constants = list(P = n_p, J = 3, S = 5, sid = sid), data = list(y = y),
+    inits = list(beta = rep(0, 5)), fixed = "beta", sr = "z")
+  rows <- b$ir$decls[[which(vapply(b$ir$decls, `[[`, character(1), "target") == "eta")]]$n_rows
+  refs <- b$ir$decls[[which(vapply(b$ir$decls, `[[`, character(1), "target") == "eta")]]$refs
+  beta_ref <- refs[[which(vapply(refs, `[[`, character(1), "var") == "beta")]]
+  expect_equal(lengths(beta_ref$axes), rows)
+  expect_true(is.finite(b$obj$fn(b$obj$par)))
+})

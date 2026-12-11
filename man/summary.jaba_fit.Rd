@@ -11,7 +11,7 @@
 
 \item{scale}{\code{"estimation"} (default): one row per outer parameter on the
 estimation scale. \code{"original"}: one row per estimated element as written
-in the BUGS code (\code{a[1]}, \code{Om[1, 2]}, \code{pi[1]}, and deterministic
+in the model (\code{a[1]}, \code{Om[1, 2]}, \code{pi[1]}, and deterministic
 variables computed from the estimates, such as \code{sigma <- 1 / sqrt(tau)}),
 with delta-method SEs, z, p and Wald intervals (\code{\link[=jaba_delta]{jaba_delta()}}).
 Positive parameters (\code{log_par}) get intervals computed on the log scale

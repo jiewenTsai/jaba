@@ -1,15 +1,16 @@
 # jaba vs mclust and lcmm: latent profiles and growth mixtures
 
 
-A finite mixture gives each unit one latent class
-`z[i] ~ dcat(pr[1:K])`. **jaba** sums the class out exactly with
-`marginalize`. This tutorial fits two mixtures twice:
+A finite mixture gives each unit one latent class,
+`z ~ categorical(pr, dim = n)`. jaba sums the class out exactly with
+`|> enumerate()`. This tutorial fits two mixtures twice:
 
-- a latent profile analysis (LPA) with **mclust**;
-- a growth mixture model (GMM) with **lcmm**.
+- a latent profile analysis (LPA) with mclust,
+- a growth mixture model (GMM) with lcmm.
 
-The GMM also shows the one combination jaba refuses: a Laplace
-(`random`) effect inside the classes.
+The GMM also shows the one combination jaba refuses: a Laplace effect
+inside the classes. The jaba models are written in jaba’s embedded
+syntax.
 
 ``` r
 library(jaba)
@@ -34,45 +35,27 @@ n_class <- 3
 fit_mc <- timed(Mclust(x, G = n_class, modelNames = "VVI", verbose = FALSE))
 ```
 
-In jaba the class probabilities are a softmax and the indicators are
-`dnorm` given the class. The start values come from k-means, as mixture
-software usually does.
+In jaba the class probabilities `pr` are free on the simplex and the
+indicators are normal given the class. The data are in long format, one
+row per flower and measurement. The start values come from k-means, as
+mixture software usually does.
 
 ``` r
-code_lpa <- quote({
-  e[1] <- exp(0)
-  for (k in 2:K) {
-    e[k] <- exp(alpha[k - 1])
-  }
-  for (k in 1:K) {
-    pr[k] <- e[k] / sum(e[1:K])
-  }
-  for (i in 1:N) {
-    z[i] ~ dcat(pr[1:K])
-    for (j in 1:J) {
-      x[i, j] ~ dnorm(mu[z[i], j], sd = s[z[i], j])
-    }
-  }
-  for (k in 1:(K - 1)) {
-    alpha[k] ~ dnorm(0, sd = 3)
-  }
-  for (k in 1:K) {
-    for (j in 1:J) {
-      mu[k, j] ~ dnorm(0, sd = 10)
-      s[k, j] ~ dunif(0, 10)
-    }
-  }
-})
 set.seed(1)
 km <- kmeans(x, n_class, nstart = 20)
 s0 <- t(sapply(1:n_class, \(k) apply(x[km$cluster == k, , drop = FALSE], 2, sd)))
-build_lpa <- timed(jaba(code_lpa,
-  constants = list(N = nrow(x), J = ncol(x), K = n_class),
-  data = list(x = x),
-  inits = list(alpha = rep(0, n_class - 1), mu = km$centers, s = s0),
-  fixed = c("alpha", "mu", "s"), log_par = "s",
-  marginalize = "z"))
-fit_lpa <- timed(jaba_ml(build_lpa$value))
+n <- nrow(x)
+n_var <- ncol(x)
+lpa_dat <- list(x = as.vector(x), flower = rep(seq_len(n), times = n_var),
+  var = rep(seq_len(n_var), each = n), n = n, n_var = n_var, n_class = n_class)
+lpa <- jaba_model({
+  pr ~ dirichlet(rep(1, n_class))
+  mu ~ normal(0, 10, dim = c(n_class, n_var))
+  s ~ half_normal(10, dim = c(n_class, n_var))
+  z ~ categorical(pr, dim = n) |> enumerate()
+  x ~ normal(mu[z[flower], var], s[z[flower], var])
+})
+fit_lpa <- timed(jaba(lpa, data = lpa_dat, method = "ml", inits = list(mu = km$centers, s = s0)))
 ```
 
 Classes are only defined up to their order, so both solutions are sorted
@@ -94,11 +77,11 @@ data.frame(
 
               quantity    mclust          jaba
     1           logLik -307.1808 -3.071776e+02
-    2 max |diff| means        NA  4.069381e-03
-    3   max |diff| SDs        NA  1.677235e-03
-    4    seconds (fit)    0.0080  8.000000e-03
+    2 max |diff| means        NA  4.069193e-03
+    3   max |diff| SDs        NA  1.677165e-03
+    4    seconds (fit)    0.0090  1.160000e-01
 
-jaba’s log-likelihood is 0.003 higher: mclust’s EM stops at its
+jaba’s log-likelihood is 0.003 higher. mclust’s EM stops at its
 convergence tolerance, and the estimates differ by that much.
 `post_class()` gives each flower’s posterior class probabilities:
 
@@ -145,139 +128,65 @@ fit_l <- timed(gridsearch(rep = 30, maxiter = 15, minit = m1,
   hlme(y ~ time, random = ~ time, subject = "id", ng = 2, mixture = ~ time, data = long, verbose = FALSE)))
 ```
 
-### jaba: the same analytic integral
+### jaba
 
-The BUGS code writes the implied covariance of the five measurements and
-uses `dmnorm`. Then only the class is left to sum out.
+The analytic form writes the implied covariance of the five measurements
+and uses a multivariate normal, so only the class is left to sum out.
+The embedded syntax cannot yet build a covariance matrix from scalar
+parameters ($s_{00}$, $s_{01}$, $s_{11}$, $\sigma^2$), so this tutorial
+does not fit the analytic form in jaba. Up to 0.7.0 it was written in
+BUGS and gave lcmm’s log-likelihood, −1869.639.
+
+### Why not integrate the random effects by Laplace?
+
+The textbook way is to write the person effects as unknowns,
+`u0 ~ normal(0, 1, dim = n)` and `u1 ~ normal(0, 1, dim = n)`, and
+integrate them with Laplace. Inside a mixture this fails: given the
+data, the integrand of $(u_{0i}, u_{1i})$ is a two-component mixture
+with several modes, and Laplace sees only one. In a test on these data,
+it gave a log-likelihood 170 lower than the exact one and wrong
+parameters, without any warning. jaba therefore refuses this
+combination:
 
 ``` r
-code_gmm <- quote({
-  e[1] <- exp(0)
-  e[2] <- exp(alpha)
-  for (k in 1:2) {
-    pr[k] <- e[k] / sum(e[1:2])
-  }
-  alpha ~ dnorm(0, sd = 3)
-  for (k in 1:2) {
-    for (t in 1:T) {
-      m[k, t] <- b0[k] + b1[k] * time[t]
-    }
-    b0[k] ~ dnorm(0, sd = 10)
-    b1[k] ~ dnorm(0, sd = 10)
-  }
-  for (t in 1:T) {
-    for (u in 1:T) {
-      V[t, u] <- s00 + s01 * (time[t] + time[u]) + s11 * time[t] * time[u] + sigma2 * (t == u)
-    }
-  }
-  s00 ~ dunif(0, 10)
-  s11 ~ dunif(0, 10)
-  s01 ~ dnorm(0, sd = 1)
-  sigma2 ~ dunif(0, 10)
-  for (i in 1:N) {
-    z[i] ~ dcat(pr[1:2])
-    y[i, 1:T] ~ dmnorm(m[z[i], 1:T], cov = V[1:T, 1:T])
-  }
+long_re <- list(y = long$y, id = long$id, time = long$time, n = n_sub)
+gmm_laplace <- jaba_model({
+  pr ~ dirichlet(c(1, 1))
+  b0 ~ normal(0, 10, dim = 2)
+  b1 ~ normal(0, 10, dim = 2)
+  tau0 ~ half_normal(5)
+  tau1 ~ half_normal(5)
+  sigma ~ half_normal(5)
+  z ~ categorical(pr, dim = n) |> enumerate()
+  u0 ~ normal(0, 1, dim = n) |> laplace()
+  u1 ~ normal(0, 1, dim = n) |> laplace()
+  y ~ normal(b0[z[id]] + tau0 * u0[id] + (b1[z[id]] + tau1 * u1[id]) * time, sigma)
 })
-build_gmm <- timed(jaba(code_gmm,
-  constants = list(N = n_sub, T = n_time, time = time),
-  data = list(y = y),
-  inits = list(alpha = 0, b0 = c(0, 2), b1 = c(0, -0.3), s00 = 0.5, s11 = 0.1, s01 = 0, sigma2 = 0.3),
-  fixed = c("alpha", "b0", "b1", "s00", "s11", "s01", "sigma2"),
-  log_par = c("s00", "s11", "sigma2"),
-  marginalize = "z"))
-fit_gmm <- timed(jaba_ml(build_gmm$value))
-se_gmm <- summary(fit_gmm$value)
-```
-
-lcmm reports the class-membership logit of class 1 against class 2 (the
-opposite sign of jaba’s `alpha`), and the covariance of the random
-effects in the order intercept variance, covariance, slope variance.
-
-``` r
-best <- fit_l$value$best
-lcmm_est <- c(-best[1], best[2:5], best[6], best[8], best[7], best[9]^2)
-data.frame(
-  parameter = c("alpha", "b0[1]", "b0[2]", "b1[1]", "b1[2]", "s00", "s11", "s01", "sigma2"),
-  lcmm = round(lcmm_est, 4),
-  jaba = round(se_gmm$est_orig, 4),
-  jaba_se = round(se_gmm$se_orig, 4)
-)
-```
-
-      parameter    lcmm    jaba jaba_se
-    1     alpha -0.6988 -0.6988  0.1468
-    2     b0[1] -0.0529 -0.0529  0.0674
-    3     b0[2]  2.3017  2.3017  0.1084
-    4     b1[1]  0.2315  0.2315  0.0296
-    5     b1[2] -0.5381 -0.5381  0.0420
-    6       s00  0.5474  0.5474  0.0674
-    7       s11  0.1092  0.1092  0.0132
-    8       s01 -0.0164 -0.0164  0.0218
-    9    sigma2  0.2443  0.2443  0.0115
-
-``` r
-c(logLik_lcmm = fit_l$value$loglik, logLik_jaba = -fit_gmm$value$nll,
-  sec_lcmm = fit_l$sec, sec_jaba_build = build_gmm$sec, sec_jaba_fit = fit_gmm$sec)
-```
-
-       logLik_lcmm    logLik_jaba       sec_lcmm sec_jaba_build   sec_jaba_fit 
-         -1869.639      -1869.639          5.579          0.704          0.016 
-
-The lcmm time is for 30 starts; jaba ran one start, chosen near the
-truth. With a poor start, jaba can stop at a local maximum just like a
-single `hlme()` call (which here stopped at logLik −1896.0); try several
-starts.
-
-### Why not put the random effects in `random`?
-
-The textbook way is to write the person effects as latent variables,
-`u0[i] ~ dnorm(0, 1)` and `u1[i] ~ dnorm(0, 1)`, and integrate them with
-Laplace. Inside a mixture this fails: given the data, the integrand of
-$(u_{0i}, u_{1i})$ is a two-component mixture with several modes, and
-Laplace sees only one. In a test on these data, it gave a log-likelihood
-170 lower than the exact one and wrong parameters, without any warning.
-jaba therefore refuses this combination:
-
-``` r
-code_re <- quote({
-  e[1] <- exp(0)
-  e[2] <- exp(alpha)
-  for (k in 1:2) {
-    pr[k] <- e[k] / sum(e[1:2])
-  }
-  for (i in 1:N) {
-    z[i] ~ dcat(pr[1:2])
-    u0[i] ~ dnorm(0, sd = 1)
-    u1[i] ~ dnorm(0, sd = 1)
-    for (t in 1:T) {
-      y[i, t] ~ dnorm(b0[z[i]] + tau0 * u0[i] + (b1[z[i]] + tau1 * u1[i]) * time[t], sd = sigma)
-    }
-  }
-})
-args_re <- list(code_re, constants = list(N = n_sub, T = n_time, time = time), data = list(y = y),
-  inits = list(alpha = 0, b0 = c(0, 2), b1 = c(0, -0.3), tau0 = 0.7, tau1 = 0.3, sigma = 0.5),
-  fixed = c("alpha", "b0", "b1", "tau0", "tau1", "sigma"), log_par = c("tau0", "tau1", "sigma"),
-  marginalize = "z", random = c("u0", "u1"))
-tryCatch(do.call(jaba, args_re, quote = TRUE), error = function(e) cat(conditionMessage(e), "\n"))
+inits_re <- list(b0 = c(0, 2), b1 = c(0, -0.3), tau0 = 0.7, tau1 = 0.3, sigma = 0.5)
+tryCatch(jaba(gmm_laplace, data = long_re, method = "ml", inits = inits_re),
+  error = function(e) cat(conditionMessage(e), "\n"))
 ```
 
     marginalize: u0, u1 (in `random`) enter the declarations summed over z. Given the data, the integrand of a Laplace variable is then a mixture over the classes and can have several modes, so the Laplace approximation can be badly wrong. Put it in `sr` instead, or integrate it analytically (for Gaussian outcomes, a dmnorm with the implied covariance). 
 
-Putting `u0` and `u1` in `sr` instead is exact (a grid sum handles a
-mixture), and in a separate run it reproduced the analytic fit with
-$s_{01} = 0$ (logLik −1869.946 both ways), but it took 39 seconds: every
-person’s two-dimensional grid is evaluated once per class. For Gaussian
-outcomes the analytic `dmnorm` form above is the better choice; `sr` is
-for outcomes where no closed form exists (for example binary or count
-growth mixtures with a random intercept).
+A fixed grid is exact here, because a grid sum handles a mixture. With
+`u0` and `u1` on `|> grid(nodes = seq(-6.9, 6.9, by = 0.2))`, a separate
+run matched the analytic integral with $s_{01} = 0$ (logLik −1869.946 both
+ways). It took about 2 minutes, because every person’s two-dimensional
+grid is evaluated once per class. The adaptive `|> quadrature()` is not
+exact here: it centres each person’s grid at one mode, and in the same
+run it gave logLik −1882.553. For Gaussian outcomes the analytic form
+(as in lcmm) is the better choice. The grid is for outcomes where no closed
+form exists, for example binary or count growth mixtures with a random
+intercept.
 
 ## What to take from this
 
-- LCA, LPA and growth mixtures are `z[i] ~ dcat()` plus
-  `marginalize = "z"`; jaba agrees with mclust and lcmm to the
-  optimizer’s tolerance.
-- Continuous person effects inside a mixture go in `sr` or are
-  integrated analytically, never in `random`.
-- Mixtures have local maxima; jaba has no multi-start search, so compare
+- LCA, LPA and growth mixtures are `categorical()` plus
+  `|> enumerate()`. jaba agrees with mclust and lcmm to the optimizer’s
+  tolerance.
+- Continuous person effects inside a mixture go on a fixed grid
+  (`|> grid()`) or are integrated analytically, never by Laplace or
+  adaptive quadrature.
+- Mixtures have local maxima. jaba has no multi-start search, so compare
   a few starts.

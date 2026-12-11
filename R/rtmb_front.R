@@ -4,7 +4,7 @@
 
 #' Use jaba's estimators on a hand-written RTMB objective
 #'
-#' Builds a `jaba_model` from an RTMB function instead of BUGS code, so that
+#' Builds a `jaba_model` from an RTMB function instead of a [jaba_model()], so that
 #' [jaba_ml()], [summary()], [jaba_elgm()], [jaba_mcmc()], [jaba_draws()] and
 #' [jaba_moment()] work on it unchanged. The layers mean what they mean in
 #' [jaba()]: `random` is integrated by Laplace, `sr` by a grid sum (TMB's

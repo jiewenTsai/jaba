@@ -1,0 +1,147 @@
+---
+title: "Random item parameters in the TPPCM: a three-layer model"
+format: gfm
+execute:
+  message: false
+  warning: false
+---
+
+In [the TPPCM comparison](compare-tppcm.md) every slope and step parameter is a fixed
+parameter. Here the item parameters are random: each comes from a population distribution
+whose mean and SD are estimated. That gives three layers:
+
+- `theta`, one per person, integrated out by adaptive quadrature;
+- `log_a` and `b`, one row of three steps per item, integrated out by Laplace;
+- `mu_a`, `sigma_a`, `mu_b` and `sigma_b`, estimated (maximum likelihood) or given a
+  posterior (ELGM).
+
+Once `theta` is integrated out, every response of a person links all items, so the Laplace
+layer is dense. TMB's sparse Hessian tape grows with the square of its size there. jaba has a
+second engine for this case, the structured Laplace layer ("louis"). It uses the
+quadrature structure: each row of the model reads one item, so the Hessian of the Laplace
+variables comes from per-item blocks (Louis' identity) and the gradient from one adjoint pass.
+
+## Data
+
+400 persons answer 10 items with 4 categories. Slopes and step locations vary across items.
+
+```{r}
+library(jaba)
+set.seed(2026)
+n_person <- 400
+n_item <- 10
+n_step <- 3
+log_a0 <- matrix(rnorm(n_item * n_step, 0, 0.3), n_item, n_step)
+b0 <- matrix(rnorm(n_item * n_step, rep(c(-1, 0, 1), each = n_item), 0.5), n_item, n_step)
+theta0 <- rnorm(n_person)
+person <- rep(seq_len(n_person), times = n_item)
+item <- rep(seq_len(n_item), each = n_person)
+y <- integer(length(person))
+for (r in seq_along(y)) {
+  eta <- exp(log_a0[item[r], ]) * (theta0[person[r]] - b0[item[r], ])
+  logit <- c(0, cumsum(eta))
+  y[r] <- sample.int(n_step + 1, 1, prob = exp(logit - max(logit)))
+}
+dat <- list(y = y, person = person, item = item, n_person = n_person, n_item = n_item)
+table(y)
+```
+
+A timing helper:
+
+```{r}
+timed <- function(expr) {
+  t0 <- proc.time()[["elapsed"]]
+  value <- force(expr)
+  list(value = value, sec = proc.time()[["elapsed"]] - t0)
+}
+```
+
+## Model
+
+`|> laplace()` and `|> quadrature()` choose the layer of each unknown. `mu_b` has one mean per
+step, and `normal(mu_b, sigma_b, dim = c(n_item, 3))` matches it to the columns.
+
+```{r}
+tppcm_random <- jaba_model({
+  mu_a ~ normal(0, 1)
+  sigma_a ~ half_normal(1)
+  mu_b ~ normal(0, 3, dim = 3)
+  sigma_b ~ half_normal(2)
+  log_a ~ normal(mu_a, sigma_a, dim = c(n_item, 3)) |> laplace()
+  b ~ normal(mu_b, sigma_b, dim = c(n_item, 3)) |> laplace()
+  theta ~ normal(0, 1, dim = n_person) |> quadrature(points = 10)
+  y ~ partial_credit(theta[person], b[item, ], disc = exp(log_a[item, ]))
+})
+```
+
+## Maximum likelihood with both engines
+
+`control = list(laplace_engine = )` picks the engine. The default `"auto"` uses louis when the
+Laplace layer is dense after `theta` is integrated out and has at least 20 elements (here
+60).
+
+Both fits start with 10 quadrature points. `jaba()` then checks the estimate with 20 points
+and refits with 20 when the estimate would move. In this run the louis fit would move by
+about 0.0001 joint standard errors, so it keeps 10 points. The TMB fit ends with 20 points,
+so it fits the model twice. It takes a long time to run (see the table below).
+
+```{r}
+#| cache: true
+fit_louis <- timed(jaba(tppcm_random, data = dat, method = "ml"))
+fit_tmb <- timed(jaba(tppcm_random, data = dat, method = "ml",
+  control = list(laplace_engine = "tmb")))
+fit_louis$value
+```
+
+Both engines compute the same Laplace approximation. The two fits end with different numbers
+of quadrature points, so the log-likelihoods differ in the third decimal, and the estimates
+differ by about 0.0001:
+
+```{r}
+comparison <- data.frame(
+  engine = c("louis", "tmb"),
+  logLik = c(logLik(fit_louis$value), logLik(fit_tmb$value)),
+  seconds = c(fit_louis$sec, fit_tmb$sec)
+)
+knitr::kable(comparison, digits = c(0, 6, 1))
+max(abs(coef(fit_louis$value) - coef(fit_tmb$value)))
+```
+
+The standard errors come from `summary()`. For the TMB fit it solves the Laplace layer many
+more times: a Hessian by differences of the gradient, then the likelihood 2 SEs either side
+of each estimate. With a dense Laplace layer each of those solves is slow, so we show the
+standard errors of the louis fit only.
+
+```{r}
+knitr::kable(summary(fit_louis$value), digits = 4)
+```
+
+## Posterior by ELGM
+
+`jaba_elgm()` puts an adaptive grid on the four outer parameters. At each grid node the
+quadrature over `theta` is re-centred and the Laplace layer is solved again. The louis
+object re-centres without retaping, and `cores` spreads the nodes over processes (forks;
+use 1 on Windows).
+
+```{r}
+post <- timed(jaba_elgm(tppcm_random, data = dat, k = 3, cores = 4))
+post$value
+post$sec
+```
+
+## What to take away
+
+- **Same estimate, less time.** The two engines evaluate the same Laplace approximation, so
+  the estimates agree to about 0.0001 (the small gap in the log-likelihood comes from the
+  number of quadrature points). The structured layer avoids TMB's dense
+  Hessian tape, which is what makes the TMB fit slow here. The gap grows with the number of
+  items: with 1000 persons and 30 items (180 Laplace elements) one gradient takes 2.6 s
+  against 83 s.
+- **When louis applies.** Each row of the model must read the Laplace variables of one block
+  (here one item), and an outer parameter of the response model may enter the rows of one
+  block only (hyperparameters such as `mu_a` in the priors of the blocks are fine). A common
+  slope for all items breaks this, and `"auto"` then uses TMB. `laplace_engine = "louis"`
+  asks for it and stops with the reason when the structure does not qualify.
+- **Check the skewed SDs.** With 10 items, `sigma_a` and `sigma_b` rest on 30 values each, and
+  their posteriors are skewed. `print()` flags parameters whose tails are not Gaussian and
+  suggests `quantiles = "sir"`.

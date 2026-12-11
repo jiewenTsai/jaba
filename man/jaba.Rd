@@ -2,129 +2,53 @@
 % Please edit documentation in R/jaba.R
 \name{jaba}
 \alias{jaba}
-\title{Build a jaba model from BUGS code}
+\title{Build a jaba model}
 \usage{
 jaba(
   code,
   data = list(),
-  constants = list(),
   inits = list(),
-  fixed = character(),
-  random = character(),
-  sr = character(),
-  marginalize = character(),
-  pd_par = character(),
-  log_par = character(),
   lower = NULL,
   upper = NULL,
-  sr_grid = seq(-7, 7, 0.2),
-  integrate = NULL,
-  map = list(),
-  silent = TRUE,
   bayes = FALSE,
-  dcat_sum_one = FALSE,
-  sr_adaptive = NULL,
-  latent = NULL,
+  silent = TRUE,
   method = NULL,
   ...
 )
 }
 \arguments{
-\item{code}{BUGS code as \code{quote({ ... })} (a \code{nimble::nimbleCode()} object is the
-same thing), the output of \code{blavaan2bugs()}, or BUGS/JAGS
-model text: a character string (or vector of lines) with \verb{model \{ ... \}}, or
-the path of a file holding it. In text, JAGS truncation \verb{x ~ dt(0, 1, 3) T(0, )}
-and WinBUGS \code{I(0, )} are rewritten to \code{T(dt(0, 1, 3), 0, )}.}
+\item{code}{A model from \code{\link[=jaba_model]{jaba_model()}}.}
 
-\item{data, constants, inits}{Named lists: observed values and constants
-(\code{data} may also be a data frame), further constants, and starting values.}
+\item{data}{Named list or data frame: observed values, covariates and
+sizes (such as \code{N}).}
 
-\item{fixed, random, sr, marginalize, pd_par, log_par}{Variable names per layer.}
+\item{inits}{Named list of starting values.}
 
 \item{lower, upper}{Bounds for the outer parameters, on the estimation scale
-(the log scale for \code{log_par}). One unnamed number applies to every
-parameter; a vector as long as \code{model$obj$par} gives one bound each; a
-named vector such as \code{c(b1 = 0)} bounds only the named variables (all
-elements of each) and keeps the default bounds of the others. \code{NULL}
-derives them from the prior support (positive priors get a lower bound of
-1e-8, \code{dbeta} gets (1e-8, 1 - 1e-8), \code{dunif(a, b)} gets (a, b)). Under ML
-these bounds constrain the estimate.}
+(the log scale for parameters estimated on the log scale). One unnamed
+number applies to every parameter; a vector as long as \code{model$obj$par}
+gives one bound each; a named vector such as \code{c(b1 = 0)} bounds only the
+named variables (all elements of each) and keeps the default bounds of
+the others. \code{NULL} derives them from the prior support (positive priors
+get a lower bound of 1e-8, a beta prior gets (1e-8, 1 - 1e-8), a uniform
+prior gets its range). Under ML these bounds constrain the estimate.}
 
-\item{sr_grid}{Grid for \code{sr} variables (one vector, or a named list).}
-
-\item{integrate}{Optional \code{integrate} list passed to \code{MakeADFun()}.}
-
-\item{map}{Optional \code{map} list passed to \code{MakeADFun()}.}
+\item{bayes}{If \code{TRUE}, the priors of the outer parameters and the
+Jacobians of their transformations are added to the objective, so
+\code{-obj$fn} is the log posterior (up to a constant) of the outer
+parameters, with the latent variables integrated out. \code{jaba_elgm()} and
+\code{jaba_mcmc()} need it and rebuild the model with \code{bayes = TRUE} when it
+is \code{FALSE}. With \code{FALSE} (default) the objective is the negative log
+likelihood.}
 
 \item{silent}{Passed to \code{MakeADFun()}.}
-
-\item{bayes}{If \code{TRUE}, the priors of the \code{fixed} variables and the
-Jacobians of the \code{log_par} and \code{pd_par} transformations are added to the
-objective, so \code{-obj$fn} is the log posterior (up to a constant) of the
-outer parameters, with \code{random}, \code{sr} and \code{marginalize} integrated out.
-\code{jaba_elgm()} and \code{jaba_mcmc()} need it and rebuild the model with
-\code{bayes = TRUE} when it is \code{FALSE}. With \code{FALSE} (default) the objective is
-the negative log likelihood.}
-
-\item{dcat_sum_one}{If \code{TRUE}, \code{dcat(prob)} nodes for data skip the
-normalization \code{- log(sum(prob))}. Use it only when the BUGS code already
-makes the probabilities sum to one (for example ordinal models written as
-differences of cumulative probabilities); otherwise the objective is wrong.
-Index nodes in \code{marginalize} are always normalized.}
-
-\item{sr_adaptive}{Optional number of points q per dimension. The \code{sr}
-variables are then integrated by adaptive Gauss–Hermite quadrature
-instead of the fixed \code{sr_grid}: \code{\link[=jaba_ml]{jaba_ml()}} centers a q-point grid per
-unit at the posterior mode, scaled by the posterior covariance, fits,
-and moves the centers to the modes under the new estimates; this is repeated
-until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
-first round is centered at the modes under the starting values.
-Much faster than a fine fixed grid when each unit has two or more \code{sr}
-dimensions. Choose q from 4, 7, 10 or 13: the error falls in steps, and
-q = 2 and 3 are in the same rate class as Laplace (q = 1; Bilodeau,
-Stringer and Tang, 2026, rate class floor((q + 2) / 3)): their error
-shrinks at the same rate as Laplace's as the data per unit grow. When
-comparing two values of q, take them from different classes (7 against
-10, not 10 against 11).}
-
-\item{latent}{The simple interface. Used when none of \code{fixed}, \code{random},
-\code{sr} and \code{marginalize} is given. Name the latent variables (one value per
-person, group or unit, such as \code{theta} or a random intercept \code{u}) as a
-character vector; jaba then
-\itemize{
-\item splits \code{data} into data (variables on the left of \code{~}) and constants,
-so one list (or a data frame) is enough;
-\item also treats as latent every unknown whose distribution depends on other
-unknowns (\code{u[s] ~ dnorm(0, sd = tau)}), every discrete unknown
-(\code{z[i] ~ dcat(...)}) and the missing values of modeled data;
-\item estimates all other unknowns with a distribution (\code{fixed}), on the log
-scale when the distribution is positive and by log-Cholesky for
-\code{dwish};
-\item integrates continuous latent variables by adaptive quadrature
-(\code{sr_adaptive = 10}) when the independent units have one or two
-dimensions, and by Laplace (\code{random}) otherwise; discrete ones are
-summed exactly (\code{marginalize}). With \code{bayes = TRUE}, \code{\link[=jaba_elgm]{jaba_elgm()}}
-and \code{\link[=jaba_mcmc]{jaba_mcmc()}} keep the adaptive grid centered at the posterior
-mode (the nodes are not moved for each value of the outer parameters);
-\item picks starting values from the priors when \code{inits} are missing;
-\item adds default priors for unknowns that have none in the code: a PC prior
-(Simpson et al. 2017) with P(SD > U) = 0.01 for standard deviations
-(\code{dpc_sd}) and precisions (\code{dpc_prec}), N(0, sd = 10 U) for other
-parameters, Uniform(0, 1) for probabilities and Dirichlet(1) for class
-proportions. U is the SD of the data the parameter affects when those are
-normal, and 3 otherwise (the scale of a logit or log link). Under ML
-their range bounds the estimate, and their type sets the estimation
-scale (log for SDs) and the starting values.
-A named list such as \code{list(sr = "theta", random = "item")} chooses the
-method yourself. \code{print()} of the model or fit shows what was chosen.
-}}
 
 \item{method}{Optional. Estimate right away instead of returning the
 model: \code{"ml"} runs \code{\link[=jaba_ml]{jaba_ml()}}, \code{"bayes"} runs \code{\link[=jaba_elgm]{jaba_elgm()}}, \code{"mcmc"} runs
 \code{\link[=jaba_mcmc]{jaba_mcmc()}} with Metropolis–Hastings, \code{"stan"} runs it with NUTS
 (tmbstan) and \code{"vi"} runs \code{\link[=jaba_vi]{jaba_vi()}}. With \code{"bayes"}, \code{"mcmc"} and
 \code{"stan"} the model is built with \code{bayes = TRUE}. So
-\code{jaba(code, dat, method = "bayes")} is one step.}
+\code{jaba(model, dat, method = "bayes")} is one step.}
 
 \item{...}{With \code{method}: settings for that estimator, such as \code{k} for
 \code{"bayes"}, \code{iter} and \code{chains} for \code{"mcmc"}, or \code{q} for \code{"vi"}. For
@@ -136,31 +60,43 @@ An object of class \code{jaba_model}; with \code{method}, the fit (\code{jaba_fi
 or \code{jaba_bayes}).
 }
 \description{
-The first step of every analysis: \code{jaba()} builds the layered objective, and
-one of three estimators uses it: \code{jaba_ml()} (maximize the outer layer),
-\code{jaba_elgm()} (integrate the outer layer by quadrature) or \code{jaba_mcmc()}
-(sample the outer layer).
+The first step of every analysis: \code{jaba()} builds the layered objective
+from a model written with \code{\link[=jaba_model]{jaba_model()}}, and one of three estimators uses
+it: \code{jaba_ml()} (maximize the outer layer), \code{jaba_elgm()} (integrate the
+outer layer by quadrature) or \code{jaba_mcmc()} (sample the outer layer).
 }
 \details{
-The BUGS code is read into jaba's own description of the model. jaba reads the
-declarations, writes a vectorized RTMB objective, and tapes it with
-\code{RTMB::MakeADFun()}. Each unknown is placed in a layer:
+jaba reads the model into its own description, writes a vectorized RTMB
+objective, and tapes it with \code{RTMB::MakeADFun()}. Each unknown is placed in
+a layer. A pipe in the model, such as \verb{|> quadrature()}, \verb{|> grid()},
+\verb{|> laplace()} or \verb{|> enumerate()}, chooses how that unknown is integrated
+out. For the others jaba chooses:
 \itemize{
-\item \code{fixed}: outer parameters, estimated by \code{jaba_ml()} (their priors are not
-used under ML);
-\item \code{random}: integrated out by the Laplace approximation;
-\item \code{sr}: integrated out by summing over a fixed midpoint grid (sequential
-reduction); the default grid \code{seq(-7, 7, 0.2)} assumes a standard normal
-prior, so write \code{theta ~ dnorm(0, 1)} and scale it in the code
-(non-centred form) when its spread is estimated;
-\item \code{marginalize}: one discrete node summed out exactly. Either one class per
-unit, \code{z[i] ~ dcat(p[1:K])}, or K binary attributes per unit,
-\code{alpha[i, k] ~ dbern(...)} (unit index first), summed jointly over the
-2^K attribute profiles (K <= 12), as in DINA, LCDM or higher-order
-models. A \code{random} (Laplace) variable may not enter the declarations
-summed over, since its integrand is then a mixture; use \code{sr} instead;
-\item \code{pd_par}: positive-definite matrix parameters in \code{fixed}, estimated on the
-log-Cholesky scale;
-\item \code{log_par}: positive parameters in \code{fixed}, estimated on the log scale.
+\item it treats as latent every unknown whose distribution depends on other
+unknowns (\code{u ~ normal(0, tau, dim = S)}), every discrete unknown and the
+missing values of modeled data;
+\item it estimates all other unknowns with a distribution as outer parameters,
+on the log scale when the distribution is positive and by log-Cholesky
+for a covariance matrix;
+\item it integrates continuous latent variables by adaptive quadrature (10
+points per dimension) when the independent units have one or two
+dimensions, and by Laplace otherwise; discrete ones are summed exactly.
+With \code{bayes = TRUE}, \code{\link[=jaba_elgm]{jaba_elgm()}} and \code{\link[=jaba_mcmc]{jaba_mcmc()}} keep the adaptive
+grid centered at the posterior mode (the nodes are not moved for each
+value of the outer parameters);
+\item it picks starting values from the priors when \code{inits} are missing;
+\item it adds default priors for unknowns that have none: a PC prior (Simpson
+et al. 2017) with P(SD > U) = 0.01 for standard deviations and
+precisions, N(0, sd = 10 U) for other parameters, Uniform(0, 1) for
+probabilities and Dirichlet(1) for class proportions. U is the SD of the
+data the parameter affects when those are normal, and 3 otherwise (the
+scale of a logit or log link). Under ML their range bounds the estimate,
+and their type sets the estimation scale (log for SDs) and the starting
+values.
 }
+
+\code{print()} of the model or fit shows what was chosen.
+
+\code{jaba()} does not read BUGS code (JAGS, WinBUGS, nimble). The jabaBugs
+package does: \url{https://github.com/jiewenTsai/jabaBugs}.
 }

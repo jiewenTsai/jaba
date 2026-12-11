@@ -24,13 +24,13 @@ jaba_mcmc(
 }
 \arguments{
 \item{model}{A model from \code{jaba()}. If it was built with \code{bayes = FALSE},
-it is rebuilt with \code{bayes = TRUE} (a message says so). Or BUGS code: the
-model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
+it is rebuilt with \code{bayes = TRUE} (a message says so). Or a model from
+\code{\link[=jaba_model]{jaba_model()}}: it is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 
-\item{data}{Data when \code{model} is BUGS code.}
+\item{data}{Data when \code{model} comes from \code{\link[=jaba_model]{jaba_model()}}.}
 
-\item{...}{When \code{model} is BUGS code: other \code{\link[=jaba]{jaba()}} arguments (such as
-\code{latent}). When \code{model} is built: for \code{"stan"}, further arguments for
+\item{...}{When \code{model} comes from \code{\link[=jaba_model]{jaba_model()}}: other \code{\link[=jaba]{jaba()}}
+arguments. When \code{model} is built: for \code{"stan"}, further arguments for
 \code{tmbstan()} (for example \code{cores}).}
 
 \item{method}{\code{"mh"}, \code{"stan"} or \code{"gibbs"}.}
@@ -88,13 +88,13 @@ all chains; aim for 400 or more) and split R-hat (\code{rhat}; aim for below
 \code{laplace = TRUE} it stays Laplace-integrated. \code{sr} and \code{marginalize} are
 always integrated inside the objective.
 \item \code{method = "gibbs"} (chosen automatically when \code{gibbs} is given): for
-discrete outer parameters such as a change point. Write them in the BUGS
-code with their prior (\code{cp ~ dcat(pi[1:K])}), give a starting value in
+discrete outer parameters such as a change point. Write them in the
+model with their prior (\code{cp ~ dcat(pi[1:K])}), give a starting value in
 \code{data} when calling \code{jaba()}, and list their possible values in \code{gibbs}.
 One model is built per combination of values; each iteration draws every
 discrete parameter from its exact conditional, then takes \code{mh_steps} MH
 steps for the continuous ones. The number of models is the product of the
 numbers of values, so keep it to a few discrete parameters. For a discrete
-latent variable per person, use \code{marginalize} in \code{jaba()} instead.
+latent variable per person, use \verb{|> enumerate()} in \code{\link[=jaba_model]{jaba_model()}} instead.
 }
 }

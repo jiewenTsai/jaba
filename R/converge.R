@@ -64,9 +64,49 @@ newton_check <- function(obj, par, objective, free, max_steps = 3) {
     cur <- eval_nu(out$par)
     out$nu <- cur$nu
   }
+  # 接受之後再補一步 Newton（見 newton_polish()）：用這一點已算好的 Hessian，只多一次 fn 與 gr
+  if (is.finite(cur$nu) && cur$nu > 0 && !is.null(cur$h)) {
+    pol <- newton_polish(obj$fn, \(p) as.numeric(obj$gr(p))[free], out$par, cur$h, free)
+    if (pol$moved) {
+      out$par <- pol$par
+      out$objective <- pol$objective
+      out$nu <- pol$nu
+      out$polished <- TRUE
+    }
+  }
   invisible(obj$fn(out$par))
   out$newton_steps <- steps
   out$accepted <- is.finite(out$nu) && out$nu < nu_tol
+  out
+}
+
+# 最後一步 Newton（使用者 2026-12-07 決定；jaba.torch T2a-1）：目標函數很平時（TPPCM 400×10，約 1.5e-5 寬的範圍內
+# fn 只差 1e-8），只靠函數值判停的 nlminb 把眾數定到約 1e-5（NR 第 10.2 節的 sqrt(ε) 限制），
+# ν < nu_tol 照樣通過。Newton 一步用的是 AD 梯度，在眾數附近是二次收斂，可以把這段補完。
+# 接受條件用 ν 而不用 fn：fn 在這個尺度上的差和捨入誤差同量級，比較 fn 會隨機拒絕。
+# Hessian 沿用舊點的（移動量約 1e-5 個參數單位，Hessian 的改變是同一量級的相對誤差），只多算一次 fn 與 gr。
+# fn：要最小化的目標；gr(p)：free 部分的梯度；h：free 部分的 Hessian（正定）
+# 回傳 list(par, objective, nu, moved)
+newton_polish <- function(fn, gr, par, h, free = rep(TRUE, length(par))) {
+  out <- list(par = par, objective = NA_real_, nu = NA_real_, moved = FALSE)
+  g <- tryCatch(gr(par), error = function(e) NULL)
+  if (is.null(g)) return(out)
+  nu_old <- newton_decrement(g, h)
+  out$nu <- nu_old
+  step <- tryCatch(as.numeric(solve(h, g)), error = function(e) NULL)
+  if (!is.finite(nu_old) || is.null(step) || !all(is.finite(step))) return(out)
+  p_new <- par
+  p_new[free] <- p_new[free] - step
+  f_new <- tryCatch(as.numeric(fn(p_new)), error = function(e) NaN)
+  g_new <- tryCatch(gr(p_new), error = function(e) NULL)
+  if (!is.finite(f_new) || is.null(g_new)) return(out)
+  nu_new <- newton_decrement(g_new, h)
+  if (is.finite(nu_new) && nu_new < nu_old) {
+    out$par <- p_new
+    out$objective <- f_new
+    out$nu <- nu_new
+    out$moved <- TRUE
+  }
   out
 }
 

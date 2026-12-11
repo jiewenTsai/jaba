@@ -1,3 +1,213 @@
+# jaba 0.7.0
+
+## BUGS code moves to jabaBugs
+
+- `jaba()` takes only models from `jaba_model()`. BUGS code (`quote({ ... })`,
+  JAGS or WinBUGS text, files) stops with a message that points to the
+  separate package jabaBugs (https://github.com/jiewenTsai/jabaBugs). The
+  same holds for the one-step forms `jaba_ml(code, data)`, `jaba_elgm()`,
+  `jaba_mcmc()` and `jaba_vi()`.
+- The signature of `jaba()` is now `jaba(code, data, inits, lower, upper,
+  bayes, silent, method, ...)`. The arguments that only BUGS code needed
+  (`constants`, `fixed`, `random`, `sr`, `marginalize`, `pd_par`, `log_par`,
+  `sr_grid`, `integrate`, `map`, `dcat_sum_one`, `sr_adaptive`, `latent`)
+  are gone: in `jaba_model()` a pipe chooses the integration
+  (`|> quadrature()`, `|> grid()`, `|> laplace()`, `|> enumerate()`),
+  `|> fix()` fixes values, and sizes and constants go in `data`. Passing one
+  of them stops with a message saying so.
+- `blavaan2bugs()`, `blavaan_estimates()` and `blavaan_posterior()` are no
+  longer exported, and `cut()` inside BUGS code is no longer reachable from
+  `jaba()`. The BUGS reader stays inside the package: the tests and the
+  golden values use it through an internal option.
+- `inst/examples/` is rewritten in the embedded syntax; the three blavaan
+  examples are removed. `tutorials/compare-birt` drops the section that fitted
+  birt's JAGS code, and `tutorials/compare-mixtures` no longer fits the
+  analytic growth mixture, which needs a covariance matrix built from scalar
+  parameters (not yet possible in `jaba_model()`).
+
+## Optional anvl backend
+
+- `jaba_ml(model, control = list(backend = "anvl"))` computes the core of the
+  structured Laplace layer (the Louis Hessian and the adjoint gradient) with
+  anvl, which compiles it with XLA. RTMB stays the default. The inner Newton
+  solve, its damping and the recentring are the same code for both backends.
+- anvl is in Suggests only and is never loaded with jaba.
+  `jaba_install_anvl()` installs pjrt, stablehlo and anvl from GitHub and
+  downloads the PJRT CPU plugin. Without them, `backend = "anvl"` stops and
+  names this function.
+- Coverage for now: one quadrature variable, identity transforms, and the
+  densities dnorm, dbern_logit, dtppcm_cols, dpcm_cols and dcatlogit_cols.
+  Other models stop with a message that lists what is supported.
+- TPPCM, random items: at N 2000 x J 20 a fit with summary took 124 s with
+  anvl against 924 s with RTMB (the RTMB time is from an earlier run on the
+  same machine, not rerun), with the same -logLik. At N 400 x J 10 it was
+  33 s against 58 s, of which about 21 s is compiling. The compiled programs
+  are kept for the session, so a second fit of the same model does not
+  compile again.
+
+## Modular estimation and the embedded syntax
+
+- `jaba_model()` is exported: the embedded syntax is the main interface.
+- `b ~ normal(...) |> cut()` marks parameters fixed by the measurement module.
+  jaba fits that module first, moves its estimates into the data and fits the
+  rest. Standard errors: `cut(se = "auto")` (default: `"sandwich"` with 100 or
+  more independent units, `"md"` with 20 to 99 unless a unit's leverage is
+  above 0.75, otherwise `"corrected"`), `"corrected"` (two-step correction
+  after Murphy and Topel 1985), `"naive"`, `"sandwich"` (stacked M-estimator)
+  and `"md"` (Mancl and DeRouen 2001 bias correction). `method = "bayes"` gives
+  the cut posterior. `cut(feedback = TRUE)` prints how far the full model moves
+  the shared parameters.
+- New `jaba_pbmi()`: posterior bootstrap for the cut model.
+- A variable given partly in `data` (NA for the rest) is integrated over
+  its missing elements only when those elements feed the data directly (a
+  missing covariate, theta known for a few persons). An outer vector such as
+  `mu_b`, whose elements feed other unknowns, now gets the layer it would get
+  with no data at all. Before, it was integrated on a fixed grid, which
+  changed the model.
+- Variables that jaba moves into the quadrature layer by itself use
+  adaptive quadrature even when no `|> quadrature()` is written. Before,
+  they fell to the fixed grid `SR(-7, 7, 0.2)`.
+- `|> quadrature()` and the other pipes work on a variable given partly in
+  `data` and act on its missing elements. On a variable with no NA they
+  still stop.
+
+## Three-layer models with a dense Laplace layer
+
+- When item parameters sit in the Laplace layer next to adaptive quadrature
+  over theta (TPPCM with random item parameters), the Laplace block is dense
+  once theta is integrated out. A new structured Laplace layer (Louis'
+  identity for the Hessian, adjoint gradient) handles this case without
+  TMB's sparse Hessian tape. `control = list(laplace_engine = "auto")` picks
+  it when the block is dense and has at least 20 elements. Use
+  `"tmb"` or `"louis"` to choose. `louis_max_block` (default 12) bounds the
+  block size. The value and gradient equal TMB's to rounding. TPPCM, 400
+  persons and 10 items: `jaba_ml()` 198 s against 961 s with the same
+  estimate. 1000 persons and 30 items: gradient 2.6 s against 83 s.
+  `print()` names the engine. `jaba_elgm()` re-centres the quadrature at each
+  outer node without retaping. `jaba_mcmc(method = "stan")` keeps TMB.
+- Without `start`, `jaba_ml()` with the structured Laplace layer first fits
+  the hyperparameters with the Laplace-layer mode held at its start value
+  (the second step of a two-step fit) and keeps that start when it lowers the
+  objective. The inner solver starts from a first-order prediction of the
+  mode (implicit function theorem). TPPCM 400 x 10 with random item
+  parameters: 339 s to 275 s, same estimate.
+- The inner Newton of the structured Laplace layer damps each direction by
+  its own diagonal (Marquardt scaling) and falls back to the common scale
+  only when that fails. With an outer SD at its lower bound, the common scale
+  had damped every other direction about 1e8 times too much: TPPCM 2000 x 20
+  at `sigma_b = 1e-8`, 200 steps and failure before, 13 steps now.
+- With the structured Laplace layer, the adaptive grid of each person is now
+  centred and scaled at the posterior mean and SD of theta given the
+  Laplace-layer mode (Naylor-Smith moment centring), not at the joint mode
+  of the Laplace layer and theta. The joint mode inflated the item slopes
+  (about 1.5 times in TPPCM 400 x 10), so the grids were about 30% too
+  narrow and 10 points per person were not enough. The object is built once
+  per number of points; each round only moves the grid. Early outer steps
+  move the grid every 3 steps. The inner solver stops at once when it stalls
+  at the floating-point limit (a variance tried at its lower bound took
+  20 s per evaluation). TPPCM 400 x 10: 275 s to 61 s, -logLik 4827.7883 to
+  4827.7851 (40 points per person: 4827.7851), no refit with 20 points.
+- `dpcm()`, `dtppcm()` and `dcatlogit()` sum over categories by a
+  log-sum-exp shifted by the mean logit instead of `RTMB::logspace_add()`,
+  whose higher derivatives are costly on the tape. Values and gradients are
+  the same to 1e-15. TPPCM 400 x 10: one value and gradient 0.78 s to
+  0.48 s, `jaba_ml()` 67.6 s to 43.1 s (quiet machine, one core). A row
+  whose logits span more than about 900 would overflow; a non-finite or
+  single logit falls back to `logspace_add()`.
+- `jaba_elgm()` and the other Bayesian fits now use the structured Laplace
+  layer too (the automatic choice skipped it for models built with priors),
+  and each outer node re-centres at the posterior moments. TPPCM 400 x 10,
+  `k = 3`: it used to stop with an error after the TMB objective became NaN
+  (peak memory 11.9 GB); it now finishes in 759 s with 1.6 GB, and the node
+  values are within 4e-5 of 40 points per person.
+- Otherwise, a dense Laplace layer now uses TMB's compressed Hessian tape
+  (TPPCM 500 x 10: peak memory 8.8 GB to 2.5 GB).
+
+## Quadrature
+
+- `|> quadrature()` is always adaptive. Without points: 10 per dimension up
+  to 3 dimensions, 7 for 4, 4 from 5 on.
+- `jaba_ml()` checks the number of quadrature points by how many joint SEs
+  the estimate would move with more points, and redoes a one-dimensional fit
+  with twice the points when the shift exceeds 0.1 SE.
+- When the adaptive rounds diverge (an estimate running to infinity),
+  `jaba_ml()` names the parameters, refits on the fixed grid and returns
+  the better fit with a warning.
+- A warning when the fixed sr grid is too coarse for the posterior SD of
+  the latent variables (Bilodeau, Stringer and Tang 2026).
+- `options(jaba.inner_rule = "stroud7")`: degree-7 spherical rule for units
+  of 3 to 6 dimensions (opt-in).
+- Nested quadrature for three-level models in `jaba_casewise()` and
+  `weights =`, with posterior moments.
+
+## ELGM
+
+- The outer grid depends on the number of outer parameters: product k = 5
+  up to 3, product k = 3 up to 6, a sparse grid beyond (nested
+  Genz-Keister rule).
+- New checks in `$checks` and `print()`: tail probe along each parameter
+  (`tail_ratio`), sensitivity of the grid to the parameter order, grid minus
+  importance-sampling estimate in IS standard errors, Newton decrement at
+  the mode, and the classification of a Hessian that is not positive
+  definite (saddle, flat or noise).
+- `quantiles = "marginal"` uses re-adapted marginals, and quantiles come
+  from a CDF that ends at 1.
+- New `jaba_elgm(control = list(laplace_is = 400))`: corrects the Laplace
+  layer by importance sampling (draws from its Gaussian, shifted block by
+  block), at the mode and one SD either side along each outer parameter, and
+  adds the fitted quadratic to the log posterior at every grid point. Needs
+  the structured Laplace layer; off by default. With 1000 persons and 30
+  random item parameters the bias of the mean of log sigma_a falls from 0.18
+  to 0.04-0.05 posterior SDs (three seeds; reference by MCMC).
+
+## Convergence and inference
+
+- The Newton decrement (distance to the optimum in joint SEs) is the
+  common stopping rule. A fit that `nlminb()` does not report as converged
+  is accepted when it is within 0.001 joint SEs, after up to three Newton
+  steps.
+- One last Newton step with the Hessian already at hand. `jaba_elgm()`
+  takes it at the outer mode every time. `jaba_ml()` takes it when
+  `nlminb()` does not report convergence. The step is kept when the Newton
+  decrement falls, not when the objective falls, because on a flat
+  objective the change in the objective is at rounding level. Small 2PL
+  ELGM: decrement 2.45e-5 to 2.27e-10. `$checks$newton_decrement` reports
+  the decrement after the step.
+- `summary()` flags parameters whose Wald interval is too narrow
+  (`attr(, "wald_ratio")`).
+- `jaba_casewise()` adds the Kass and Steffey (1989) term
+  (`post_sd_total`, `outer_share`) and latent moment checks. Scores are
+  computed by two reverse passes (2PL, 1000 persons: 28.5 s to 6.3 s).
+- MCMC: Monte Carlo SEs by binned batch means, log-posterior checks, and
+  spread starting values for `jaba_stan()`.
+
+## Speed and robustness
+
+- `vcov()` and `summary()` no longer build an AD Hessian over grid sums of
+  3 or more dimensions (it ran out of memory), and probe log-scale edges
+  only where the curvature allows one (2PL: 15 s to 0.1 s).
+- Per-unit scores and the Kass-Steffey term (`jaba_casewise()`, `jaba_ipcr()`,
+  `cut(se = "sandwich")`) use a sparse Jacobian: each unit's output is swept
+  over its own part of the tape only. MNLFA with 1000 persons and 60
+  parameters: `jaba_casewise()` 10.7 s to 5.0 s, same values to 1e-13.
+- TMB internals are reached only through accessors, and the functions
+  that evaluate the objective at many points restore TMB's state on exit.
+- The structured Laplace layer no longer keeps its tapes after the fit is
+  removed. The readers passed to `RTMB::DataEval()` could reach the tapes
+  through their environment, a cycle that R's garbage collector cannot
+  break, so every object built in a session stayed in memory (TPPCM
+  400 x 10: 0.55 GB more per object; now flat over five build-and-drop
+  cycles). This mattered most in simulations that fit many data sets in
+  one R process.
+- When TMB fails while building the sparse Hessian of a Laplace layer (for
+  example out of memory), the objective quietly becomes `NaN` and RTMB's
+  tape is left recording, so later matrix assignments in the session turn
+  into AD values. `jaba_ml()` and the other fits now stop with an error that
+  says so and suggests `laplace_engine = "louis"`, instead of failing later
+  with an unrelated message.
+- Generated quantities no longer enter the objective. A Markov chain of
+  classes is refused with the reason.
+
 # jaba 0.6.1 (2026-12-05)
 
 - `jaba_ml()` and the other ML fits were slower in 0.6.0: the rerun of `nlminb()` with

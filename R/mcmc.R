@@ -242,7 +242,7 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   t0 <- proc.time()[["elapsed"]]
   models <- lapply(seq_len(nrow(grid)), \(r) {
     data_r <- utils::modifyList(data, as.list(grid[r, , drop = FALSE]))
-    jaba(code, data = data_r, constants = constants, inits = inits_cont, bayes = TRUE, ...)
+    jaba_build_code(code, data = data_r, constants = constants, inits = inits_cont, bayes = TRUE, ...)
   })
   sec_build <- proc.time()[["elapsed"]] - t0
   par_names <- names(models[[1]]$obj$par)

@@ -4,7 +4,9 @@ Mplus 8.8 (Linux) ships its User's Guide examples (`Examples/usersguide`, 235 in
 with data). We ran a representative example of each model family in Mplus, then wrote the same
 model in BUGS and fitted it with jaba. This page lists what matched, what jaba cannot do, and
 how long each took. It is a record of one run, not a rendered tutorial: it needs a licensed
-Mplus. The scripts that wrote the BUGS models are summarized at the end.
+Mplus. The scripts that wrote the BUGS models are summarized at the end. The run used jaba's BUGS
+front end, which moved to the separate package [jabaBugs](https://github.com/jiewenTsai/jabaBugs) in
+0.7.0.
 
 Settings:
 
