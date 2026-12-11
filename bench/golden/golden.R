@@ -30,8 +30,8 @@ GoldenReporter <- R6::R6Class("GoldenReporter", inherit = testthat::Reporter, pu
   }
 ))
 
-# jaba() 包一層：照常建模，再在兩個點求目標函數。建模失敗（測試預期的錯誤）照常丟出
-orig_jaba <- get("jaba", envir = asNamespace("jaba"))
+# jaba_build_code() 包一層（jaba() 和內部的重建都經過它）：照常建模，再在兩個點求目標函數。建模失敗（測試預期的錯誤）照常丟出
+orig_jaba <- get("jaba_build_code", envir = asNamespace("jaba"))
 probe <- function(obj) {
   p0 <- obj$par
   f0 <- tryCatch(as.numeric(obj$fn(p0)), error = function(e) NA_real_)
@@ -62,11 +62,11 @@ wrapped <- function(...) {
 }
 # load_all() 把匯出的函數複製到搜尋路徑上的 package:jaba；測試從那裡呼叫，命名空間裡的內部呼叫從命名空間
 set_jaba <- function(f) {
-  assignInNamespace("jaba", f, "jaba")
+  assignInNamespace("jaba_build_code", f, "jaba")
   pkg_env <- as.environment("package:jaba")
-  unlockBinding("jaba", pkg_env)
-  assign("jaba", f, envir = pkg_env)
-  lockBinding("jaba", pkg_env)
+  unlockBinding("jaba_build_code", pkg_env)
+  assign("jaba_build_code", f, envir = pkg_env)
+  lockBinding("jaba_build_code", pkg_env)
 }
 set_jaba(wrapped)
 t0 <- proc.time()[["elapsed"]]
@@ -114,9 +114,13 @@ if (mode == "record") {
   cat("written", golden_file, "\n")
 } else {
   ref <- utils::read.csv(golden_file)
+  ref$in_ref <- TRUE
+  cur$in_now <- TRUE
   m <- merge(ref, cur, by = c("file", "test", "call"), suffixes = c("_ref", "_now"), all = TRUE)
+  # NA 對 NA（兩邊都在 probe 失敗，例如 cut 的模式沒有單一目標函數）算相同；只有一邊有這一列算不同
   rel <- function(a, b) ifelse(is.na(a) & is.na(b), 0, abs(a - b) / pmax(1, abs(a)))
-  m$bad <- is.na(m$n_par_ref) | is.na(m$n_par_now) | m$n_par_ref != m$n_par_now |
+  same_n <- function(a, b) (is.na(a) & is.na(b)) | (!is.na(a) & !is.na(b) & a == b)
+  m$bad <- is.na(m$in_ref) | is.na(m$in_now) | !same_n(m$n_par_ref, m$n_par_now) |
     rel(m$fn_start_ref, m$fn_start_now) > 1e-8 | rel(m$fn_moved_ref, m$fn_moved_now) > 1e-8
   m$bad[is.na(m$bad)] <- TRUE
   cat(sprintf("compared %d models: %d differ\n", nrow(m), sum(m$bad)))

@@ -152,6 +152,15 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       # 設限的 dinterval 宣告另外處理（censor_lines()）
       if (single && identical(d$dist, "dinterval")) next
       gids <- decl_gids(k)
+      # 單位編號 0 的觀測列不算（louis 用共用格點時，相同的列只留一個代表，見 louis_dedup()）。
+      # 只有向量化的宣告能去掉列
+      dropped <- FALSE
+      if (unit_mode && !blk && d$type == "stoch" && length(gids) > 0) {
+        keep <- unit_gid[gids] != 0
+        dropped <- !all(keep)
+        gids <- gids[keep]
+        if (length(gids) == 0) next
+      }
       if (single && length(gids) == 0) next
       acc <- if (blk) "grp_vec" else if (unit_mode) "unit_vec" else "ll"
       g_name <- sprintf(if (!blk && unit_mode) ".U%d" else ".G%d", k)
@@ -172,6 +181,7 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
       parts_vec <- all(vapply(value_parts, expr_vectorizable, logical(1))) &&
         expr_vectorizable(d$lhs)
       vec_ok <- single && (!is_dcat || !is.null(dcat_dens)) && parts_vec
+      if (dropped && !vec_ok) stop("rows can be left out only in vectorized declarations", call. = FALSE)
       # 自我遞迴的決定性宣告（例如沿類別累加的 eta[p, i, k] <- eta[p, i, k - 1] + ...）：
       # 依相依深度分層，同一層的列互不相依，一層一行向量化。層數多（例如長時間序列）時仍逐列
       lev_plan <- NULL

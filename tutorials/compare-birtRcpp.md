@@ -2,9 +2,9 @@
 
 
 This tutorial fits the hierarchical model of van der Linden (2007) for
-item responses and response times twice: with **birtRcpp** (`ecm()`,
-marginal ML by an ECM algorithm in C++) and with **jaba** (a BUGS model
-on the RTMB engine).
+item responses and response times twice: with birtRcpp (`ecm()`,
+marginal ML by an ECM algorithm in C++) and with jaba (a model in jaba’s
+embedded syntax on the RTMB engine).
 
 ## Model and data
 
@@ -64,54 +64,46 @@ c(logLik = logLik(fit_ecm$value))
 
 ## jaba
 
-The same model in BUGS. Speed is written given ability, as in the
-equations above.
+The same model in jaba’s embedded syntax. Speed is written given
+ability, as in the equations above. The data are in long format, one row
+per person and item.
 
 ``` r
-code <- quote({
-  for (p in 1:P) {
-    theta[p] ~ dnorm(0, sd = 1)
-    speed[p] ~ dnorm(c_speed * theta[p], var = v_speed)
-    for (i in 1:J) {
-      y[p, i] ~ dbern(ilogit(a[i] * (theta[p] - b[i])))
-      log_t[p, i] ~ dnorm(lambda[i] - speed[p], var = sigma2[i])
-    }
-  }
-  for (i in 1:J) {
-    a[i] ~ dlnorm(0, sdlog = 1)
-    b[i] ~ dnorm(0, sd = 3)
-    lambda[i] ~ dnorm(0, sd = 10)
-    sigma2[i] ~ dgamma(1, 1)
-  }
-  c_speed ~ dnorm(0, sd = 1)
-  v_speed ~ dgamma(1, 1)
+y <- as.matrix(raw[, paste0("q", 1:10)])
+log_t <- log(as.matrix(raw[, paste0("q", 1:10, "_sec")]))
+n <- nrow(y)
+n_item <- ncol(y)
+long <- list(y = as.vector(y), log_t = as.vector(log_t), person = rep(seq_len(n), times = n_item),
+  item = rep(seq_len(n_item), each = n), n = n, n_item = n_item)
+rt_model <- jaba_model({
+  a ~ lognormal(0, 1, dim = n_item)
+  b ~ normal(0, 3, dim = n_item)
+  lambda ~ normal(0, 10, dim = n_item)
+  sigma2 ~ gamma(1, 1, dim = n_item)
+  c_speed ~ normal(0, 1)
+  v_speed ~ gamma(1, 1)
+  theta ~ normal(0, 1, dim = n) |> grid()
+  speed ~ normal(c_speed * theta, sqrt(v_speed), dim = n) |> laplace()
+  y ~ bernoulli(logit = a[item] * (theta[person] - b[item]))
+  log_t ~ normal(lambda[item] - speed[person], sqrt(sigma2[item]))
 })
 ```
 
 The layers:
 
-- Item parameters, `c_speed` and `v_speed` are outer parameters
-  (`fixed`). `a`, `sigma2` and `v_speed` are estimated on the log scale
-  (`log_par`), so they stay positive.
-- Ability `theta` is integrated over a grid (`sr`). A person has only 10
-  binary responses, so a Laplace approximation of ability would be
-  biased.
-- Speed is integrated by Laplace (`random`). Given ability, the log
-  times are linear and Gaussian in speed, so Laplace is exact here.
+- Item parameters, `c_speed` and `v_speed` have no pipe, so they are
+  estimated by ML. `a`, `sigma2` and `v_speed` are positive, so jaba
+  estimates them on the log scale.
+- Ability `theta` is summed over a fixed grid (`|> grid()`). A person
+  has only 10 binary responses, so a Laplace approximation of ability
+  would be biased.
+- Speed is integrated by Laplace (`|> laplace()`). Given ability, the
+  log times are linear and Gaussian in speed, so Laplace is exact here.
 
 ``` r
-y <- as.matrix(raw[, paste0("q", 1:10)])
-log_t <- log(as.matrix(raw[, paste0("q", 1:10, "_sec")]))
-build <- timed(jaba(code,
-  constants = list(P = nrow(y), J = ncol(y)),
-  data = list(y = y, log_t = log_t),
+fit <- timed(jaba(rt_model, data = long, method = "ml",
   inits = list(a = rep(1, 10), b = rep(0, 10), lambda = colMeans(log_t),
-    sigma2 = rep(0.3, 10), c_speed = 0, v_speed = 0.1),
-  fixed = c("a", "b", "lambda", "sigma2", "c_speed", "v_speed"),
-  log_par = c("a", "sigma2", "v_speed"),
-  sr = "theta",
-  random = "speed"))
-fit <- timed(jaba_ml(build$value))
+    sigma2 = rep(0.3, 10), c_speed = 0, v_speed = 0.1)))
 se <- timed(summary(fit$value))
 c(logLik = -fit$value$nll)
 ```
@@ -156,35 +148,33 @@ Time in seconds:
 
 ``` r
 timing <- data.frame(
-  step = c("build", "estimate", "standard errors", "total"),
-  birtRcpp_ecm = c(NA, fit_ecm$sec, NA, fit_ecm$sec),
-  jaba = c(build$sec, fit$sec, se$sec, build$sec + fit$sec + se$sec)
+  step = c("build and estimate", "standard errors", "total"),
+  birtRcpp_ecm = c(fit_ecm$sec, NA, fit_ecm$sec),
+  jaba = c(fit$sec, se$sec, fit$sec + se$sec)
 )
 knitr::kable(timing, digits = 2)
 ```
 
-| step            | birtRcpp_ecm |  jaba |
-|:----------------|-------------:|------:|
-| build           |           NA |  2.65 |
-| estimate        |         0.42 |  7.28 |
-| standard errors |           NA |  5.92 |
-| total           |         0.42 | 15.85 |
+| step               | birtRcpp_ecm |  jaba |
+|:-------------------|-------------:|------:|
+| build and estimate |         0.37 | 13.12 |
+| standard errors    |           NA |  4.45 |
+| total              |         0.37 | 17.56 |
 
 `ecm()` computes its standard errors (Louis) inside the fit, so its time
 includes them.
 
 ## What to take away
 
-- **Same likelihood.** The two log-likelihoods agree to 1e-3, and the
-  item estimates and SEs differ by less than 5e-5.
-- **birtRcpp is much faster** (about 0.4 seconds against 16). Its ECM is
-  written for this model family in C++, with closed-form updates. jaba
-  is general: an `sr` grid with a Laplace layer inside every grid point,
-  and a numerical outer Hessian (TMB has no Hessian for the Laplace
-  approximation).
-- **Where jaba helps.** Changing the model is a BUGS edit: a
-  cross-loading (`lambda[i] - speed[p] - rho[i] * theta[p]`), a
+- Same likelihood. The two log-likelihoods agree to 1e-3, and the item
+  estimates and SEs differ by less than 5e-5.
+- birtRcpp is much faster (0.4 seconds against 17.6 in this render). Its
+  ECM is written for this model family in C++, with closed-form updates.
+  jaba is general: a grid over ability with a Laplace layer inside every
+  grid point, and a numerical outer Hessian for the standard errors.
+- Where jaba helps. Changing the model is a one-line edit: a
+  cross-loading
+  (`lambda[item] - speed[person] - rho[item] * theta[person]`), a
   covariate on speed, or a different response-time distribution
-  (`dlnorm`, `dgamma` on $t$). The quantile models of birtRcpp
-  (asymmetric Laplace) have no BUGS density and are not available in
-  jaba.
+  (`lognormal()` or `gamma()` on $t$). The quantile models of birtRcpp
+  (asymmetric Laplace) have no density in jaba and are not available.

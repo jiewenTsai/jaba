@@ -17,7 +17,7 @@ Invisibly, the names registered.
 \description{
 Distributions are log-density functions whose argument names follow nimble's
 standardized parameter names (for example \code{dnorm(x, mean, sd)}), returning an
-elementwise vector. In the BUGS code, the arguments after \code{x} are the
+elementwise vector. In the model, the arguments after \code{x} are the
 positional parameters, in order. Deterministic functions must be AD-safe.
 }
 \details{

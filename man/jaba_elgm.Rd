@@ -21,10 +21,11 @@ jaba_elgm(
 }
 \arguments{
 \item{model}{A model from \code{jaba()}. If it was built with \code{bayes = FALSE},
-it is rebuilt with \code{bayes = TRUE} (a message says so). Or BUGS code: the
-model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
+it is rebuilt with \code{bayes = TRUE} (a message says so). Or a model from
+\code{\link[=jaba_model]{jaba_model()}}: it is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 
-\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} comes from
+\code{\link[=jaba_model]{jaba_model()}}.}
 
 \item{k}{Quadrature points per dimension (product grid) or level (sparse
 grid). By default 5 for up to 3 outer parameters and 3 for more (product
@@ -37,7 +38,10 @@ grid beyond (with a message).}
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
 
-\item{control}{Extra \code{nlminb()} settings for finding the mode.}
+\item{control}{Extra \code{nlminb()} settings for finding the mode, and jaba's
+own options: \code{laplace_engine} and \code{louis_max_block} (see \code{\link[=jaba_ml]{jaba_ml()}}),
+and \code{laplace_is}, the number of importance-sampling draws for correcting
+the Laplace layer (default 0, no correction; see Details).}
 
 \item{max_points}{Refuse grids with more points than this.}
 
@@ -81,7 +85,23 @@ more than 0.1 (and 3 SE), use a larger \code{k} or check with \code{jaba_mcmc()}
 With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
 catches differences of about 0.15 or more; smaller grid errors (0.06 for a
 2PL with 16 outer parameters) need more draws.
-The draws use a fixed seed and leave the random-number state unchanged.}
+The draws use a fixed seed and leave the random-number state unchanged.
+
+With a dense Laplace layer of many dimensions (for example random item
+parameters with \code{theta} by \code{quadrature()}), the Laplace approximation
+can shift the posterior of the outer parameters, typically the SD of the
+random effects. \code{control = list(laplace_is = 400)} corrects it by
+importance sampling (Kuk, 1999; Skaug and Fournier, 2006): at the mode and
+one posterior SD either side along each outer parameter, the error of the
+Laplace approximation is estimated with \code{laplace_is} draws from the
+Gaussian of the Laplace layer, shifted block by block towards the exact
+conditional mean. A quadratic in the outer parameters fitted to these
+2d + 1 values is added to the log posterior at every grid point. The
+constant is left out of \verb{$log_ml}, because it varies more between seeds
+than the slope does. It needs the structured Laplace layer
+(\code{laplace_engine = "louis"}). \verb{$checks$laplace_is} reports the slope,
+the curvature, how far the correction moves the mode (in posterior SDs)
+and the smallest effective sample size per draw.}
 
 \item{sir_draws}{Number of importance-sampling draws for
 \code{quantiles = "sir"}.}
@@ -114,7 +134,7 @@ and gives them no posterior SD.
 \item \code{k > 1} with the product grid has \code{k^d} points for \code{d} outer parameters,
 so it suits small \code{d}. Its error falls in steps: k = 2 and 3 are in the
 same rate class as k = 1 (rate class floor((k + 2) / 3); Bilodeau,
-Stringer and Tang, 2026), with a smaller constant; k = 4 to 6 are one
+Stringer and Tang, 2024), with a smaller constant; k = 4 to 6 are one
 class better. So compare k = 3 with k = 5, not with k = 4. INLA's CCD
 design is also in the class of k = 1 to 3.
 \item \code{grid = "sparse"} uses a Smolyak sparse grid of level \code{k} from mvQuad,

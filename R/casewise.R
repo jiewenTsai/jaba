@@ -409,12 +409,24 @@ unit_scores <- function(g, par, post) {
 # 逐單位的輸出（m = 單位數）時成本隨單位數平方成長。m > p 時改用兩次反向：
 #   G(v) = ∇_θ Σ_i v_i f_i(θ) = J' v 對 v 是線性的，所以 G 對 v 的 Jacobian 就是 J'，只要 p 次掃描
 #   （G 的磁帶約為 f 的 3 倍）。2PL 1000 人：score 12.7 秒 → 1.6 秒，差 1e-15
+# 更快的是稀疏 Jacobian（sparse = TRUE，預設）：逐單位的輸出 f_i 只讀單位 i 的資料，TMBad 的 jacfun(sparse = TRUE)
+# 對每個輸出只掃它的相依子圖，總成本約為一條 f 的磁帶加上相依分析，和外層參數個數 p 無關。
+# MNLFA 1000 人 × 60 參數：score 4.27 秒 → 1.26 秒，差 7e-16（#56，2026-12-07）。
+# 輸出共用一大段計算時（每個單位都讀同一個大矩陣的分解），共用的部分每個輸出掃一次，可能反而慢；
+# 稀疏版失敗時退回兩次反向
 # f 可以是 R 函數或磁帶（MakeTape 的結果可以在另一個 MakeTape 裡呼叫）
-wide_jacobian <- function(f, par, n_out = NULL) {
+wide_jacobian <- function(f, par, n_out = NULL, sparse = TRUE) {
   par0 <- as.numeric(par)
   n_par <- length(par0)
   if (is.null(n_out)) n_out <- length(f(par0))
   if (n_out <= n_par) return(RTMB::MakeTape(function(th) f(th), par0)$jacobian(par0))
+  if (sparse) {
+    jac <- tryCatch({
+      jf <- RTMB::MakeTape(function(th) f(th), par0)$jacfun(sparse = TRUE)
+      as.matrix(jf(par0))
+    }, error = function(e) NULL)
+    if (!is.null(jac) && identical(dim(jac), c(as.integer(n_out), n_par))) return(unname(jac))
+  }
   # 輸入順序 (v, θ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
   tape_v <- RTMB::MakeTape(function(z) sum(z[seq_len(n_out)] * f(z[n_out + seq_len(n_par)])), c(rep(0, n_out), par0))
   grad_v <- tape_v$jacfun()
@@ -798,6 +810,9 @@ adaptive_obj <- function(model, par, q) {
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
   mode <- lp[rnd][pos]
   h_sr <- hess[pos, pos]
+  # 結構化 Laplace（R/louis.R）：control$laplace_engine 與 louis_max_block，見 louis_dispatch()
+  lo <- louis_dispatch(model, par, q, lap, lp, hess, start, pos, mode)
+  if (!is.null(lo)) return(lo)
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
   }
@@ -1137,6 +1152,16 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從 adaptive 的配適結果重新開始（jaba_ml(fit$model, start = fit$par)）：fit$model$obj 是求積的目標函數，
   # 換回建模時的 Laplace 目標函數（每輪的中心要用它的眾數與曲率）
   if (!is.null(model$laplace_obj)) model$obj <- model$laplace_obj
+  # Laplace 層的引擎（R/louis.R）：control 有給就換，沒給沿用模式上記的（從 fit$model 重新估計時）
+  lc <- louis_control(control)
+  if (!is.null(control$laplace_engine) || is.null(model$laplace_engine)) model$laplace_engine <- lc$engine
+  if (!is.null(control$louis_max_block) || is.null(model$louis_max_block)) model$louis_max_block <- lc$max_block
+  if (!is.null(control$backend) || is.null(model$louis_backend)) model$louis_backend <- lc$backend
+  # anvl：編譯好的核心在 model$anvl_cache（環境），這次配適裡重建物件（2q 檢查、重估）與之後的 refit 共用
+  if (model$louis_backend == "anvl") {
+    anvl_check_model(model, list(backend = "anvl", laplace_engine = model$laplace_engine))
+    if (!is.environment(model$anvl_cache)) model$anvl_cache <- new.env(parent = emptyenv())
+  }
   base <- model
   base$sr_adaptive <- NULL
   # 讓 jaba_ml() 跳過固定格點的檢查
@@ -1165,9 +1190,14 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   choice <- quad_tape_choice(model, model$sr_adaptive)
   model$quad_tape <- choice$tape
   mem_gb <- choice$gb
+  # louis：同一個點數的物件只建一次，之後每輪只換求積中心（動差中心，不重錄磁帶）。TMB 的物件每輪重建
+  obj_keep <- NULL
   for (r in seq_len(max_rounds)) {
     m_r <- base
-    m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
+    # 動差中心關掉時（options(jaba.louis_moments = FALSE)）中心要靠重建物件換到新的聯合眾數，不重用
+    reuse <- r > 1 && !is.null(obj_keep) && identical(obj_keep$q_req, model$sr_adaptive) &&
+      !isFALSE(getOption("jaba.louis_moments"))
+    m_r$obj <- if (reuse) obj_keep else adaptive_obj(model, fit$par, model$sr_adaptive)
     if (r == 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 起始值下各單位的眾數或曲率壞掉（求積的目標函數是 NaN）：先用 Laplace 估一次，從那裡開始求積
       lap_fit <- tryCatch(suppressWarnings(jaba_ml(base, start = fit$par, control = control)),
@@ -1178,6 +1208,19 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
         m_r$obj <- adaptive_obj(model, fit$par, model$sr_adaptive)
       }
     }
+    # louis：使用者沒給起點時，先把超參數配到起點的內層眾數上（hyper_fit()），目標函數變小才換。
+    # TPPCM 隨機題目 400 × 10：內層求解 141 次降到約一半（E37）
+    if (r == 1 && is.null(start) && !is.null(m_r$obj$hyper_fit)) {
+      f0 <- tryCatch(as.numeric(m_r$obj$fn(fit$par)), error = function(e) NA_real_)
+      p1 <- m_r$obj$hyper_fit(fit$par, model$lower %||% -Inf, model$upper %||% Inf)
+      f1 <- if (is.null(p1)) NA_real_ else tryCatch(as.numeric(m_r$obj$fn(p1)), error = function(e) NA_real_)
+      if (isTRUE(f1 < f0)) fit$par <- p1
+    }
+    # louis：建物件時的中心是 (ψ, θ) 的聯合眾數，換成 ψ̂ 下的後驗動差（moment_centre()，L05）。
+    # 重用的物件先記下上一輪的中心：新中心下不能求值時換回去，「保留上一輪」才真的是上一輪的格點
+    saved_centre <- if (reuse) m_r$obj$centre()
+    louis_moments(m_r$obj, fit$par)
+    if (r == 1) fit$par <- louis_warmup(m_r$obj, fit$par, model$lower %||% -Inf, model$upper %||% Inf)
     if (r > 1 && !is.finite(check_start_objective(m_r, fit$par, "jaba_ml", stop_on_fail = FALSE))) {
       # 新中心下的求積目標函數在上一輪的估計值是 NaN：保留上一輪的結果
       # 常見原因是記憶體：新中心的 L 有非對角項時，SR 的磁帶可能大好幾倍（TMB 印出 std::bad_alloc 後回 NaN）
@@ -1191,6 +1234,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       } else {
         message(msg)
       }
+      if (!is.null(saved_centre)) m_r$obj$set_centre(saved_centre$mode, saved_centre$h)
       break
     }
     # 中間輪的格點中心還沒到位，-logLik 可能暫時是負的（實測第 4 輪 -39.5，最後一輪 206.79 和 glmer 相同）：
@@ -1198,6 +1242,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     fit <- withCallingHandlers(jaba_ml(m_r, start = fit$par, control = control), warning = function(w) {
       if (grepl("cannot be negative", conditionMessage(w))) invokeRestart("muffleWarning")
     })
+    if (!is.null(m_r$obj$moment_centre)) obj_keep <- m_r$obj
     ll_path[paste0("round", r)] <- -fit$nll
     par_path[[r]] <- fit$par
     if (abs(-fit$nll - prev) < max(tol, 1e-9 * abs(fit$nll))) {
@@ -1263,6 +1308,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
     if (dim_u > 1) {
       q_low <- max(2, ceiling(q / 2))
       obj_low <- tryCatch(adaptive_obj(model, fit$par, q_low), error = function(e) NULL)
+      if (!is.null(obj_low)) louis_moments(obj_low, fit$par)
       nll_low <- if (is.null(obj_low)) NA_real_ else tryCatch(as.numeric(obj_low$fn(fit$par)), error = function(e) NA_real_)
       se_low <- shift_se(obj_low)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low, shift_se = se_low)
@@ -1278,6 +1324,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       }
     } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
       obj_2q <- tryCatch(adaptive_obj(model, fit$par, 2 * q), error = function(e) NULL)
+      if (!is.null(obj_2q)) louis_moments(obj_2q, fit$par)
       nll_2q <- if (is.null(obj_2q)) NA_real_ else tryCatch(as.numeric(obj_2q$fn(fit$par)), error = function(e) NA_real_)
       se_2q <- shift_se(obj_2q)
       fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q, shift_se = se_2q)
@@ -1313,6 +1360,7 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   fit$adaptive_path <- ll_path
   fit$quad_memory_gb <- mem_gb
   fit$quad_tape <- model$quad_tape
+  fit$laplace_engine <- if (length(model$layers$random) == 0) NULL else if (is_louis(fit$model$obj)) "louis" else "tmb"
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
 }

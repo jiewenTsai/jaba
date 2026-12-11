@@ -32,6 +32,13 @@ test_that("2PL: one sr level of persons, items in the outer layer", {
   # q = 10：速率級 ⌊12 / 3⌋ = 4，m / n^5 = 60 / 3125
   expect_equal(st$asymptotics$rate, 4)
   expect_equal(st$asymptotics$ratio, 60 / 5^5)
+  # 保守的 m / n^r = 60 / 625 = 0.096，未超過 0.1：不印提醒
+  expect_equal(st$asymptotics$ratio_beta, 60 / 5^4)
+  out <- paste(capture.output(print(st)), collapse = "\n")
+  expect_match(out, "m / n_min^r = 0.096", fixed = TRUE)
+  expect_no_match(out, "rule of thumb", fixed = TRUE)
+  st$asymptotics$ratio_beta <- 0.2
+  expect_match(paste(capture.output(print(st)), collapse = "\n"), "rule of thumb", fixed = TRUE)
 })
 
 test_that("three-level model: students nested in schools", {

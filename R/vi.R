@@ -14,10 +14,10 @@
 #' gets its own `q_i(z) = N(m_i, L_i L_i')` with a full covariance, and the
 #' outer parameters are estimated together with all `m_i` and `L_i` by
 #' maximizing the evidence lower bound (ELBO). The likelihood is the one jaba
-#' generates from the BUGS code; nothing is written by hand.
+#' generates from the model; nothing is written by hand.
 #'
 #' The expectation over `q` is computed with nodes shared by all units, and
-#' each term of the model (each density in the BUGS code) gets the cheapest
+#' each term of the model (each density in the model) gets the cheapest
 #' rule that is exact enough for it. With `method = "gh"`:
 #' \itemize{
 #'   \item a term that uses one latent element `z_e` (an item loading on one
@@ -70,8 +70,9 @@
 #' can make each fit many times slower.
 #'
 #' @param model A model from [jaba()], a `jaba_fit` from [jaba_ml()] (its
-#'   model, with its estimates as the start), or BUGS code.
-#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
+#'   model, with its estimates as the start), or a model from [jaba_model()].
+#' @param data,... Data and other [jaba()] arguments when `model` comes from
+#'   [jaba_model()].
 #' @param method `"gh"` (Gauss–Hermite product nodes) or `"draws"` (fixed
 #'   standard-normal draws).
 #' @param q Gauss–Hermite points per dimension for `method = "gh"`.

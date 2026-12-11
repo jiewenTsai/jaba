@@ -18,7 +18,6 @@
 \description{
 For a \code{jaba_fit}, the estimates on the scale of \code{model$obj$par}, labelled
 with that scale (\code{log(a)} for \code{log_par}, \code{chol(S)} for \code{pd_par}); use
-\code{jaba_values()} for the original scale. blavaan models return
-\code{blavaan_estimates()}. For a \code{jaba_bayes}, the posterior means of the
+\code{jaba_values()} for the original scale. For a \code{jaba_bayes}, the posterior means of the
 summary table.
 }

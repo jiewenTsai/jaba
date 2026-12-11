@@ -1,21 +1,15 @@
-# 2PL：θ 用 SR 格點積掉，題目參數 ML；對照 mirt
+# 2PL：θ 用適應性求積積掉，題目參數 ML；對照 mirt
 library(jaba)
 y <- as.matrix(mirt::expand.table(mirt::LSAT7))
-code <- quote({
-  for (j in 1:J) {
-    a[j] ~ dlnorm(0, sdlog = 1)
-    b[j] ~ dnorm(0, sd = 2)
-  }
-  for (p in 1:P) {
-    theta[p] ~ dnorm(0, sd = 1)
-    for (j in 1:J) {
-      y[p, j] ~ dbern(ilogit(a[j] * (theta[p] - b[j])))
-    }
-  }
+dat <- list(y = as.vector(y), person = rep(seq_len(nrow(y)), ncol(y)), item = rep(seq_len(ncol(y)), each = nrow(y)),
+  n_person = nrow(y), n_item = ncol(y))
+model <- jaba_model({
+  a ~ lognormal(0, 1, dim = n_item)
+  b ~ normal(0, 2, dim = n_item)
+  theta ~ normal(0, 1, dim = n_person) |> quadrature()
+  y ~ bernoulli(logit = a[item] * (theta[person] - b[item]))
 })
-mod <- jaba(code, data = list(y = y), constants = list(P = nrow(y), J = ncol(y)),
-  inits = list(a = rep(1, 5), b = rep(0, 5), theta = rep(0, nrow(y))),
-  fixed = c("a", "b"), sr = "theta", log_par = "a", sr_grid = seq(-7, 7, 0.1))
+mod <- jaba(model, data = dat)
 mod
 fit <- jaba_ml(mod)
 fit

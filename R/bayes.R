@@ -252,6 +252,31 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
       hc$n_fixed), call. = FALSE)
   }
   hess <- -hc$h
+  # 最後補一步 Newton（converge.R 的 newton_polish()）：外層目標很平時 nlminb 只把眾數定到約 1e-5。
+  # Hessian 已經算好，只多一次 fn 與 gr；格點的中心與尺度用補完後的眾數
+  pol <- newton_polish(\(u) -prep_mode$ff$fn(u), \(u) -prep_mode$ff$gr(u), opt$par, hc$h)
+  if (pol$moved) {
+    opt$par <- pol$par
+    opt$objective <- pol$objective
+  }
+  # ψ 層 Laplace 的重要性抽樣修正（control$laplace_is，見 louis.R 的 laplace_is_correction()）：
+  # 二次式 c(u) 加到格點節點的 log 後驗；眾數與格點的位置、尺度不變
+  n_is <- louis_control(control)$n_is
+  lis <- NULL
+  if (n_is > 0 && !isTRUE(model$recentred$louis)) {
+    stop("jaba_elgm: control = list(laplace_is = ) needs the structured Laplace layer; this model uses TMB's ",
+      "(see laplace_engine in ?jaba_ml)", call. = FALSE)
+  }
+  if (n_is > 0 && k <= 1) {
+    warning("jaba_elgm: control$laplace_is has no effect with k = 1 (the grid is only the mode, where the ",
+      "correction is 0); use k = 3 or grid = \"sparse\"", call. = FALSE)
+  } else if (n_is > 0) {
+    lis <- laplace_is_correction(model, opt$par, -hess, tr, n_is, cores)
+    if (!is.null(lis)) {
+      fn_laplace <- prep$ff$fn
+      prep$ff$fn <- function(u) fn_laplace(u) + lis$c_fit(u)
+    }
+  }
   # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）：離眾數不到 1e-3 個聯合 SE
   # （Newton 減量，和參數尺度無關；以前用 max|gradient| < 1e-3）就不算失敗（E31）
   g_mode <- prep_mode$ff$gr(opt$par)
@@ -290,6 +315,7 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   }
   checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode, outer_labels(model))
   checks$hess_fixed <- hc$n_fixed
+  if (!is.null(lis)) checks$laplace_is <- lis[setdiff(names(lis), "c_fit")]
   # 順序敏感度（E47，見 elgm_checks.R）：格點不大時反轉參數順序再算一次 log p(y)
   if (d >= 2 && k > 1 && checks$n_nodes <= 500) {
     checks$order_change <- order_check(optres, k, basegrid, cores) - log_ml
@@ -685,13 +711,17 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
       paste(par_names[var_x < 0], collapse = ", ")), call. = FALSE)
   }
   sd_x <- ifelse(var_x < 0, NA_real_, sqrt(pmax(var_x, 0)))
+  # u → x 是單調的，但只有上界時 x = upper − exp(u) 是遞減：轉回後要排序，q025 才不會和 q975 對調
+  # （jaba.torch 研究組 2026-12-07 回報，normal(..., upper = 0) 這類只有上界的參數）
   q_mat <- t(vapply(seq_along(qu), \(j) {
-    vapply(qu[[j]], \(qq) {
+    q_x <- vapply(qu[[j]], \(qq) {
       if (!is.finite(qq)) return(NA_real_)
       u <- u_mode
       u[j] <- qq
       tr$to_x(u)[j]
     }, numeric(1))
+    if (all(is.finite(q_x))) q_x <- sort(q_x)
+    q_x
   }, numeric(3)))
   data.frame(par = par_names, mean = mean_x, sd = sd_x, q025 = q_mat[, 1], q500 = q_mat[, 2], q975 = q_mat[, 3],
     row.names = NULL)
@@ -926,6 +956,15 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   if (is.numeric(ck$order_change) && isTRUE(abs(ck$order_change) > (ck$is_se %||% 0.01))) {
     cat(sprintf(paste0("  note: reversing the order of the parameters changes log p(y) by %.3g (the grid is placed ",
       "by a Cholesky factor, so it depends on the order); use a larger k\n"), ck$order_change))
+  }
+  if (!is.null(ck$laplace_is)) {
+    li <- ck$laplace_is
+    cat(sprintf(paste0("  Laplace layer corrected by importance sampling (%d draws at %d points): the correction moves ",
+      "the mode by up to %.2g posterior SDs; smallest ESS/draws %.2f\n"), li$n_draw, 2L * length(li$slope) + 1L,
+      max(abs(li$shift_sd)), li$ess))
+    if (isTRUE(li$ess < 0.05)) {
+      cat("  note: the importance weights are very uneven, so the correction is noisy; use more draws (laplace_is)\n")
+    }
   }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {

@@ -194,18 +194,25 @@ structure_identification <- function(model, latent) {
 
 # 漸近量：外層維度 d；最低一層 sr 的單位數 m 與每單位資料筆數；適應性求積 q 點的速率級
 # r(q) = ⌊(q + 2) / 3⌋（Bilodeau et al. 2026：q = 1 是 Laplace，q = 2、3 同一級），
-# 以及 m / n_min^(r + 1)（Bilodeau 的條件是它要很小；doc2 E5 建議大於 0.1 時提醒加大 q）
+# 以及 m / n_min^(r + 1)（Bilodeau et al. 2026, Corollary 2：σ 與截距的額外誤差，以 SE 為單位約 √ratio）
+# 和較保守的 m / n_min^r（同一系理裡單位內變動的係數 β；題目參數比較像 β）。常數未知，所以不據此判定，
+# 只在 ratio_beta > 0.1 時提醒看 jaba_ml() 的點數檢查（$quad_check，q 對 2q），也就是該文 §3.3 建議的
+# 「加大 q 直到推論不變」。0.1 是經驗值，不是文獻值（job tmp q4/lit_gap_e5.md §2.4）
 structure_asymptotics <- function(model, levels) {
   d <- length(model$obj$par)
   sr_lv <- levels[levels$integration == "sr", , drop = FALSE]
   q <- if (isTRUE(is.numeric(model$sr_adaptive))) model$sr_adaptive else NA_real_
   if (nrow(sr_lv) == 0) {
-    return(list(d = d, m = NA_real_, n_min = NA_real_, n_median = NA_real_, q = q, rate = NA_real_, ratio = NA_real_))
+    return(list(d = d, m = NA_real_, n_min = NA_real_, n_median = NA_real_, q = q, rate = NA_real_, ratio = NA_real_,
+      ratio_beta = NA_real_))
   }
   low <- sr_lv[which.min(sr_lv$level), ]
   rate <- if (is.na(q)) NA_real_ else floor((q + 2) / 3)
-  ratio <- if (is.na(q) || low$n_obs_min <= 0) NA_real_ else low$n_units / low$n_obs_min^(rate + 1)
-  list(d = d, m = low$n_units, n_min = low$n_obs_min, n_median = low$n_obs_median, q = q, rate = rate, ratio = ratio)
+  no_ratio <- is.na(q) || low$n_obs_min <= 0
+  ratio <- if (no_ratio) NA_real_ else low$n_units / low$n_obs_min^(rate + 1)
+  ratio_beta <- if (no_ratio) NA_real_ else low$n_units / low$n_obs_min^rate
+  list(d = d, m = low$n_units, n_min = low$n_obs_min, n_median = low$n_obs_median, q = q, rate = rate, ratio = ratio,
+    ratio_beta = ratio_beta)
 }
 
 #' @export
@@ -225,8 +232,16 @@ print.jaba_structure <- function(x, ...) {
   cat(sprintf("  outer dimension d = %d", a$d))
   if (!is.na(a$m)) {
     cat(sprintf("; lowest sr level: %d units, %s to %s observations each", a$m, format(a$n_min), format(a$n_median)))
-    if (!is.na(a$ratio)) cat(sprintf("; q = %d (rate class %d), m / n_min^(r+1) = %.3g", a$q, a$rate, a$ratio))
+    if (!is.na(a$ratio)) {
+      cat(sprintf("; q = %d (rate class r = %d), m / n_min^(r+1) = %.3g, m / n_min^r = %.3g", a$q, a$rate, a$ratio,
+        a$ratio_beta))
+    }
   }
   cat("\n")
+  if (isTRUE(a$ratio_beta > 0.1)) {
+    cat(paste0("  many units for the observations per unit: the quadrature error may be of the order of the sampling ",
+      "error (Bilodeau, Stringer and Tang, 2026, Corollary 2; 0.1 is a rule of thumb, the constant is unknown). ",
+      "jaba_ml() compares q with 2q points ($quad_check); refit with more points if the estimate moves.\n"))
+  }
   invisible(x)
 }

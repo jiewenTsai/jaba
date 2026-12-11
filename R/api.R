@@ -1,7 +1,7 @@
 # 三個估計入口：jaba_ml()（在 jaba.R）、jaba_elgm()、jaba_mcmc()
 # 實作在 bayes.R（jaba_aghq、jaba_stan）與 mcmc.R（jaba_mh、jaba_gibbs），都不匯出
 
-# 一步完成：第一個引數是 BUGS 碼（而不是 jaba() 的模式）時，先用 data 與其餘引數建模
+# 一步完成：第一個引數是 jaba_model() 的模式描述（而不是 jaba() 建好的模式）時，先用 data 與其餘引數建模
 model_or_build <- function(model, data, args, caller, bayes = FALSE) {
   if (inherits(model, "jaba_model")) {
     if (!is.null(data) || length(args) > 0) {
@@ -50,7 +50,7 @@ as_bayes <- function(model, caller) {
   }
   message(caller, ": rebuilding the model with bayes = TRUE (adds the priors of `fixed`); to avoid this, ",
     "build it once with jaba(..., bayes = TRUE)")
-  do.call(jaba, c(model$input, list(bayes = TRUE)), quote = TRUE)
+  do.call(jaba_build_code, c(model$input, list(bayes = TRUE)), quote = TRUE)
 }
 
 # 貝氏外層的目標函數：sr_adaptive 的模式先找後驗眾數（逐輪更新求積中心），model$obj 是格點固定在眾數的
@@ -58,6 +58,7 @@ as_bayes <- function(model, caller) {
 # AGHQ 的節點、MH 的每一步與 SIR 的提案都用它求值（outer_ff()）。固定在眾數的格點離眾數遠時會失準。
 # 這樣 ML 與貝氏用同一種內層積分，不會改成 Laplace
 freeze_adaptive <- function(model, start = NULL, control = list()) {
+  anvl_check_model(model, control)
   if (is.null(model$sr_adaptive)) return(list(model = model, start = start))
   fit <- adaptive_ml(model, start = start, control = control)
   frozen <- fit$model
@@ -70,7 +71,12 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
     lap_model <- model
     lap_model$sr_units <- frozen$sr_units
     lap_model$quad_tape <- if (is.null(fit$quad_tape)) frozen$quad_tape else fit$quad_tape
-    frozen$recentred <- tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    # 結構化 Laplace 的物件：換求積中心就好，不另錄 TMB 磁帶（稠密的 Laplace 層錄起來很貴）
+    frozen$recentred <- if (is_louis(frozen$obj)) {
+      louis_recentred(lap_model, frozen$obj)
+    } else {
+      tryCatch(recentred_ff(lap_model, fit$par, q_used), error = function(e) NULL)
+    }
     frozen$quad_tape <- lap_model$quad_tape
   }
   list(model = frozen, start = fit$par)
@@ -85,10 +91,16 @@ refreeze_adaptive <- function(model, par) {
   lap_model$obj <- model$laplace_obj
   q <- model$sr_frozen
   new_obj <- tryCatch(adaptive_obj(lap_model, par, q), error = function(e) NULL)
+  # louis：中心換成 par 下的後驗動差（和 adaptive_ml()、louis_recentred() 相同）
+  if (!is.null(new_obj)) louis_moments(new_obj, par)
   if (is.null(new_obj) || !is.finite(as.numeric(new_obj$fn(par)))) return(NULL)
   model$obj <- new_obj
   if (!is.null(model$recentred)) {
-    rc <- tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    rc <- if (is_louis(new_obj)) {
+      louis_recentred(lap_model, new_obj)
+    } else {
+      tryCatch(recentred_ff(lap_model, par, q, inner = model$recentred$inner), error = function(e) NULL)
+    }
     if (is.null(rc)) return(NULL)
     model$recentred <- rc
   }
@@ -116,7 +128,7 @@ refreeze_adaptive <- function(model, par) {
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
 #'   so it suits small `d`. Its error falls in steps: k = 2 and 3 are in the
 #'   same rate class as k = 1 (rate class floor((k + 2) / 3); Bilodeau,
-#'   Stringer and Tang, 2026), with a smaller constant; k = 4 to 6 are one
+#'   Stringer and Tang, 2024), with a smaller constant; k = 4 to 6 are one
 #'   class better. So compare k = 3 with k = 5, not with k = 4. INLA's CCD
 #'   design is also in the class of k = 1 to 3.
 #' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad,
@@ -156,9 +168,10 @@ refreeze_adaptive <- function(model, par) {
 #' scale, with the posterior mean and SD of `v` itself. `$log_ml` is the log evidence log p(y), priors included.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
-#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
-#' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or a model from
+#'   [jaba_model()]: it is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data,... Data and other [jaba()] arguments when `model` comes from
+#'   [jaba_model()].
 #' @param k Quadrature points per dimension (product grid) or level (sparse
 #'   grid). By default 5 for up to 3 outer parameters and 3 for more (product
 #'   grid), 4 for the sparse grid (see Details).
@@ -167,7 +180,10 @@ refreeze_adaptive <- function(model, par) {
 #'   grid beyond (with a message).
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
-#' @param control Extra `nlminb()` settings for finding the mode.
+#' @param control Extra `nlminb()` settings for finding the mode, and jaba's
+#'   own options: `laplace_engine` and `louis_max_block` (see [jaba_ml()]),
+#'   and `laplace_is`, the number of importance-sampling draws for correcting
+#'   the Laplace layer (default 0, no correction; see Details).
 #' @param max_points Refuse grids with more points than this.
 #' @param quantiles How the 2.5%, 50% and 97.5% quantiles are found:
 #'   `"skew"`, `"marginal"` or `"sir"` (see Details).
@@ -210,6 +226,22 @@ refreeze_adaptive <- function(model, par) {
 #' catches differences of about 0.15 or more; smaller grid errors (0.06 for a
 #' 2PL with 16 outer parameters) need more draws.
 #' The draws use a fixed seed and leave the random-number state unchanged.
+#'
+#' With a dense Laplace layer of many dimensions (for example random item
+#' parameters with `theta` by `quadrature()`), the Laplace approximation
+#' can shift the posterior of the outer parameters, typically the SD of the
+#' random effects. `control = list(laplace_is = 400)` corrects it by
+#' importance sampling (Kuk, 1999; Skaug and Fournier, 2006): at the mode and
+#' one posterior SD either side along each outer parameter, the error of the
+#' Laplace approximation is estimated with `laplace_is` draws from the
+#' Gaussian of the Laplace layer, shifted block by block towards the exact
+#' conditional mean. A quadratic in the outer parameters fitted to these
+#' 2d + 1 values is added to the log posterior at every grid point. The
+#' constant is left out of `$log_ml`, because it varies more between seeds
+#' than the slope does. It needs the structured Laplace layer
+#' (`laplace_engine = "louis"`). `$checks$laplace_is` reports the slope,
+#' the curvature, how far the correction moves the mode (in posterior SDs)
+#' and the smallest effective sample size per draw.
 #'
 #' @return An object of class `jaba_bayes` with the summary (`$summary`), the
 #'   aghq object (`$quad`), the log evidence (`$log_ml`) and the checks
@@ -340,19 +372,19 @@ orig_scale_summary <- function(x) {
 #'   `laplace = TRUE` it stays Laplace-integrated. `sr` and `marginalize` are
 #'   always integrated inside the objective.
 #' * `method = "gibbs"` (chosen automatically when `gibbs` is given): for
-#'   discrete outer parameters such as a change point. Write them in the BUGS
-#'   code with their prior (`cp ~ dcat(pi[1:K])`), give a starting value in
+#'   discrete outer parameters such as a change point. Write them in the
+#'   model with their prior (`cp ~ dcat(pi[1:K])`), give a starting value in
 #'   `data` when calling `jaba()`, and list their possible values in `gibbs`.
 #'   One model is built per combination of values; each iteration draws every
 #'   discrete parameter from its exact conditional, then takes `mh_steps` MH
 #'   steps for the continuous ones. The number of models is the product of the
 #'   numbers of values, so keep it to a few discrete parameters. For a discrete
-#'   latent variable per person, use `marginalize` in `jaba()` instead.
+#'   latent variable per person, use `|> enumerate()` in [jaba_model()] instead.
 #'
 #' @param model A model from `jaba()`. If it was built with `bayes = FALSE`,
-#'   it is rebuilt with `bayes = TRUE` (a message says so). Or BUGS code: the
-#'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
-#' @param data Data when `model` is BUGS code.
+#'   it is rebuilt with `bayes = TRUE` (a message says so). Or a model from
+#'   [jaba_model()]: it is then built by `jaba(model, data, ..., bayes = TRUE)`.
+#' @param data Data when `model` comes from [jaba_model()].
 #' @param method `"mh"`, `"stan"` or `"gibbs"`.
 #' @param iter Total iterations per chain, warmup included. Default 6000 for
 #'   `"mh"` and `"gibbs"`, 2000 for `"stan"`.
@@ -369,8 +401,8 @@ orig_scale_summary <- function(x) {
 #' @param mh_steps For `"gibbs"`: MH steps for the continuous parameters per
 #'   iteration.
 #' @param max_models For `"gibbs"`: refuse more combinations than this.
-#' @param ... When `model` is BUGS code: other [jaba()] arguments (such as
-#'   `latent`). When `model` is built: for `"stan"`, further arguments for
+#' @param ... When `model` comes from [jaba_model()]: other [jaba()]
+#'   arguments. When `model` is built: for `"stan"`, further arguments for
 #'   `tmbstan()` (for example `cores`).
 #' @return An object of class `jaba_bayes` with the draws (`$draws`, on the
 #'   scale of `model$obj$par`) and a summary with effective sample sizes. For
@@ -397,6 +429,12 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     if (is.null(iter)) iter <- 2000
     if (is.null(warmup)) warmup <- floor(iter / 2)
     model <- as_bayes(model, "jaba_mcmc")
+    # tmbstan 要 TMB 的磁帶：Laplace 層一律用 TMB（R/louis.R 的物件不能給 tmbstan）
+    if (identical(control$laplace_engine, "louis") || identical(control$backend, "anvl")) {
+      stop("jaba_mcmc: method = \"stan\" needs TMB's tape; laplace_engine = \"louis\" and backend = \"anvl\" ",
+        "cannot be used with it", call. = FALSE)
+    }
+    control$laplace_engine <- "tmb"
     fz <- freeze_adaptive(model, control = control)
     model <- fz$model
     # 格點固定在 u 尺度的眾數（tmbstan 在無界尺度上抽樣），不是原尺度的眾數

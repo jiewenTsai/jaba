@@ -16,11 +16,12 @@ jaba_ml(
 )
 }
 \arguments{
-\item{model}{A \code{jaba_model}, or BUGS code (then the model is built by
-\code{jaba(model, data, ...)} first, so \code{jaba_ml(code, data, latent = "theta")}
-is one step).}
+\item{model}{A model from \code{\link[=jaba]{jaba()}}, or a model from \code{\link[=jaba_model]{jaba_model()}} (then it
+is built by \code{jaba(model, data, ...)} first, so \code{jaba_ml(spec, data)} is
+one step).}
 
-\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
+\item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} comes from
+\code{\link[=jaba_model]{jaba_model()}}.}
 
 \item{start}{Optional start vector for \code{model$obj$par}.}
 
@@ -45,7 +46,7 @@ default) whose centers are updated in rounds, and the standard errors are
 the sandwich \verb{H^\{-1\} (sum_b w_b^2 s_b s_b') H^\{-1\}} (\code{vcov()}; the
 model-based \code{H^{-1}} is in \verb{$cov_model}). Data that belong to no unit enter
 with weight 1. Level-1 weights (inside the integral) are written in the
-BUGS code with the zeros trick.}
+model with the zeros trick.}
 
 \item{n_starts}{Number of starting points. The first is \code{start} (or the
 model's starting values); the others perturb it at random (a fixed seed,
@@ -68,8 +69,8 @@ that the optimizer stepped back from), and for adaptive quadrature
 \code{adaptive_path} (log-likelihood per round), \code{rounds_settled},
 \code{quad_check} (the -logLik with other numbers of points, and \code{shift_se}:
 how many joint standard errors the estimate would move with them; above
-0.1 a one-dimensional fit is redone with twice the points) and
-\code{quad_tape};
+0.1 a one-dimensional fit is redone with twice the points),
+\code{quad_tape} and \code{laplace_engine} (\code{"louis"} or \code{"tmb"}, see below);
 for weights \code{cov} (sandwich) and \code{cov_model}; with \code{n_starts} the table
 \code{starts}.
 }
@@ -83,4 +84,44 @@ that would not fit in memory and the model has no Laplace layer, a
 memory-saving tape (one model evaluation recorded once and called at every
 point) is used instead; \code{options(jaba.quad_tape = "expand")} or
 \code{"atomic"} chooses it yourself (default \code{"auto"}).
+
+With adaptive quadrature and a Laplace layer, \code{control} also takes two
+settings of jaba's own (they are not passed to \code{nlminb()}):
+\code{laplace_engine} is \code{"auto"} (default), \code{"tmb"} or \code{"louis"}, and
+\code{louis_max_block} (default 12). \code{"louis"} integrates the Laplace layer
+with a structured Laplace approximation: the Hessian of the Laplace
+variables, after the quadrature variables are integrated out, comes from
+Louis' (1982) identity applied to the quadrature mixture, and the gradient
+from the adjoint method (Margossian et al., 2020), using per-row first,
+second and third derivatives on blocks of at most \code{louis_max_block}
+elements. It gives the same objective and gradient as TMB to rounding,
+without TMB's Hessian tape, which grows with the square of the number of
+Laplace elements when every quadrature unit reaches all of them (item
+parameters as random effects, for example). It needs every data row to
+read one block of the Laplace variables, outer parameters inside those
+rows to belong to one block, and no \code{map} on the Laplace variables.
+\code{"auto"} uses it when the Laplace layer has at least 20 elements, is
+dense after the quadrature variables are integrated out, and meets these
+conditions; otherwise TMB. \code{jaba_mcmc(method = "stan")} always uses TMB.
+
+\code{backend} chooses what computes the core of \code{"louis"} (the per-row
+derivatives, the Louis Hessian and the adjoint gradient): \code{"rtmb"}
+(default) or \code{"anvl"}, which compiles it with XLA through the anvl
+package. anvl is optional: install it with \code{\link[=jaba_install_anvl]{jaba_install_anvl()}}.
+\code{"anvl"} implies \code{laplace_engine = "louis"}. It covers models with one
+quadrature variable, identity transforms, outer parameters outside the
+Laplace blocks, and the densities normal, \code{bernoulli(logit = )},
+\code{partial_credit()} and the categorical logit; other models stop with a
+message. Each number of quadrature points is compiled once per model
+(a few seconds to a minute), so it pays off for large models.
+}
+\references{
+Louis, T. A. (1982). Finding the observed information matrix when using the
+EM algorithm. \emph{Journal of the Royal Statistical Society: Series B}, 44,
+226--233. \doi{10.1111/j.2517-6161.1982.tb01203.x}
+
+Margossian, C. C., Vehtari, A., Simpson, D., & Agrawal, R. (2020).
+Hamiltonian Monte Carlo using an adjoint-differentiated Laplace
+approximation: Bayesian inference for latent Gaussian models and beyond.
+arXiv:2004.12550.
 }
