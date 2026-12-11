@@ -114,9 +114,27 @@ refreeze_adaptive <- function(model, par) {
 #'   not classical empirical Bayes, which treats the outer parameters as known
 #'   and gives them no posterior SD.
 #' * `k > 1` with the product grid has `k^d` points for `d` outer parameters,
-#'   so it suits small `d`.
-#' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad
-#'   (for `d = 30`, level 3 has 1,891 points instead of `3^30`).
+#'   so it suits small `d`. Its error falls in steps: k = 2 and 3 are in the
+#'   same rate class as k = 1 (rate class floor((k + 2) / 3); Bilodeau,
+#'   Stringer and Tang, 2026), with a smaller constant; k = 4 to 6 are one
+#'   class better. So compare k = 3 with k = 5, not with k = 4. INLA's CCD
+#'   design is also in the class of k = 1 to 3.
+#' * `grid = "sparse"` uses a Smolyak sparse grid of level `k` from mvQuad,
+#'   built from the nested Genz-Keister rule (`"nHe"`; Heiss and Winschel,
+#'   2008), whose weights are far less negative than those of the
+#'   Gauss-Hermite rule (`options(jaba.sparse_rule = "GHe")` restores the
+#'   old rule). Levels 2 and 3 are in the class of k = 1, level 4 in the
+#'   next one. For `d = 16`, level 3 has 513 points and level 4 has 5,057,
+#'   instead of `3^16`.
+#'
+#' The default depends on the number `d` of outer parameters: the product
+#' grid with k = 5 for `d <= 3`, with k = 3 for `d <= 6`, and the sparse grid
+#' of level 4 beyond (level 3 when level 4 would need more than 10,000
+#' points, from `d = 20`), with a message. In `bench/elgm` (in the
+#' source) the posterior SDs of these defaults were within 3 to 5% of the
+#' reference (eight schools, `d = 2`; a logistic GLMM, `d = 7`; a 2PL,
+#' `d = 16`), where the earlier defaults (k = 3, sparse Gauss-Hermite level 3)
+#' were 8 to 10% off.
 #'
 #' Means and SDs come from the grid nodes. Quantiles (`quantiles =`):
 #' `"skew"` (default) uses the grid's mean, SD and skewness of each parameter
@@ -128,9 +146,9 @@ refreeze_adaptive <- function(model, par) {
 #' size and the Pareto k.
 #'
 #' With many outer parameters the grid's SDs can be too small: for a 2PL with
-#' 16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8%
-#' below importance sampling (`bench/elgm` in the source). Means were within
-#' 0.03 SD. When intervals matter at large `d`, use `quantiles = "sir"`
+#' 16 outer parameters, the sparse grid of level 4 gave SDs about 4% (level 3:
+#' 6%) from importance sampling (`bench/elgm` in the source). Means were
+#' within 0.03 SD. When intervals matter at large `d`, use `quantiles = "sir"`
 #' (with `cores`) or `jaba_mcmc()`.
 #'
 #' The summary is on the scale of `model$obj$par`: `log_par` variables appear
@@ -142,10 +160,11 @@ refreeze_adaptive <- function(model, par) {
 #'   model is then built by `jaba(model, data, ..., bayes = TRUE)`.
 #' @param data,... Data and other [jaba()] arguments when `model` is BUGS code.
 #' @param k Quadrature points per dimension (product grid) or level (sparse
-#'   grid). Default 3.
+#'   grid). By default 5 for up to 3 outer parameters and 3 for more (product
+#'   grid), 4 for the sparse grid (see Details).
 #' @param grid `"product"` or `"sparse"`. When neither `k` nor `grid` is
-#'   given, the product grid is used up to 6 outer parameters (729 points) and
-#'   the sparse grid beyond (with a message).
+#'   given, the product grid is used up to 6 outer parameters and the sparse
+#'   grid beyond (with a message).
 #' @param start Optional start for `model$obj$par`; by default the posterior
 #'   mode from `jaba_ml()`.
 #' @param control Extra `nlminb()` settings for finding the mode.
@@ -166,15 +185,25 @@ refreeze_adaptive <- function(model, par) {
 #' quadrature of the latent variables is re-placed at the unconstrained mode
 #' before the grid is built.
 #'
-#' `$checks` (also printed) holds the largest gradient at the mode, the
-#' condition number of the scaled Hessian (large values mean a nearly
-#' unidentified combination of parameters), the number of grid points with a
-#' non-finite log posterior, and a separate estimate of log p(y) by importance
+#' `$checks` (also printed) holds the distance to the mode in joint standard
+#' errors (`newton_decrement`) and the largest gradient there; `hess_cond`,
+#' the ratio of the largest to the smallest eigenvalue of the Hessian scaled
+#' to unit diagonal (large values mean a nearly unidentified combination of
+#' parameters; the condition number in Skrondal and Rabe-Hesketh's sense is
+#' its square root, also printed); the number of grid points with a
+#' non-finite log posterior; `tail_ratio`, the drop of the log posterior 2 and
+#' 3 SDs either side of the mode along each parameter (the others at their
+#' conditional modes), divided by the Gaussian drop z^2 / 2, with the
+#' parameters outside 0.7 to 1.4 in `tail_flagged`; for grids of up to 500
+#' points with d >= 2, `order_change`, the change in log p(y) when the
+#' parameters are taken in reverse order (the grid is placed by a Cholesky
+#' factor, so it depends on the order; 0 for a Gaussian posterior); and a
+#' separate estimate of log p(y) by importance
 #' sampling: `check_draws` draws at the mode, scaled by the inverse Hessian,
 #' from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
 #' antithetic pairs. It reports the estimate, its SE, the
-#' difference from the grid (`$log_ml_change`) and the Pareto k of the weights
-#' (Vehtari et al., 2024). The estimate is reliable when k is below
+#' difference from the grid (`$log_ml_change`, printed also in SEs) and the
+#' Pareto k of the weights (Vehtari et al., 2024). The estimate is reliable when k is below
 #' `min(1 - 1 / log10(check_draws), 0.7)`. When the grid differs from it by
 #' more than 0.1 (and 3 SE), use a larger `k` or check with `jaba_mcmc()`.
 #' With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
@@ -201,12 +230,18 @@ jaba_elgm <- function(model, data = NULL, ..., k = NULL, grid = c("product", "sp
   model <- fz$model
   start <- fz$start
   d <- length(model$obj$par)
-  if (is.null(k)) k <- 3
-  # 預設：外層參數不多（3^d ≤ 729，d ≤ 6）用乘積格點；多的時候乘積格點會有上萬點，改用稀疏格點
-  if (auto_grid && k^d > 729) {
-    grid <- "sparse"
-    message(sprintf(paste0("jaba_elgm: %d parameters would need %s product-grid points; using a sparse grid ",
-      "(level %d) instead"), d, format(k^d, big.mark = ","), k))
+  # 預設（doc2 E5、E55；bench/elgm/rules.R）：d ≤ 3 用 k = 5 的乘積格點（eight schools 的 SD 誤差 3.1%，
+  # k = 3 是 8.9%）；d ≤ 6 用 k = 3（≤ 729 點）；d ≥ 7 用 nHe 稀疏格點 level 4（GLMM d = 7 的 SD 誤差 4.8%，
+  # GHe level 3 是 9.6%；2PL d = 16 是 4.3% 對 7.6%）。level 2、3 和 Laplace 同一速率級，所以取 4；
+  # 點數超過 1e4（d ≥ 20）時退回 level 3
+  if (auto_grid && d >= 7) grid <- "sparse"
+  if (is.null(k)) {
+    k <- if (grid == "sparse") 4 else if (d <= 3) 5 else 3
+    if (grid == "sparse" && sparse_size(d, 4, getOption("jaba.sparse_rule", "nHe")) > 1e4) k <- 3
+  }
+  if (auto_grid && grid == "sparse") {
+    message(sprintf(paste0("jaba_elgm: %d outer parameters; using a sparse grid (level %d, about %s points) instead of ",
+      "the product grid"), d, k, format(sparse_size(d, k, getOption("jaba.sparse_rule", "nHe")), big.mark = ",")))
   }
   if (grid == "product" && k^d > 1e4 && k^d <= max_points) {
     message(sprintf("jaba_elgm: %s grid points; this can take long (grid = \"sparse\" is much cheaper)",
@@ -391,21 +426,28 @@ jaba_mcmc <- function(model, data = NULL, ..., method = c("mh", "stan", "gibbs")
     names(st) <- names(model$obj$par)
     runs <- lapply(seq_len(chains), \(ch) jaba_mh(model, iter = iter, warmup = warmup, thin = thin, start = st,
       seed = seed + ch - 1, control = control, jitter = if (ch == 1) 0 else 2))
+    # u 尺度眾數的 log 後驗（find_mode 是對 −fn 最小化），lp_check() 的參照
+    lp_mode <- -mo$opt$objective
     if (chains == 1) {
       out <- runs[[1]]
+      out$lp_check <- lp_check(out$lp, NULL, lp_mode, length(st))
       out$summary_orig <- orig_scale_summary(out)
-      return(out)
+      return(mcmc_warnings(out))
     }
     out <- runs[[1]]
     out$draws <- do.call(rbind, lapply(runs, `[[`, "draws"))
     out$chain <- rep(seq_len(chains), vapply(runs, \(r) nrow(r$draws), integer(1)))
+    out$lp <- unlist(lapply(runs, `[[`, "lp"))
     out$accept <- vapply(runs, `[[`, numeric(1), "accept")
+    out$step <- vapply(runs, `[[`, numeric(1), "step")
+    out$n_inf <- vapply(runs, `[[`, numeric(1), "n_inf")
     out$sec <- sum(vapply(runs, `[[`, numeric(1), "sec"))
     out$method <- sprintf("random-walk MH, %d chains (acceptance %s)", chains,
       paste(sprintf("%.2f", out$accept), collapse = ", "))
     out$summary <- mcmc_summary(out$draws, out$chain)
+    out$lp_check <- lp_check(out$lp, out$chain, lp_mode, length(st))
     out$summary_orig <- orig_scale_summary(out)
-    return(out)
+    return(mcmc_warnings(out))
   }
   if (is.null(gibbs)) {
     stop("jaba_mcmc: method = \"gibbs\" needs `gibbs`, for example gibbs = list(cp = 1:20)", call. = FALSE)

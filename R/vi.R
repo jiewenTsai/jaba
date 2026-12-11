@@ -290,12 +290,12 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
     stop("jaba_vi: the model has no continuous latent variables (`random` or `sr`) to approximate", call. = FALSE)
   }
   obj <- model$obj
-  map <- obj$env$map
+  map <- eng_map(obj)
   if (any(latent %in% names(map))) {
     stop("jaba_vi: latent variables with `map` are not supported", call. = FALSE)
   }
   vi_names <- c("vi_m", "vi_logd", "vi_off")
-  base <- obj$env$parList(obj$par)
+  base <- eng_par_list(obj, obj$par)
   if (any(vi_names %in% names(base))) {
     stop("jaba_vi: the names vi_m, vi_logd and vi_off are used internally; rename those variables", call. = FALSE)
   }
@@ -307,7 +307,7 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
   d_max <- max(dims)
 
   # 起始值：在 psi0 下的 Laplace 眾數與每個單位 H^-1 的 Cholesky
-  st <- obj$env$parList(psi0)
+  st <- eng_par_list(obj, psi0)
   for (v in latent) st[[v]][is.na(st[[v]])] <- 0
   lap <- RTMB::MakeADFun(model$f, st, random = latent, map = map, silent = TRUE)
   val <- tryCatch(as.numeric(lap$fn(psi0)), error = function(e) NaN)
@@ -315,12 +315,12 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
     stop("jaba_vi: the Laplace approximation used for the starting values is not finite at the start; give ",
       "`start` (for example a jaba_ml() fit)", call. = FALSE)
   }
-  lp <- lap$env$last.par
-  mode_list <- lap$env$parList(psi0, lp)
+  lp <- eng_last_par(lap)
+  mode_list <- eng_par_list(lap, psi0, lp)
   mode <- unlist(lapply(latent, \(v) as.vector(mode_list[[v]])), use.names = FALSE)
-  rnd_names <- names(lp)[lap$env$random]
+  rnd_names <- names(lp)[eng_random_index(lap)]
   pos <- unlist(lapply(latent, \(v) which(rnd_names == v)))
-  hess <- lap$env$spHess(lp, random = TRUE)[pos, pos]
+  hess <- eng_inner_hessian(lap, lp)[pos, pos]
   if (length(mode) != k) stop("jaba_vi: internal error, latent elements and units do not match", call. = FALSE)
 
   elems <- split(seq_len(k), factor(elem_unit, levels = seq_len(ul$n_unit)))
@@ -419,7 +419,7 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
   # jaba_vi 沒有 Laplace 層，所以 TMB 把 atomic 當成稠密的也沒有關係
   at <- NULL
   if (identical(tape_kind, "atomic")) {
-    tmpl <- c(obj$env$parList(psi0)[outer_vars], st[latent])
+    tmpl <- c(eng_par_list(obj, psi0)[outer_vars], st[latent])
     len_o <- vapply(outer_vars, \(v) length(tmpl[[v]]), integer(1))
     off_o <- cumsum(c(0, len_o))
     n_o <- sum(len_o)
@@ -476,7 +476,7 @@ vi_setup <- function(model, start, method, q, S, seed, max_nodes) {
     if (is.null(other)) eval_at(p$vi_m)
     acc - other - sum(p$vi_logd) - const
   }
-  par_list <- c(obj$env$parList(psi0)[outer_vars], list(vi_m = mode, vi_logd = logd))
+  par_list <- c(eng_par_list(obj, psi0)[outer_vars], list(vi_m = mode, vi_logd = logd))
   if (n_off > 0) par_list$vi_off <- off_val
   map_outer <- map[intersect(names(map), outer_vars)]
   obj_vi <- RTMB::MakeADFun(f_vi, par_list, map = if (length(map_outer) > 0) map_outer else NULL, silent = TRUE)
@@ -665,7 +665,7 @@ vi_hess_lambda <- function(setup, x, lam_idx) {
 
 # q 的平均與 SD，每個潛在元素一列
 vi_latent_table <- function(setup, x) {
-  pl <- setup$obj$env$parList(x)
+  pl <- eng_par_list(setup$obj, x)
   var_e <- exp(2 * pl$vi_logd)
   if (setup$n_off > 0) var_e <- var_e + as.vector(setup$agg %*% (pl$vi_off^2))
   data.frame(node = setup$ul$elem_name, unit = setup$ul$elem_unit, mean = pl$vi_m, sd = sqrt(var_e),

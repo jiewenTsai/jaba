@@ -37,6 +37,12 @@ uncertainty in the outer parameters, which plug-in values at the mode
 (\code{jaba_casewise()}) ignore.
 }
 \details{
+When students are nested in schools and a school's product grid would
+exceed \code{max_points}, each node uses the nested quadrature of
+\code{\link[=jaba_casewise]{jaba_casewise()}} (the school effects on their own grid, each student's
+latent variables on a grid conditional on the school node), so the cost
+does not grow with the school size.
+
 Quantiles are those of the normal mixture with the node means and
 variances. Sparse grids have negative weights; the mixture is then not a
 proper distribution and the quantiles are \code{NA}.

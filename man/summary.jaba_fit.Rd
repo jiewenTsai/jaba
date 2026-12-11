@@ -29,8 +29,15 @@ A data frame. With \code{scale = "estimation"}: columns \code{par}, \code{est},
 labelled \code{v}; \code{NA} for \code{pd_par} elements). The covariance matrix of the
 estimates (estimation scale) is attached as \code{attr(, "cov")};
 \code{\link[stats:vcov]{stats::vcov()}} returns the same matrix. Rows and columns of parameters
-without a standard error are \code{NA}. With \code{scale = "original"}: columns
-\code{par}, \code{est}, \code{se}, \code{z}, \code{p}, \code{lower}, \code{upper}.
+without a standard error are \code{NA}. With up to 30 parameters, \code{-logLik}
+is also evaluated 2 SEs either side of each estimate (the others moved
+along with it by their regression on it); \code{attr(, "wald_ratio")} is the
+rise divided by the quadratic value 2, and a warning names parameters
+with a ratio below 0.7 (or a non-finite \code{-logLik} there), for which Wald
+intervals are too narrow. Ratios above 1 are not flagged: the other
+parameters move along a straight line rather than being re-optimized,
+so the rise is an upper bound on the profile likelihood's. With \code{scale = "original"}: columns \code{par}, \code{est}, \code{se}, \code{z}, \code{p},
+\code{lower}, \code{upper}.
 }
 \description{
 Inverts the outer Hessian at the estimate (exact AD without a Laplace

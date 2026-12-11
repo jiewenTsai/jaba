@@ -110,7 +110,8 @@ outer_start <- function(model, start, control) {
   list(par = fit$par, fit = fit)
 }
 
-# 中央差分的梯度（步長隨 |u| 放大）
+# 中央差分的梯度（步長隨 |u| 放大）。分母用實際走的距離 up[j] - um[j]，不用 2h：u + h 在浮點數上
+# 不一定剛好多 h（Press et al., Numerical Recipes 第 5.7 節；E44）
 central_grad <- function(f, u, h = 1e-5) {
   vapply(seq_along(u), \(j) {
     hj <- h * max(1, abs(u[j]))
@@ -118,7 +119,7 @@ central_grad <- function(f, u, h = 1e-5) {
     um <- u
     up[j] <- up[j] + hj
     um[j] <- um[j] - hj
-    (f(up) - f(um)) / (2 * hj)
+    (f(up) - f(um)) / (up[j] - um[j])
   }, numeric(1))
 }
 
@@ -128,9 +129,9 @@ outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
   tr <- outer_transform(model$lower, model$upper)
   u0 <- tr$to_u(x_start)
   # 同 jaba_ml 的 outer_nlminb（精修與尺度差很多時的重跑），只是在無界的 u 尺度上
-  find_mode <- function(prep, u_start) {
+  find_mode <- function(prep, u_start, rel_tol = 1e-12) {
     outer_nlminb(u_start, \(u) -prep$ff$fn(u), \(u) -prep$ff$gr(u), rep(-Inf, length(u_start)),
-      rep(Inf, length(u_start)), utils::modifyList(list(rel.tol = 1e-12), control), caller = caller)
+      rep(Inf, length(u_start)), utils::modifyList(list(rel.tol = rel_tol), control), caller = caller)
   }
   opt <- find_mode(outer_ff(model, recentre = FALSE), u0)
   if (!is.null(model$recentred) && all(is.finite(opt$par))) {
@@ -145,7 +146,9 @@ outer_mode <- function(model, x_start, control = list(), caller = "jaba_elgm") {
       # 重新放點的目標函數沒有梯度（見 outer_ff()）：用中央差分。只有固定格點不準時才走這裡
       prep_rc <- outer_ff(model)
       prep_rc$ff$gr <- function(u) central_grad(prep_rc$ff$fn, u)
-      opt_rc <- find_mode(prep_rc, opt$par)
+      # 差分梯度的雜訊約 1e-10（doc1 §9），rel.tol 1e-12 只會讓 nlminb 在雜訊裡打轉：放寬到 1e-8（E44）。
+      # 之後在新眾數放固定格點、用 AD 梯度以 1e-12 精修
+      opt_rc <- find_mode(prep_rc, opt$par, rel_tol = 1e-8)
       # 格點放到新的眾數，用固定格點精修；精修後眾數又移動時（重新放點的目標函數在舊格點的位置算出來的眾數
       # 不一定準），格點再跟過去，使最後的格點中心就是眾數（眾數的 AD Hessian 才準）
       u_fz <- opt_rc$par
@@ -204,12 +207,16 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   basegrid <- NULL
   if (grid == "sparse" && k > 1) {
     if (!requireNamespace("mvQuad", quietly = TRUE)) stop("jaba_elgm: grid = \"sparse\" needs the mvQuad package")
-    n_sparse <- sparse_size(d, k)
+    # 一維規則（E55）：預設 "nHe"（巢狀 Hermite，Genz–Keister；和 Heiss & Winschel 2008 的 KPN 相同）。
+    # 同 level 的多項式精確度和 "GHe" 相同，但沒有重複節點、Σ|w| 小一到兩個數量級（d = 16 level 4：
+    # nHe 2.7 對 GHe 38.9，皆除以 Σw；I 筆記 §3.4、verify_src 第 4 節）。option jaba.sparse_rule = "GHe" 回到舊規則
+    rule <- getOption("jaba.sparse_rule", "nHe")
+    n_sparse <- sparse_size(d, k, rule)
     if (n_sparse > max_points) {
       stop(sprintf("jaba_elgm: the sparse grid of level %d in %d dimensions has up to %.0f points, more than max_points",
         k, d, n_sparse))
     }
-    basegrid <- mvQuad::createNIGrid(d, "GHe", k, "sparse")
+    basegrid <- mvQuad::createNIGrid(d, rule, k, "sparse")
   } else if (k^d > max_points) {
     stop(sprintf("jaba_elgm: k^d = %d^%d grid points is more than max_points; use grid = \"sparse\" or a smaller k (k = 1 is the Gaussian at the mode)",
       k, d))
@@ -222,39 +229,86 @@ jaba_aghq <- function(model, k = 3, grid = c("product", "sparse"), start = NULL,
   opt <- mo$opt
   prep_mode <- outer_ff(model, recentre = FALSE)
   prep <- outer_ff(model)
-  # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）；梯度小就不算失敗
-  grad_mode <- max(abs(prep_mode$ff$gr(opt$par)))
-  if (opt$convergence != 0 && !(is.finite(grad_mode) && grad_mode < 1e-3)) {
-    warning(sprintf("jaba_elgm: finding the posterior mode did not converge (%s, max |gradient| %.2g); the summaries may be off",
-      opt$message, grad_mode), call. = FALSE)
+  # 眾數的 Hessian 不正定時先分類（E32，見 converge.R 的 hess_classify()）：鞍點就沿負曲率走一步重找一次，
+  # 平坦就報錯並列出參數組合，數值雜訊就把那個特徵值換成量到的曲率
+  hc <- hess_classify(-prep$ff$he(opt$par), prep$ff$fn, opt$par, outer_labels(model))
+  if (hc$status == "saddle") {
+    message(sprintf(paste0("jaba_elgm: the point found is a saddle of the log posterior (it rises by %.2g one ",
+      "standard error away); searching again from there"), hc$rise))
+    mo <- outer_mode(model, tr$to_x(hc$escape), control)
+    model <- mo$model
+    opt <- mo$opt
+    prep_mode <- outer_ff(model, recentre = FALSE)
+    prep <- outer_ff(model)
+    hc <- hess_classify(-prep$ff$he(opt$par), prep$ff$fn, opt$par, outer_labels(model))
+    if (hc$status == "saddle") {
+      stop("jaba_elgm: the mode search ends at a saddle of the log posterior twice; give `start` or check the ",
+        "priors", call. = FALSE)
+    }
   }
-  hess <- prep$ff$he(opt$par)
+  if (hc$status == "noise") {
+    warning(sprintf(paste0("jaba_elgm: the Hessian at the mode was not positive definite from numerical error ",
+      "(%d direction(s) replaced by the curvature measured one standard error either way); see $checks"),
+      hc$n_fixed), call. = FALSE)
+  }
+  hess <- -hc$h
+  # 從 ML 估計值起跑時 nlminb 常報 singular convergence（起點已幾乎是眾數）：離眾數不到 1e-3 個聯合 SE
+  # （Newton 減量，和參數尺度無關；以前用 max|gradient| < 1e-3）就不算失敗（E31）
+  g_mode <- prep_mode$ff$gr(opt$par)
+  grad_mode <- max(abs(g_mode))
+  nu_mode <- newton_decrement(g_mode, -hess)
+  if (opt$convergence != 0 && !(is.finite(nu_mode) && nu_mode < nu_tol)) {
+    warning(sprintf(paste0("jaba_elgm: finding the posterior mode did not converge (%s; the estimate is %.2g joint ",
+      "SEs from the mode by the Newton decrement); the summaries may be off"), opt$message, nu_mode), call. = FALSE)
+  }
+  # 格點節點與重要性抽樣會在眾數以外呼叫 fn()，改寫 obj 的 last.par.best 等狀態（見 engine_tmb.R）。
+  # 先把最佳點設在眾數（找眾數時它可能停在別處），結束時還原成這個狀態，
+  # 之後的 sdreport() 與內層起點才不會落在某個節點上（E3）
+  tryCatch(eng_set_best(model$obj, tr$to_x(opt$par)), error = function(e) NULL)
+  state <- eng_state_save(model$obj)
+  on.exit(eng_state_restore(model$obj, state), add = TRUE)
   optres <- list(ff = prep$ff, mode = opt$par, hessian = -hess, convergence = opt$convergence)
   if (quantiles == "marginal" && is.null(basegrid) && k > 1) {
     # aghq 的一維邊際：每一維在其餘 d − 1 維再建一次格點，成本約 (d + 1) 倍
-    quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
+    # method_summaries = "correct"：aghq 0.4.1 的預設取 "reuse"（重用格點節點），Bilodeau et al. (2024) 的
+    # 邊際速率只對 "correct"（每個邊際重新適應）成立（E1）
+    # "correct" 在每個一維節點重新找其餘維度的條件眾數；尾巴上的條件 Hessian 可能不正定，mvQuad 的 rescale
+    # 就失敗（eight schools 實測）。這時退回 "reuse" 並說明
+    quad <- tryCatch(aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres,
+      control = aghq::default_control(method_summaries = "correct")), error = function(e) e)
+    if (inherits(quad, "error")) {
+      warning(paste0("jaba_elgm: the re-adapted one-dimensional marginals failed (", conditionMessage(quad),
+        "); using the marginals that reuse the joint grid, which have no convergence guarantee. ",
+        "Consider quantiles = \"sir\""), call. = FALSE)
+      quad <- aghq::aghq(prep$ff, k = k, startingvalue = opt$par, optresults = optres)
+    }
     log_ml <- aghq::get_log_normconst(quad)
   } else {
     # 只做正規化：動差和分位數都從格點節點算（見 aghq_summary()）；節點可以分到多核心求值
     quad <- grid_normalize(optres, k = k, basegrid = basegrid, cores = cores)
     log_ml <- quad$lognormconst
   }
-  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws)
+  checks <- elgm_checks(optres, grad_mode, quad, cores, check_draws, nu_mode, outer_labels(model))
+  checks$hess_fixed <- hc$n_fixed
+  # 順序敏感度（E47，見 elgm_checks.R）：格點不大時反轉參數順序再算一次 log p(y)
+  if (d >= 2 && k > 1 && checks$n_nodes <= 500) {
+    checks$order_change <- order_check(optres, k, basegrid, cores) - log_ml
+  }
   sec <- proc.time()[["elapsed"]] - t0
   par_names <- outer_labels(model)
   method <- if (is.null(basegrid)) sprintf("AGHQ (k = %d)", k) else
-    sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(mvQuad::getNodes(basegrid)))
+    sprintf("AGHQ (sparse grid, level %d, %d points)", k, nrow(quad$nodesandweights))
   structure(list(model = model, quad = quad, method = method, k = k, grid = grid,
     optresults = optres, log_ml = log_ml, mode_u = opt$par, mode = tr$to_x(opt$par),
     convergence = opt$convergence, summary = aghq_summary(quad, optres, tr, par_names, k, grid, quantiles),
-    quantile_source = quantile_label(quantiles, k), checks = checks, sec = sec),
+    quantile_source = quantile_label(quantiles, k), quantiles = quantiles, checks = checks, sec = sec),
     class = "jaba_bayes")
 }
 
 # ELGM 的檢查：眾數的梯度、尺度化 Hessian 的條件數、非有限的節點數，以及用重要性抽樣另外估一次 log p(y)。
 # 以前用較粗的格點比較（k − 2 或 level − 1），但兩個格點的誤差大部分相同，d 大時會低估：
 # 2PL（d = 16）level 3 對 level 2 差 0.0035，實際誤差 0.06（bench/elgm）。重要性抽樣的誤差和格點無關
-elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
+elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200, nu_mode = NA_real_, labels = NULL) {
   # 尺度化（對角變 1）後的條件數：和參數的單位無關，大代表某些參數的組合幾乎沒有資訊（接近不可辨識）
   h <- optres$hessian
   dh <- sqrt(abs(diag(h)))
@@ -263,7 +317,12 @@ elgm_checks <- function(optres, grad_mode, quad, cores, check_draws = 200) {
   nw <- if (inherits(quad, "aghq")) aghq::get_nodesandweights(quad) else quad$nodesandweights
   log_ml <- if (inherits(quad, "aghq")) aghq::get_log_normconst(quad) else quad$lognormconst
   is <- tryCatch(is_check(optres, check_draws, cores = cores), error = function(e) NULL)
-  out <- list(max_grad = grad_mode, hess_cond = cond, n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw))
+  # weight_cancel：稀疏格點的相消比 Σ|w p| / Σ w p（乘積格點是 1），見 grid_normalize()
+  out <- list(max_grad = grad_mode, newton_decrement = nu_mode, hess_cond = cond,
+    n_nonfinite = sum(!is.finite(nw$logpost)), n_nodes = nrow(nw), weight_cancel = quad$cancel %||% 1)
+  # 尾巴探測（E45，見 elgm_checks.R）：4d 次求值
+  tp <- tryCatch(tail_probe(optres, labels), error = function(e) NULL)
+  if (!is.null(tp)) out <- c(out, list(tail_ratio = tp$ratio, tail_flagged = tp$flagged))
   if (is.null(is)) return(out)
   c(out, list(is_draws = is$n_draw, is_log_ml = is$log_ml, is_se = is$se, pareto_k = is$pareto_k,
     pareto_k_max = is$k_max, is_ess = is$ess, log_ml_change = log_ml - is$log_ml))
@@ -290,8 +349,10 @@ is_sample <- function(optres, n_draw, cores = 1L, seed = NULL, df = 6, inflate =
   n_half <- ceiling(n_draw / 2)
   n_draw <- 2 * n_half
   d <- length(optres$mode)
-  l_mat <- tryCatch(t(chol(solve(optres$hessian))) * sqrt(inflate), error = function(e) NULL)
+  # 共變異的因子用 chol(H) 加 backsolve，不先求逆（E43）
+  l_mat <- cov_factor(optres$hessian)
   if (is.null(l_mat)) return(NULL)
+  l_mat <- l_mat * sqrt(inflate)
   local_seed(seed)
   z <- matrix(stats::rnorm(n_half * d), n_half)
   is_t <- seq_len(n_half) %% 2 == 0
@@ -357,17 +418,27 @@ pareto_k <- function(lw) {
   (n_x * k + 10 * 0.5) / (n_x + 10)
 }
 
-# mvQuad 稀疏格點（Smolyak，GHe）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
-#   上界 = Σ_{extra = 0}^{level − 1} [x^extra] (1 + 2x + 3x² + …)^d（不合併重複的節點）
-#   d ≥ 4 時和 mvQuad 實測相同（d = 5：11、66、286、1001；d = 30：61、1891、39711）；d ≤ 3 時略多
-sparse_size <- function(d, level) {
-  sum(vapply(0:(level - 1), \(extra) sparse_count(d, extra), numeric(1)))
+# mvQuad 稀疏格點（Smolyak）點數的上界，不建格點就先算出來（d = 30、level 4 實際建格點要好幾分鐘）
+#   上界 = Σ_{extra = 0}^{level − 1} [x^extra] (Σ_l m_l x^(l−1))^d
+#   GHe（不巢狀）：m_l = l，各層的節點都算（不合併重複）。d ≥ 4 時和 mvQuad 實測相同
+#     （d = 5：11、66、286、1001；d = 30：61、1891、39711）；d ≤ 3 時略多
+#   nHe（巢狀）：m_l = 每層新增的節點數，一維點數 1, 3, 3, 7, 9, 9, 9, 9, 17, 19（verify_src 第 4 節）的差分
+#     1, 2, 0, 4, 2, 0, 0, 0, 8, 2；巢狀時這就是聯集的點數（含理論權重 0 的點）
+sparse_size <- function(d, level, rule = "GHe") {
+  base <- if (rule == "nHe") {
+    nhe_new <- c(1, 2, 0, 4, 2, 0, 0, 0, 8, 2)
+    if (level > length(nhe_new)) stop("jaba_elgm: the nHe sparse grid goes up to level 10", call. = FALSE)
+    nhe_new[seq_len(level)]
+  } else {
+    seq_len(level)
+  }
+  sum(vapply(0:(level - 1), \(extra) sparse_count(d, extra, base), numeric(1)))
 }
 
-# [x^extra] (1 + 2x + 3x² + …)^d，用多項式乘法
-sparse_count <- function(d, extra) {
+# [x^extra] (Σ_l base_l x^(l−1))^d，用多項式乘法
+sparse_count <- function(d, extra, base = seq_len(extra + 1)) {
   poly <- 1
-  base <- seq_len(extra + 1)
+  base <- c(base, numeric(max(0, extra + 1 - length(base))))[seq_len(extra + 1)]
   for (j in seq_len(d)) {
     nxt <- numeric(extra + 1)
     for (a in seq_along(poly)) {
@@ -446,7 +517,7 @@ outer_labels <- function(model) {
   for (v in unique(nm)) {
     sel <- which(nm == v)
     elem <- v
-    if (length(sel) > 1 || !is.null(model$obj$env$map[[v]])) {
+    if (length(sel) > 1 || !is.null(eng_map(model$obj)[[v]])) {
       # 估計元素的名稱（依參數向量的順序）
       nodes <- if (is.null(ir) || is.null(ir$vars[[v]])) character() else ir_elem_names(ir, v, model$idx[[v]])
       pos <- free_positions(model$obj, v)
@@ -459,7 +530,8 @@ outer_labels <- function(model) {
     }
     lab[sel] <- if (v %in% model$layers$log_par) sprintf("log(%s)", elem) else
       if (v %in% model$layers$pd_par) sprintf("chol(%s)", elem) else
-      if (v %in% model$layers$simplex_par) sprintf("alr(%s)", elem) else elem
+      if (v %in% model$layers$simplex_par) sprintf("alr(%s)", elem) else
+      if (identical(model$ir$layer$transform[[v]]$kind, "logit")) sprintf("logit(%s)", elem) else elem
   }
   make.unique(lab)
 }
@@ -474,9 +546,23 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   } else {
     with(basegrid, mvQuad::createNIGrid(dim = dim, type = type, level = level, ndConstruction = ndConstruction))
   }
-  mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(solve(optres$hessian)), dec.type = 2)
-  nodes <- mvQuad::getNodes(thegrid)
-  nodes <- matrix(nodes, ncol = d)
+  # 稀疏格點的重複節點與零權重節點（E53）：mvQuad 只在節點浮點值完全相同時合併，GH 的中間節點是 ±1e-16
+  # 而不是 0，所以同一點常出現好幾次（d = 16 level 4 約 8%）；另有理論上權重為 0 的點（d = 5 level 4：
+  # 151 點中 40 點）。在標準化的格點上用容差合併、丟掉零權重，每個點只求值一次。仿射的 rescale 不改變分組
+  base_nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
+  base_w <- as.vector(mvQuad::getWeights(thegrid))
+  mvQuad::rescale(thegrid, m = optres$mode, C = Matrix::forceSymmetric(chol2inv(chol(optres$hessian))), dec.type = 2)
+  nodes <- matrix(mvQuad::getNodes(thegrid), ncol = d)
+  weights <- as.vector(mvQuad::getWeights(thegrid))
+  key <- apply(round(base_nodes, 10) + 0, 1, paste, collapse = ",")
+  grp <- match(key, unique(key))
+  first <- !duplicated(grp)
+  nodes <- nodes[first, , drop = FALSE]
+  weights <- as.vector(tapply(weights, grp, sum))
+  w_base <- as.vector(tapply(base_w, grp, sum))
+  keep <- abs(w_base) > 1e-12 * sum(abs(w_base))
+  nodes <- nodes[keep, , drop = FALSE]
+  weights <- weights[keep]
   rows <- lapply(seq_len(nrow(nodes)), \(i) nodes[i, ])
   cores <- if (.Platform$OS.type == "windows") 1L else max(1L, as.integer(cores))
   logpost <- if (cores > 1 && length(rows) > cores) {
@@ -486,7 +572,7 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   }
   nw <- as.data.frame(nodes)
   names(nw) <- paste0("theta", seq_len(d))
-  nw$weights <- as.vector(mvQuad::getWeights(thegrid))
+  nw$weights <- weights
   nw$logpost <- logpost
   ok <- is.finite(logpost)
   if (!all(ok)) {
@@ -496,10 +582,38 @@ grid_normalize <- function(optres, k, basegrid = NULL, cores = 1L) {
   lw <- logpost[ok] + log(abs(nw$weights[ok]))
   sg <- sign(nw$weights[ok])
   top <- max(lw)
-  lognormconst <- top + log(sum(sg * exp(lw - top)))
+  signed_sum <- sum(sg * exp(lw - top))
+  # 帶號總和 ≤ 0：負權重的項壓過正的，代表後驗離高斯太遠、這個格點近似極粗（Heiss & Winschel 2008 §3.4）。
+  # 以前 log() 給 NaN、沒有說明（E54）
+  if (!is.finite(signed_sum) || signed_sum <= 0) {
+    stop(paste0("jaba_elgm: the sparse grid's signed sum of weights times posterior is not positive, so the grid ",
+      "cannot approximate this posterior (it is far from Gaussian). Use grid = \"product\", a higher level, ",
+      "or jaba_mcmc()"), call. = FALSE)
+  }
+  lognormconst <- top + log(signed_sum)
   nw$logpost_normalized <- logpost - lognormconst
   nw$logpost_normalized[!ok] <- -Inf
-  list(nodesandweights = nw, grid = thegrid, lognormconst = lognormconst)
+  # 相消比 κ = Σ|w p| / Σ w p：乘積格點是 1；稀疏格點大時，節點重用的動差與分位數不可靠
+  cancel <- sum(exp(lw - top)) / signed_sum
+  list(nodesandweights = nw, grid = thegrid, lognormconst = lognormconst, cancel = cancel)
+}
+
+# aghq 一維邊際的分位數（u 尺度）。aghq::compute_quantiles() 用左黎曼和累加內插的密度，CDF 的右端
+# 不一定是 1（小 k、偏態大時差得多，H1 筆記的一維試算），分位數因此偏移。這裡用梯形法累加，
+# 再除以總面積，讓 CDF 從 0 到 1（E49）
+marginal_quantiles <- function(marg, probs) {
+  pc <- aghq::compute_pdf_and_cdf(marg)
+  theta <- pc$theta
+  pdf <- pc$pdf
+  ok <- is.finite(pdf)
+  theta <- theta[ok]
+  pdf <- pdf[ok]
+  n <- length(theta)
+  if (n < 2) return(rep(NA_real_, length(probs)))
+  area <- cumsum(c(0, (pdf[-1] + pdf[-n]) / 2 * diff(theta)))
+  if (!is.finite(area[n]) || area[n] <= 0) return(rep(NA_real_, length(probs)))
+  cdf <- area / area[n]
+  stats::approx(cdf, theta, xout = probs, ties = "ordered")$y
 }
 
 # 格點節點（u 尺度）與正規化後的權重：Σ w = 1。稀疏格點的權重可以是負的
@@ -525,7 +639,7 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
   d <- length(u_mode)
   probs <- c(0.025, 0.5, 0.975)
   if (k == 1) {
-    cov_u <- tryCatch(solve(optres$hessian), error = function(e) NULL)
+    cov_u <- tryCatch(chol2inv(chol(optres$hessian)), error = function(e) NULL)
     if (is.null(cov_u) || any(!is.finite(diag(cov_u))) || any(diag(cov_u) <= 0)) {
       stop(paste0("jaba_elgm: the Hessian of the log posterior at the mode is not positive definite, so the ",
         "Gaussian approximation (k = 1) has no covariance; check the model, or use jaba_mcmc()"), call. = FALSE)
@@ -550,7 +664,7 @@ aghq_summary <- function(quad, optres, tr, par_names, k, grid = "product", quant
     mean_x <- colSums(nd$w * x_nodes)
     var_x <- colSums(nd$w * x_nodes^2) - mean_x^2
     if (quantiles == "marginal" && inherits(quad, "aghq")) {
-      qu <- aghq::compute_quantiles(quad, q = probs)
+      qu <- lapply(quad$marginals, marginal_quantiles, probs = probs)
     } else {
       # u 尺度的動差 → Cornish–Fisher：z + (z² − 1) γ / 6
       m_u <- colSums(nd$w * nd$u)
@@ -610,25 +724,35 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   obj <- model$obj
   lower <- model$lower
   upper <- model$upper
-  n_random <- length(obj$env$random)
-  rnd <- obj$env$random
-  outer_pos <- if (n_random > 0) setdiff(seq_along(obj$env$par), rnd) else seq_along(obj$par)
+  n_random <- length(eng_random_index(obj))
+  rnd <- eng_random_index(obj)
+  outer_pos <- if (n_random > 0) setdiff(seq_along(eng_full_par(obj)), rnd) else seq_along(obj$par)
+  # 沒有內層時兩者相同；tmbstan 1.2.1 的 laplace = TRUE 會執行 last.par.best[-NULL] 而出錯（E2）
+  if (laplace && n_random == 0) {
+    message("jaba_mcmc: the model has no `random` or `sr` layer, so laplace = TRUE is the same as FALSE; using FALSE")
+    laplace <- FALSE
+  }
   # 外層參數不一定排在前面（jaba_rtmb() 的參數清單可以先列 random）：界限依位置放
   if (!laplace && n_random > 0) {
-    lower_full <- rep(-Inf, length(obj$env$par))
-    upper_full <- rep(Inf, length(obj$env$par))
+    lower_full <- rep(-Inf, length(eng_full_par(obj)))
+    upper_full <- rep(Inf, length(eng_full_par(obj)))
     lower_full[outer_pos] <- lower
     upper_full[outer_pos] <- upper
     lower <- lower_full
     upper <- upper_full
   }
-  # init = "par"：laplace = TRUE 時只有外層參數，否則外層加 random；每條鏈同一個起點
+  # init = "par"：第 1 條鏈從 u 尺度的後驗眾數開始，其餘從眾數用 N(0, 4 H⁻¹) 抖開（E25；和 jaba_mh() 的
+  # jitter = 2 相同的 proposal_chol()）。四條鏈同一個起點時，翻號、類別標籤交換這類多峰會被 R-hat 漏掉：
+  # 每條鏈都在同一個峰裡，R-hat 是完美的 1.00（doc1 §6.3(4)，Hanada & Matsuura Fig. 6.9）。
+  # laplace = FALSE 時 random 的起點是眾數處的內層眾數
   if (identical(init, "par")) {
-    init_vec <- if (laplace) obj$par else obj$env$par
-    init <- rep(list(unname(init_vec)), chains)
+    init <- tryCatch(stan_inits(model, chains, laplace, seed), error = function(e) {
+      init_vec <- if (laplace) obj$par else eng_full_par(obj)
+      rep(list(unname(init_vec)), chains)
+    })
     # tmbstan 把起始值轉成純量時，Stan 要的是長度 1 的向量，只有一個參數會失敗
     # （"no more scalars to read"）；這時改用 Stan 的隨機起點
-    if (length(init_vec) == 1) init <- "random"
+    if (length(init[[1]]) == 1) init <- "random"
   }
   t0 <- proc.time()[["elapsed"]]
   fit <- tmbstan::tmbstan(obj, chains = chains, iter = iter, warmup = warmup, seed = seed, laplace = laplace,
@@ -643,9 +767,29 @@ jaba_stan <- function(model, chains = 4, iter = 2000, warmup = floor(iter / 2), 
   summary_tab <- data.frame(par = outer_labels(model), mean = colMeans(outer), sd = apply(outer, 2, stats::sd),
     q025 = apply(outer, 2, stats::quantile, 0.025), q500 = apply(outer, 2, stats::median),
     q975 = apply(outer, 2, stats::quantile, 0.975), ess = smry[, "n_eff"], rhat = smry[, "Rhat"],
-    row.names = NULL)
+    mcse = smry[, "se_mean"], row.names = NULL)
   structure(list(model = model, stanfit = fit, method = sprintf("tmbstan (NUTS, laplace = %s)", laplace),
     summary = summary_tab, draws = outer, sec = sec, k = NA), class = "jaba_bayes")
+}
+
+# tmbstan 每條鏈的起點（見 jaba_stan()）。tmbstan 在原尺度（有界）上收起始值
+stan_inits <- function(model, chains, laplace, seed) {
+  obj <- model$obj
+  tr <- outer_transform(model$lower, model$upper)
+  mo <- outer_mode(model, obj$par, list(), "jaba_mcmc")
+  u_mode <- mo$opt$par
+  r_prop <- proposal_chol(outer_ff(model)$ff, u_mode)
+  local_seed(seed)
+  lapply(seq_len(chains), \(ch) {
+    u <- if (ch == 1) u_mode else u_mode + 2 * as.vector(stats::rnorm(length(u_mode)) %*% r_prop)
+    x <- tr$to_x(u)
+    if (laplace) return(unname(x))
+    # random 放在這個外層值的內層眾數（不是 jitter 前的）
+    obj$fn(x)
+    full <- eng_last_par(obj)
+    full[setdiff(seq_along(full), eng_random_index(obj))] <- x
+    unname(full)
+  })
 }
 
 #' Draws of the outer parameters
@@ -684,6 +828,9 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
   }
   method <- match.arg(method)
   local_seed(seed)
+  # SIR 在每個提案點呼叫 fn()：結束時還原 obj 的狀態（E3）
+  state <- eng_state_save(x$model$obj)
+  on.exit(eng_state_restore(x$model$obj, state), add = TRUE)
   if (method == "auto") method <- if (x$k == 1) "gaussian" else "sir"
   use_sir <- method == "sir"
 
@@ -704,7 +851,7 @@ jaba_draws <- function(x, n = 4000, method = c("auto", "gaussian", "sir"), infla
     u_prop <- is$u[pick, , drop = FALSE]
   } else {
     z <- matrix(stats::rnorm(n * d), n, d)
-    u_prop <- sweep(z %*% chol(solve(x$optresults$hessian)), 2, x$mode_u, "+")
+    u_prop <- sweep(z %*% t(cov_factor(x$optresults$hessian)), 2, x$mode_u, "+")
   }
   out <- t(apply(u_prop, 1, tr$to_x))
   if (d == 1) out <- matrix(out, ncol = 1)
@@ -741,11 +888,15 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   ck <- x$checks
   if (!is.null(ck)) {
-    cat(sprintf("  checks: max |gradient| at the mode %.2g; scaled Hessian condition number %.3g\n", ck$max_grad,
-      ck$hess_cond))
+    # E6：hess_cond 是縮放後 Hessian 的特徵值「比」；Skrondal (§5.2.5) 的條件數是比的平方根，兩個都印
+    cat(sprintf(paste0("  checks: distance to the mode %.2g joint SEs (Newton decrement; max |gradient| %.2g); ",
+      "scaled Hessian eigenvalue ratio %.3g (square root %.3g)\n"), ck$newton_decrement %||% NA_real_, ck$max_grad,
+      ck$hess_cond, sqrt(ck$hess_cond)))
     if (!is.null(ck$pareto_k)) {
+      # E46：格點與 IS 的差以 IS 的 SE 為單位（z 分數）。SE 只在 Pareto k 低於門檻時可信
       cat(sprintf(paste0("  importance sampling (%d draws at the mode): log p(y) %.4f (SE %.2g), the grid ",
-        "differs by %.3g; Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change, ck$pareto_k))
+        "differs by %.3g (%.1f SE); Pareto k %.2f\n"), ck$is_draws, ck$is_log_ml, ck$is_se, ck$log_ml_change,
+        ck$log_ml_change / ck$is_se, ck$pareto_k))
       if (isTRUE(ck$pareto_k > ck$pareto_k_max)) {
         cat(sprintf(paste0("  note: Pareto k is above %.2f, so the importance-sampling check is not reliable: the ",
           "posterior is far from Gaussian (check with jaba_mcmc())\n"), ck$pareto_k_max))
@@ -756,6 +907,25 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
     }
     if (ck$n_nonfinite > 0) cat(sprintf("  note: %d of %d grid points had a non-finite log posterior (weight 0)\n",
       ck$n_nonfinite, ck$n_nodes))
+    # 相消比大：正負權重的項大量相消，log p(y) 可能仍準，但由節點算的 SD 與分位數不可靠（doc1 §9 第 4 項）。
+    # 對精確的高斯，GHe 稀疏格點的比值本身就是 Σ|w|：d = 5 level 3 是 41、d = 16 level 4 是 4991（該例 SD 平均
+    # 低 4.1%）；nHe 在 d = 16 level 4 是 129（SD 平均低 1.4%，和高斯 k = 1 相當）。門檻放在 1000
+    if (isTRUE(ck$weight_cancel > 1000)) {
+      cat(sprintf(paste0("  note: the sparse grid's positive and negative terms cancel (ratio %.3g); means, SDs ",
+        "and quantiles from the nodes may be off. Use quantiles = \"sir\" or jaba_draws(method = \"sir\")\n"),
+        ck$weight_cancel))
+    }
+  }
+  # E45：尾巴探測標出的參數。k 小時 GH 只對「高斯乘低次多項式」精確，分位數在這些軸上最不準
+  if (length(ck$tail_flagged) > 0) {
+    cat(sprintf(paste0("  note: the log posterior is not Gaussian 2-3 SDs from the mode along %s (see ",
+      "$checks$tail_ratio)%s\n"), paste(ck$tail_flagged, collapse = ", "),
+      if (isTRUE(x$k <= 5) && !isTRUE(x$quantiles == "sir")) "; consider quantiles = \"sir\"" else ""))
+  }
+  # E47：反轉參數順序後 log p(y) 變得比 IS 的 SE 還多
+  if (is.numeric(ck$order_change) && isTRUE(abs(ck$order_change) > (ck$is_se %||% 0.01))) {
+    cat(sprintf(paste0("  note: reversing the order of the parameters changes log p(y) by %.3g (the grid is placed ",
+      "by a Cholesky factor, so it depends on the order); use a larger k\n"), ck$order_change))
   }
   if (isTRUE(x$k == 1)) cat("  note: Gaussian approximation; SDs may be too small. Check with jaba_elgm(k = 3) or jaba_draws(method = \"sir\").\n")
   if (!is.null(x$summary$rhat) && any(x$summary$rhat > 1.01, na.rm = TRUE)) {
@@ -763,6 +933,15 @@ print.jaba_bayes <- function(x, digits = 4, ...) {
   }
   if (!is.null(x$summary$ess) && any(x$summary$ess < 400, na.rm = TRUE)) {
     cat("  note: some effective sample sizes are below 400; run more iterations (iter =)\n")
+  }
+  # E23：眾數減去樣本 log 後驗的平均。後驗近似常態時 −2 (lp − lp_mode) ~ χ²_d，平均 d/2（doc1 §6.3）
+  lc <- x$lp_check
+  if (!is.null(lc) && is.finite(lc$gap)) {
+    cat(sprintf(paste0("  log posterior: the mode is %.2f above the mean of the draws (about d/2 = %.1f when the ",
+      "posterior is near Gaussian)\n"), lc$gap, lc$gap_ref))
+    if (lc$gap < 0) {
+      cat("  note: the draws are on average above the mode, so the mode search missed the maximum\n")
+    }
   }
   invisible(x)
 }

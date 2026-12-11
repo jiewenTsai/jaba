@@ -36,6 +36,14 @@ nobs.jaba_fit <- function(object, ...) {
 #' same way: -logLik from Laplace, adaptive quadrature and a fixed grid
 #' differ by the integration error.
 #'
+#' The integration error is not neutral between the fits. With too few
+#' quadrature points the log-likelihoods are biased low by amounts that
+#' differ between the fits, and the test can then accept a spurious extra
+#' factor (Schilling & Bock, 2005, Tables 5-8). Before comparing adaptive-quadrature fits, check that
+#' `fit$quad_check` reports a shift well below 0.1 SEs for each fit (it is
+#' computed by default), or refit both with more points (`sr_adaptive`) and
+#' confirm the log-likelihoods do not change.
+#'
 #' @param object A `jaba_fit`.
 #' @param ... Further `jaba_fit` objects.
 #' @return A data frame with class `anova`.
@@ -250,7 +258,7 @@ simulate_rtmb <- function(object, nsim, obs_vars = character()) {
   on.exit(obj$fn(object$par))
   # last.par 是剛剛 fn(object$par) 的完整向量（隨機效果在內層眾數）；last.par.best 只在 fn 變好時更新，
   # 同一個 obj 估計過以後它會停在估計值，不是 object$par
-  full <- obj$env$last.par
+  full <- eng_last_par(obj)
   sims <- lapply(seq_len(nsim), \(r) obj$simulate(full))
   data_vals <- model$ir$values
   same_as_data <- function(sim, v) {

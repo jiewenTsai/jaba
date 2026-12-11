@@ -27,11 +27,12 @@ model is then built by \code{jaba(model, data, ..., bayes = TRUE)}.}
 \item{data, ...}{Data and other \code{\link[=jaba]{jaba()}} arguments when \code{model} is BUGS code.}
 
 \item{k}{Quadrature points per dimension (product grid) or level (sparse
-grid). Default 3.}
+grid). By default 5 for up to 3 outer parameters and 3 for more (product
+grid), 4 for the sparse grid (see Details).}
 
 \item{grid}{\code{"product"} or \code{"sparse"}. When neither \code{k} nor \code{grid} is
-given, the product grid is used up to 6 outer parameters (729 points) and
-the sparse grid beyond (with a message).}
+given, the product grid is used up to 6 outer parameters and the sparse
+grid beyond (with a message).}
 
 \item{start}{Optional start for \code{model$obj$par}; by default the posterior
 mode from \code{jaba_ml()}.}
@@ -56,15 +57,25 @@ original scale: for a variance whose original-scale mode is 0, the
 quadrature of the latent variables is re-placed at the unconstrained mode
 before the grid is built.
 
-\verb{$checks} (also printed) holds the largest gradient at the mode, the
-condition number of the scaled Hessian (large values mean a nearly
-unidentified combination of parameters), the number of grid points with a
-non-finite log posterior, and a separate estimate of log p(y) by importance
+\verb{$checks} (also printed) holds the distance to the mode in joint standard
+errors (\code{newton_decrement}) and the largest gradient there; \code{hess_cond},
+the ratio of the largest to the smallest eigenvalue of the Hessian scaled
+to unit diagonal (large values mean a nearly unidentified combination of
+parameters; the condition number in Skrondal and Rabe-Hesketh's sense is
+its square root, also printed); the number of grid points with a
+non-finite log posterior; \code{tail_ratio}, the drop of the log posterior 2 and
+3 SDs either side of the mode along each parameter (the others at their
+conditional modes), divided by the Gaussian drop z^2 / 2, with the
+parameters outside 0.7 to 1.4 in \code{tail_flagged}; for grids of up to 500
+points with d >= 2, \code{order_change}, the change in log p(y) when the
+parameters are taken in reverse order (the grid is placed by a Cholesky
+factor, so it depends on the order; 0 for a Gaussian posterior); and a
+separate estimate of log p(y) by importance
 sampling: \code{check_draws} draws at the mode, scaled by the inverse Hessian,
 from an equal mixture of a Gaussian and a t with 6 degrees of freedom, in
 antithetic pairs. It reports the estimate, its SE, the
-difference from the grid (\verb{$log_ml_change}) and the Pareto k of the weights
-(Vehtari et al., 2024). The estimate is reliable when k is below
+difference from the grid (\verb{$log_ml_change}, printed also in SEs) and the
+Pareto k of the weights (Vehtari et al., 2024). The estimate is reliable when k is below
 \code{min(1 - 1 / log10(check_draws), 0.7)}. When the grid differs from it by
 more than 0.1 (and 3 SE), use a larger \code{k} or check with \code{jaba_mcmc()}.
 With 200 draws the error of the estimate is about 0.02 to 0.05, so the check
@@ -101,10 +112,28 @@ Hessian, while INLA computes its hyperparameter marginals separately. It is
 not classical empirical Bayes, which treats the outer parameters as known
 and gives them no posterior SD.
 \item \code{k > 1} with the product grid has \code{k^d} points for \code{d} outer parameters,
-so it suits small \code{d}.
-\item \code{grid = "sparse"} uses a Smolyak sparse grid of level \code{k} from mvQuad
-(for \code{d = 30}, level 3 has 1,891 points instead of \code{3^30}).
+so it suits small \code{d}. Its error falls in steps: k = 2 and 3 are in the
+same rate class as k = 1 (rate class floor((k + 2) / 3); Bilodeau,
+Stringer and Tang, 2026), with a smaller constant; k = 4 to 6 are one
+class better. So compare k = 3 with k = 5, not with k = 4. INLA's CCD
+design is also in the class of k = 1 to 3.
+\item \code{grid = "sparse"} uses a Smolyak sparse grid of level \code{k} from mvQuad,
+built from the nested Genz-Keister rule (\code{"nHe"}; Heiss and Winschel,
+2008), whose weights are far less negative than those of the
+Gauss-Hermite rule (\code{options(jaba.sparse_rule = "GHe")} restores the
+old rule). Levels 2 and 3 are in the class of k = 1, level 4 in the
+next one. For \code{d = 16}, level 3 has 513 points and level 4 has 5,057,
+instead of \code{3^16}.
 }
+
+The default depends on the number \code{d} of outer parameters: the product
+grid with k = 5 for \code{d <= 3}, with k = 3 for \code{d <= 6}, and the sparse grid
+of level 4 beyond (level 3 when level 4 would need more than 10,000
+points, from \code{d = 20}), with a message. In \code{bench/elgm} (in the
+source) the posterior SDs of these defaults were within 3 to 5\% of the
+reference (eight schools, \code{d = 2}; a logistic GLMM, \code{d = 7}; a 2PL,
+\code{d = 16}), where the earlier defaults (k = 3, sparse Gauss-Hermite level 3)
+were 8 to 10\% off.
 
 Means and SDs come from the grid nodes. Quantiles (\verb{quantiles =}):
 \code{"skew"} (default) uses the grid's mean, SD and skewness of each parameter
@@ -116,9 +145,9 @@ evaluation each; the sampler of \verb{$checks}), and prints the effective sample
 size and the Pareto k.
 
 With many outer parameters the grid's SDs can be too small: for a 2PL with
-16 outer parameters, sparse grids of level 3 and 4 gave SDs up to 5 to 8\%
-below importance sampling (\code{bench/elgm} in the source). Means were within
-0.03 SD. When intervals matter at large \code{d}, use \code{quantiles = "sir"}
+16 outer parameters, the sparse grid of level 4 gave SDs about 4\% (level 3:
+6\%) from importance sampling (\code{bench/elgm} in the source). Means were
+within 0.03 SD. When intervals matter at large \code{d}, use \code{quantiles = "sir"}
 (with \code{cores}) or \code{jaba_mcmc()}.
 
 The summary is on the scale of \code{model$obj$par}: \code{log_par} variables appear

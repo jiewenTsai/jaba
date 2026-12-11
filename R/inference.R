@@ -142,7 +142,7 @@ jaba_wald <- function(fit, fun, null = 0) {
 # par（obj$par 的尺度）→ fun 的參數：BUGS 模式用 jaba_values() 的原尺度清單，jaba_rtmb() 的模式用參數清單
 values_function <- function(fit) {
   if (is.null(fit$model$ir)) {
-    return(function(par) fit$model$obj$env$parList(par))
+    return(function(par) eng_par_list(fit$model$obj, par))
   }
   function(par) {
     fit$par <- stats::setNames(par, names(fit$par))

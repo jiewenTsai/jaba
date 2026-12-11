@@ -78,7 +78,12 @@ jaba_register <- function(dist = list(), fun = list()) {
 #'   until the log-likelihood changes by less than 1e-6 (at most 10 rounds). The
 #'   first round is centered at the modes under the starting values.
 #'   Much faster than a fine fixed grid when each unit has two or more `sr`
-#'   dimensions.
+#'   dimensions. Choose q from 4, 7, 10 or 13: the error falls in steps, and
+#'   q = 2 and 3 are in the same rate class as Laplace (q = 1; Bilodeau,
+#'   Stringer and Tang, 2026, rate class floor((q + 2) / 3)): their error
+#'   shrinks at the same rate as Laplace's as the data per unit grow. When
+#'   comparing two values of q, take them from different classes (7 against
+#'   10, not 10 against 11).
 #' @param latent The simple interface. Used when none of `fixed`, `random`,
 #'   `sr` and `marginalize` is given. Name the latent variables (one value per
 #'   person, group or unit, such as `theta` or a random intercept `u`) as a
@@ -159,6 +164,10 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     sr_grid = sr_grid, integrate = integrate, map = map, silent = silent, dcat_sum_one = dcat_sum_one,
     sr_adaptive = sr_adaptive, latent = latent)
   source_info <- list(type = "bugs")
+  # |> cut()：模組化估計，內部分兩步（cut.R；讀書筆記 doc3 §4）
+  if (inherits(code, "jaba_dsl") && dsl_has_cut(code)) {
+    return(jaba_cut(code, data, constants, inits, method, est_args, silent))
+  }
   # R 內嵌語法（dsl.R）：先翻成 BUGS；integrate() 指定的積分方式當作 latent
   if (inherits(code, "jaba_dsl")) {
     tr <- dsl_translate(code, c(constants, data))
@@ -199,6 +208,13 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
     }
   }
   if (is.character(code)) code <- bugs_text_to_code(code)
+  # BUGS 碼裡的 cut(x)（WinBUGS／OpenBUGS）：x 的每一處使用都包了 cut() 時，同內嵌語法的 |> cut()（doc3 §4.5）
+  if (is.call(code) && bugs_has_cut(code)) {
+    if (length(c(fixed, random, sr, marginalize)) > 0) {
+      stop("jaba: with cut() in BUGS code, choose the integration with `latent =`", call. = FALSE)
+    }
+    return(jaba_cut(code, data, constants, inits, method, est_args, silent, build = list(latent = latent)))
+  }
   if (inherits(code, "jaba_bugs")) {
     spec <- code
     source_info <- spec$source
@@ -249,10 +265,18 @@ jaba <- function(code, data = list(), constants = list(), inits = list(), fixed 
         stop(paste0("jaba: a list `latent` must be named by method: list(quadrature = ..., grid = ..., ",
           "laplace = ..., sum = ...) (or sr = fixed grid, random = Laplace, marginalize = sum)"), call. = FALSE)
       }
-      auto <- auto_layers(ir, names(data), unlist(latent, use.names = FALSE), bayes)
       user_all <- unlist(latent, use.names = FALSE)
+      auto <- auto_layers(ir, names(data), user_all, bayes, assigned = user_all)
       auto[ok] <- lapply(ok, \(k) union(as.character(latent[[k]]), setdiff(auto[[k]], user_all)))
-      if (!want_quad) auto$sr_adaptive <- NULL
+      if (!want_quad) {
+        auto$sr_adaptive <- NULL
+      } else {
+        # quadrature() 一律是適應性求積。以前自動分層把 3 維以上的單位交給 Laplace、沒給點數，使用者指定的
+        # quadrature() 就落到固定格點：格點展開進磁帶，summary() 在 3 維時耗盡記憶體（2026-12-06）
+        idx_sr <- lapply(stats::setNames(auto$sr, auto$sr), \(v) ir_est_elems(ir, v))
+        ul <- unit_labels(ir, auto$sr, auto$marginalize, idx_sr)
+        auto$sr_adaptive <- default_quad_points(max(tabulate(ul$elem_unit)))
+      }
     } else {
       auto <- auto_layers(ir, names(data), as.character(latent), bayes)
     }
@@ -396,7 +420,7 @@ run_method <- function(model, method, args) {
 # 同一個因子水準共用一個參數，取該水準的第一個位置；被 map 成 NA 的元素不在 obj$par 裡
 free_positions <- function(obj, v) {
   n_free <- sum(names(obj$par) == v)
-  f <- obj$env$map[[v]]
+  f <- eng_map(obj)[[v]]
   if (is.null(f)) return(seq_len(n_free))
   code <- as.integer(f)
   lev <- sort(unique(code[!is.na(code)]))
@@ -411,6 +435,8 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
   positive <- positive_dists
   for (v in setdiff(fixed, c(log_par, pd_par))) {
     if (!v %in% nm) next
+    # logit 轉換的參數（dbeta 先驗）已在無限制尺度上估計，不需要框
+    if (identical(ir$layer$transform[[v]]$kind, "logit")) next
     sel <- which(nm == v)
     pos <- free_positions(br$obj, v)
     el <- br$idx[[v]]
@@ -488,11 +514,18 @@ default_bounds <- function(br, fixed, log_par, pd_par) {
 #' @return An object of class `jaba_fit`, a list with, among others: `par`
 #'   (estimates on the estimation scale; `coef()` labels them), `nll`
 #'   (-logLik at the estimate), `convergence` (0 when `nlminb()` reported
-#'   convergence) and `opt$message`, `max_grad` (largest absolute gradient,
+#'   convergence, or when it did not but the estimate is within 0.001 joint
+#'   standard errors of the optimum by the Newton decrement
+#'   \eqn{\sqrt{g^\top H^{-1} g}}{sqrt(g' H^-1 g)}, after up to three Newton
+#'   steps; then `opt$newton_decrement` and `opt$message_nlminb` record it)
+#'   and `opt$message`, `max_grad` (largest absolute gradient,
 #'   parameters at a bound left out), `n_nan_eval` (non-finite evaluations
 #'   that the optimizer stepped back from), and for adaptive quadrature
 #'   `adaptive_path` (log-likelihood per round), `rounds_settled`,
-#'   `quad_check` (the -logLik with other numbers of points) and `quad_tape`;
+#'   `quad_check` (the -logLik with other numbers of points, and `shift_se`:
+#'   how many joint standard errors the estimate would move with them; above
+#'   0.1 a one-dimensional fit is redone with twice the points) and
+#'   `quad_tape`;
 #'   for weights `cov` (sandwich) and `cov_model`; with `n_starts` the table
 #'   `starts`.
 #' @export
@@ -568,7 +601,34 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
     })
   }
   opt <- tryCatch(quiet_nan(stats::nlminb(par, fn, gr, lower = lower, upper = upper, control = ctrl)),
-    error = function(e) stop(nan_message(caller, e), call. = FALSE))
+    error = function(e) e)
+  # 回退順序（E34）：第一輪出錯，或沒收斂而且一路踩到很多 NaN 時，從起點重跑一次，再談下面的尺度化重跑。
+  # nlminb 遇到目標函數 NaN 會自己退回、縮小步長，但梯度 NaN（目標函數有限，例如內層求解失敗）時直接報錯。
+  # 重跑時把梯度不是有限值的點當成目標函數 NaN，nlminb 就會退回。梯度存起來，同一點不再算一次。
+  # （doc1 §7.4 與 doc2 原本建議 step.max = 0.1，把它當成 NR 第 9.7 節 lnsrch 的 stpmax。但 stpmax 每一步都限，
+  # nlminb（PORT，信賴域法）的 step.max 實測只壓住開頭，信賴半徑之後照常放大，同樣報錯。
+  # 對信賴域法，NaN 當成「這一步太大」讓它縮半徑，才是對應的做法）
+  first_bad <- inherits(opt, "error") || (opt$convergence != 0 && n_nan_eval >= 5)
+  if (first_bad) {
+    last_x <- NULL
+    last_g <- NULL
+    fn_guard <- function(x) {
+      g <- tryCatch(as.numeric(gr(x)), error = function(e) NaN)
+      last_x <<- x
+      last_g <<- g
+      if (!all(is.finite(g))) return(NaN)
+      fn(x)
+    }
+    gr_guard <- function(x) if (identical(x, last_x)) last_g else gr(x)
+    opt_s <- tryCatch(quiet_nan(stats::nlminb(par, fn_guard, gr_guard, lower = lower, upper = upper,
+      control = ctrl)), error = function(e) e)
+    if (inherits(opt, "error")) {
+      if (inherits(opt_s, "error")) stop(nan_message(caller, opt), call. = FALSE)
+      opt <- opt_s
+    } else if (!inherits(opt_s, "error") && is.finite(opt_s$objective) && opt_s$objective <= opt$objective) {
+      opt <- opt_s
+    }
+  }
   # 第一輪的訊息：精修（rel.tol 1e-14）停在 false convergence 是常態（已到數值極限），不能拿來判斷尺度問題
   msg_first <- opt$message %||% ""
   refine_code <- NA_integer_
@@ -595,7 +655,7 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
       xm <- opt$par
       xp[j] <- xp[j] + h
       xm[j] <- xm[j] - h
-      (gr(xp)[j] - gr(xm)[j]) / (2 * h)
+      (gr(xp)[j] - gr(xm)[j]) / (xp[j] - xm[j])
     }, numeric(1))
     sc <- sqrt(abs(hd))
     if (all(is.finite(sc)) && all(sc > 0)) {
@@ -611,6 +671,7 @@ outer_nlminb <- function(par, fn, gr, lower, upper, control = list(), refine = T
     }
   }
   opt$n_nan_eval <- n_nan_eval
+  opt$nan_guard <- first_bad
   opt$refine_convergence <- refine_code
   opt
 }
@@ -648,6 +709,20 @@ ml_one <- function(model, start, control, check_grid, weights) {
     stop("jaba_ml: the objective is not finite at the end of the optimization (-logLik ", opt$objective,
       "); try other `inits`", call. = FALSE)
   }
+  # nlminb 沒回報收斂：用 Newton 減量再判斷（見 converge.R）。離眾數 < 1e-3 個 SE 就接受，
+  # 否則試幾步 Newton。只在這種情形做（要算 Hessian），正常收斂的配適不變
+  if (opt$convergence != 0) {
+    free <- !at_bound(opt$par, model$lower, model$upper, tol = 1e-4)
+    nc <- newton_check(obj, opt$par, opt$objective, free)
+    opt$par <- nc$par
+    opt$objective <- nc$objective
+    opt$newton_decrement <- nc$nu
+    opt$newton_steps <- nc$newton_steps
+    if (nc$accepted) {
+      opt$message_nlminb <- opt$message
+      opt$convergence <- 0L
+    }
+  }
   # 格點檢查要讀 BUGS 的先驗並重建模式：jaba_rtmb() 的模式沒有這些，跳過
   has_sr <- length(model$layers$sr) > 0 && is.null(model$input$integrate) && !isTRUE(model$skip_grid_check) &&
     !is.null(model$ir)
@@ -662,6 +737,15 @@ ml_one <- function(model, start, control, check_grid, weights) {
   }
   check_grid <- isTRUE(check_grid) && has_sr
   if (has_sr) report_sr_resolution(res_sr, check_range = !check_grid)
+  # 格距對後驗 SD（E7）：要多錄一次 Laplace 磁帶，所以和範圍檢查一樣只在建模快的模式上做
+  if (has_sr && sum(model$timing) < 10) {
+    sp <- tryCatch(check_sr_spacing(model, opt$par), error = function(e) NULL)
+    if (length(sp$msgs) > 0) {
+      warning(paste0("jaba_ml: the sr grid is coarse relative to the posterior SD of ", paste(sp$msgs, collapse = ", "),
+        ". The error of an evenly spaced grid sum does not shrink with more data, it adds up over units. Use a finer ",
+        "`sr_grid`, or adaptive quadrature (`sr_adaptive = 10`)"), call. = FALSE)
+    }
+  }
   if (check_grid) check_sr_range(model, opt$par)
   new_fit(model, opt, sec, extra = list(refine_convergence = refine_code, n_nan_eval = n_nan_eval))
 }
@@ -756,9 +840,7 @@ check_start_objective <- function(model, par, caller, stop_on_fail = TRUE) {
   obj <- model$obj
   val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
   # 內層（Laplace）從上一次的隨機效果值開始找眾數；那裡不好時會回 NaN。歸零再試一次
-  if (!is.finite(val) && length(obj$env$random) > 0) {
-    obj$env$last.par.best[obj$env$random] <- 0
-    obj$env$last.par[obj$env$random] <- 0
+  if (!is.finite(val) && eng_reset_inner(obj)) {
     val <- tryCatch(as.numeric(obj$fn(par)), error = function(e) NaN)
   }
   if (is.finite(val) || !stop_on_fail) return(invisible(val))
@@ -791,38 +873,12 @@ fit_values <- function(fit, internal = FALSE) {
   if (is.null(fit$model$ir)) stop("jaba_values: needs a model built from BUGS code; use coef()", call. = FALSE)
   model <- fit$model
   ir <- model$ir
-  par_list <- model$obj$env$parList(fit$par)
-  out <- list()
-  for (v in model$layers$fixed) {
-    val <- ir$values[[v]]
-    if (v %in% model$layers$simplex_par) {
-      th_all <- fit$par[names(fit$par) == v]
-      off <- 0
-      for (pos in environment(model$f)$.sx[[v]]) {
-        e <- c(exp(th_all[off + seq_len(length(pos) - 1)]), 1)
-        val[pos] <- e / sum(e)
-        off <- off + length(pos) - 1
-      }
-    } else if (v %in% model$layers$pd_par) {
-      env <- environment(model$f)
-      th_all <- fit$par[names(fit$par) == v]
-      off <- 0
-      for (bi in env$.pd[[v]]) {
-        n_th <- length(bi$lt)
-        th <- th_all[off + seq_len(n_th)]
-        th[bi$dg] <- exp(th[bi$dg])
-        low <- matrix(0, bi$p, bi$p)
-        low[bi$lt] <- th
-        val[bi$pos] <- as.vector(low %*% t(low))
-        off <- off + n_th
-      }
-    } else {
-      x <- par_list[[v]]
-      if (v %in% model$layers$log_par) x <- exp(x)
-      val[model$idx[[v]]] <- x
-    }
-    out[[v]] <- val
-  }
+  # 自由參數換回模式裡的值：和目標函數同一組變換（transform.R）。
+  # 用 parList()：有 map 時 fit$par 少了固定住的元素，parList() 把它們補回來
+  par_list <- eng_par_list(model$obj, fit$par)
+  p_full <- unlist(lapply(names(par_list), \(v) setNames(as.vector(par_list[[v]]), rep(v, length(par_list[[v]])))))
+  tv <- transform_values(ir, p_full)
+  out <- tv$values[model$layers$fixed]
   # 有確定性宣告的元素（例如 lam[1, 2] <- 0，其餘元素估計），以及只由估計參數算出的確定性變數
   # （例如預設切點 cut[k] = c1 + 間距的累加）：把估計值代入，在 IR 上算這些列（和它們上游的決定性列）
   det_rows <- unlist(lapply(names(out), \(v) {
@@ -930,8 +986,15 @@ coef.jaba_bayes <- function(object, ...) {
 #'   labelled `v`; `NA` for `pd_par` elements). The covariance matrix of the
 #'   estimates (estimation scale) is attached as `attr(, "cov")`;
 #'   [stats::vcov()] returns the same matrix. Rows and columns of parameters
-#'   without a standard error are `NA`. With `scale = "original"`: columns
-#'   `par`, `est`, `se`, `z`, `p`, `lower`, `upper`.
+#'   without a standard error are `NA`. With up to 30 parameters, `-logLik`
+#'   is also evaluated 2 SEs either side of each estimate (the others moved
+#'   along with it by their regression on it); `attr(, "wald_ratio")` is the
+#'   rise divided by the quadratic value 2, and a warning names parameters
+#'   with a ratio below 0.7 (or a non-finite `-logLik` there), for which Wald
+#'   intervals are too narrow. Ratios above 1 are not flagged: the other
+#'   parameters move along a straight line rather than being re-optimized,
+#'   so the rise is an upper bound on the profile likelihood's. With `scale = "original"`: columns `par`, `est`, `se`, `z`, `p`,
+#'   `lower`, `upper`.
 #' @export
 summary.jaba_fit <- function(object, scale = c("estimation", "original"), level = 0.95, ...) {
   scale <- match.arg(scale)
@@ -987,6 +1050,19 @@ summary.jaba_fit <- function(object, scale = c("estimation", "original"), level 
   if (length(c(at_bound, fc$edge, ridge, boundary)) == 0 && !fc$bad_hessian && !fc$pd_hess) {
     warning("summary.jaba_fit: the Hessian is not positive definite; standard errors are unreliable", call. = FALSE)
   }
+  # Wald 可信度（E35，見 wald_check.R）：沿各參數 ±2 SE，目標函數的上升和二次近似的 2 差很多時提醒。
+  # 2p 次目標函數求值，只在 30 個參數以內做
+  wc <- tryCatch(wald_check(object, fc$cov), error = function(e) NULL)
+  if (!is.null(wc)) {
+    attr(out, "wald_ratio") <- wc$ratio
+    if (length(wc$flagged) > 0) {
+      warning(sprintf(paste0("summary.jaba_fit: 2 SEs from the estimate, -logLik rises much less than the ",
+        "quadratic approximation says for %s (see attr(, \"wald_ratio\"): the rise divided by 2 is below 0.7, or ",
+        "-logLik is not finite there), so their Wald intervals are too narrow. A likelihood-ratio (profile) ",
+        "interval, or a reparameterization such as log_par, is more reliable"), paste(wc$flagged, collapse = ", ")),
+        call. = FALSE)
+    }
+  }
   attr(out, "cov") <- fc$cov
   out
 }
@@ -1008,18 +1084,18 @@ fit_cov <- function(object) {
   }
   # 停在 lower/upper 上的估計（例如變異數的 MLE 是 0）：一般的 SE 不適用，數值微分也會跨出界限
   at_b <- which(at_bound(object$par, model$lower, model$upper))
-  # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
-  edge <- setdiff(log_edge(model, object$par), at_b)
-  at_b <- sort(c(at_b, edge))
   boundary <- none
   ridge <- none
   collinear <- none
   h <- NULL
   sdr <- NULL
-  if (length(at_b) == 0) {
-    h <- outer_hessian(model$obj, object$par)
-    if (all(is.finite(h))) sdr <- cov_from_hessian(h)
-  }
+  # Hessian 先算：log_edge() 只探測曲率小的參數（見那裡）
+  if (length(at_b) == 0) h <- fit_outer_hessian(object)
+  # 對數尺度的參數沒有有限界限：SD 的 MLE 是 0 時停在 log(SD) = -5 左右，梯度是 0，at_bound() 抓不到
+  edge <- setdiff(log_edge(model, object$par, h = h), at_b)
+  if (length(edge) > 0) h <- NULL
+  at_b <- sort(c(at_b, edge))
+  if (length(at_b) == 0 && all(is.finite(h))) sdr <- cov_from_hessian(h)
   cov <- if (is.null(sdr)) matrix(NA_real_, n_par, n_par) else sdr$cov.fixed
   se <- suppressWarnings(sqrt(diag(cov)))
   bad_hessian <- !is.null(h) && !all(is.finite(h))
@@ -1042,9 +1118,15 @@ fit_cov <- function(object) {
 # 對數尺度的參數（log_par）跑到邊界：SD 或變異數的 MLE 是 0、精準度的 MLE 是無限大等。
 # 往兩端各走 15（約 3e6 倍）而 -logLik 幾乎不變（下降，或上升不到 0.01）：估計值實際上在邊界上
 # （隨機截距模式、組平均數已減掉：停在 log(tau) = -5.28，SE 3.69，之前沒有警告）
-log_edge <- function(model, par, step = 15, tol = 0.01) {
+# h（外層 Hessian，可為 NULL）：只探測對角曲率 h_kk < 1 的參數。理由：探測只動 x_k、其他固定，所以看的是
+# 條件曲率 h_kk。在 x_k 方向單峰時，若某一邊 15 單位外的上升 < tol，這一邊在 [0, 15] 上處處上升 < tol；
+# 二次近似在 t = 0.15 仍準時，0.5 h_kk t^2 < tol = 0.01 給 h_kk < 0.89。所以 h_kk ≥ 1 的參數不可能是平的邊，
+# 不必各走兩次目標函數（2PL 12 題、300 人：24 次 Laplace 目標函數 15 秒，每次 vcov() 都重算）。
+# h 不可用（NULL、非有限）時照舊全部探測
+log_edge <- function(model, par, step = 15, tol = 0.01, h = NULL) {
   if (isTRUE(model$bayes)) return(integer())
   idx <- which(names(model$obj$par) %in% model$layers$log_par)
+  if (!is.null(h) && all(is.finite(h))) idx <- idx[diag(h)[idx] < 1]
   if (length(idx) == 0) return(integer())
   # 適應性求積的格點固定在估計值的尺度上，SD 變成 1e-9 時格點對不上，目標函數爆掉：改用 Laplace 的目標函數
   obj <- if (!is.null(model$laplace_obj)) model$laplace_obj else model$obj
@@ -1185,20 +1267,32 @@ ridge_is_flat <- function(obj, par, free, dir, h, rise = 2, min_ratio = 0.25) {
 # 實測：GLMM 的 x 乘 1e5，beta1 = 1.45e-5，numDeriv 的 SE 少 6%，sdreport 的 SE 多 6 倍。
 # 做法：從 1e-3 * max(|x|, 1) 開始，步長每次除以 10，直到相鄰兩次的曲率差不到 1%，用較小的那個步長。
 # 曲率對步長不一定單調（同一例在 100、10、1 個 SE 的步長上先升後降），所以看的是「穩定了沒」。
-# 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡
-scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) {
+# 一直不穩定（例如跑向無限遠、曲率幾乎是 0）就用起始步長，免得縮進梯度的數值雜訊裡。
+# 起始步長已經不到條件 SE（1 / sqrt(曲率)）的 1/10 時不再縮小：中心差分的截斷誤差相對於曲率約是
+# (步長 / 曲率變化的尺度)² / 6（NR 第 5.7 節）；概似接近常態時曲率在一個 SE 之內變化不大，所以誤差不到 0.2%。
+# 步長遠大於 SE 時差分低估曲率、高估 SE，但高估後的 SE 通常仍比步長小很多（E44 的 GLMM：高估 6 倍），照樣會縮小。
+# 這樣多數參數只要 2 次梯度，不是 4 次（有 Laplace 層時每次梯度都是一次內層最佳化：TPPCM 題目參數
+# Laplace、34 個外層參數時一個 Hessian 要幾分鐘）
+scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01, se_frac = 0.1) {
   n <- length(x)
   # 一個步長的中心差分：整條梯度差（Hessian 的第 k 欄）與第 k 個元素的曲率。
   # 選定步長後直接用存下的那一欄，不再多算兩次梯度（有 Laplace 時每次梯度都是一次內層最佳化）
   diff_col <- function(k, step_k) {
     e <- replace(numeric(n), k, step_k)
-    col <- (as.numeric(gr(x + e)) - as.numeric(gr(x - e))) / (2 * step_k)
+    xp <- x + e
+    xm <- x - e
+    # 分母用實際走的距離（E44）
+    col <- (as.numeric(gr(xp)) - as.numeric(gr(xm))) / (xp[k] - xm[k])
     list(col = col, curv = abs(col[k]))
   }
   h <- matrix(0, n, n)
   for (k in seq_len(n)) {
     s <- start * max(abs(x[k]), 1)
     first <- diff_col(k, s)
+    if (is.finite(first$curv) && first$curv > 0 && s <= se_frac / sqrt(first$curv)) {
+      h[, k] <- first$col
+      next
+    }
     # 第一步就跨出定義域（例如 SD 是 5e-5 而步長 1e-3）：先縮小到有限為止
     tries <- 0
     while (!is.finite(first$curv) && tries < max_shrink) {
@@ -1227,12 +1321,31 @@ scaled_hessian <- function(gr, x, start = 1e-3, max_shrink = 8, rel_tol = 0.01) 
 # AD 的精確外層 Hessian；做不到時回傳 NULL。
 # 沒有 random，或 random 全部用 sr 積分時（TMB 把 SR 錄成一般的帶子），obj$he() 可用。
 # 有 Laplace 時 TMB 不提供（Laplace 近似的 Hessian 要用到聯合目標的三、四階導數），會報錯
+# sr 單位 3 維以上時不用：TMB 對 SR 積分錄的梯度磁帶（obj$he() 要先建它）隨格點爆增。2026-12-06 實測
+# （每人 d 個相關 theta 的二元因素模式）：d = 2 時梯度磁帶是目標函數磁帶的 2.2 倍；d = 3 時 3 人就是 54 倍
+# （1,560 萬個運算），30 人在 16 GB 上限下 bad_alloc，200 人時程序被系統終止。改用梯度的差分（scaled_hessian()）
+# 有 Laplace 層（obj$jaba_laplace）時也不呼叫：一定失敗，而且失敗前會先做一大段工作、留下
+# 「restarting interrupted promise evaluation」的警告（TPPCM 題目參數 Laplace、500 人 10 題：SE 49–55 秒）
 ad_hessian <- function(obj, par) {
+  if (isTRUE(obj$jaba_sr_dim >= 3) || isTRUE(obj$jaba_laplace)) return(NULL)
   h <- tryCatch(obj$he(par), error = function(e) NULL)
   if (is.null(h) || !all(is.finite(h))) return(NULL)
   h <- real_matrix(h)
   if (!all(is.finite(h))) return(NULL)
   (h + t(h)) / 2
+}
+
+# 配適結果的外層 Hessian（全部參數）。求積點數的檢查（adaptive_ml()）已經在估計值、用同一個目標函數算過
+# 全部參數的 Hessian 時直接重用（fit$outer_hess）：有 Laplace 層時每次梯度都是一次內層最佳化，
+# 差分的 Hessian 很貴（TPPCM 題目參數 Laplace、500 人 10 題、34 個外層參數：一次約 40 秒，壓縮的 Hessian
+# 磁帶上約 10 分鐘）
+fit_outer_hessian <- function(object) {
+  oh <- object$outer_hess
+  n_par <- length(object$par)
+  reuse <- !is.null(oh) && identical(oh$par, object$par) && identical(oh$obj_env, object$model$obj$env) &&
+    length(oh$free) == n_par
+  if (reuse) return(oh$h)
+  outer_hessian(object$model$obj, object$par)
 }
 
 # 外層參數的 Hessian（只取 free 這些參數）：能用 AD 就用 AD，否則對 AD 梯度做 scaled_hessian。
@@ -1370,7 +1483,7 @@ post_class <- function(fit) {
   if (is.null(par)) stop("post_class: no mode stored in this object (jaba_stan results are not supported)")
   obj <- fit$model$obj
   obj$fn(par)
-  pc <- obj$report(obj$env$last.par)$post_class
+  pc <- obj$report(eng_last_par(obj))$post_class
   if (anyNA(pc) && length(fit$model$layers$sr) > 0) {
     stop("post_class: the classes depend on an `sr` variable (", paste(fit$model$layers$sr, collapse = ", "),
       "); their posterior needs a sum over the sr grid, which is not implemented yet", call. = FALSE)
@@ -1416,6 +1529,11 @@ print.jaba_fit <- function(x, ...) {
     cat("  note: the gradient is not near 0, so this may not be the maximum. Common causes: a probability\n",
       "  estimated at 0 or 1, or a parameter running off to infinity. Check summary() and jaba_values().\n", sep = "")
   }
+  if (!is.null(x$opt$message_nlminb)) {
+    cat(sprintf(paste0("  note: nlminb stopped with \"%s\", but the estimate is %.2g joint SEs from the optimum ",
+      "(Newton decrement%s), so it is accepted\n"), x$opt$message_nlminb, x$opt$newton_decrement,
+      if (isTRUE(x$opt$newton_steps > 0)) sprintf(", after %d Newton steps", x$opt$newton_steps) else ""))
+  }
   if (x$convergence != 0) {
     msg <- x$opt$message
     if (!is.null(msg) && grepl("limit", msg)) {
@@ -1455,7 +1573,7 @@ bound_notes <- function(fit, at_b, edge) {
       rhs <- cd[[3]]
       # 標準化加上的內部引數（lower_、upper_）不顯示
       if (is.call(rhs) && !is.null(names(rhs))) {
-        keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs), "."))
+        keep <- !(names(rhs) %in% c("lower_", "upper_") | startsWith(names(rhs) %||% character(), "."))
         rhs <- rhs[keep]
       }
       cd[[3]] <- rhs

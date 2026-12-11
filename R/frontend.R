@@ -70,7 +70,8 @@ latent_dists <- function(ir, v) unique(ir_row_dist(ir, ir_latent_rows(ir, v)))
 discrete_latent_dists <- c("dcat", "dbern")
 
 # 自動分層。回傳 fixed、random、sr、marginalize、log_par、pd_par、sr_adaptive 與說明用的 auto
-auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10) {
+# assigned：使用者自己指定了積分方式的變數（latent = list(...) 或管線），不對它們發「改用 Laplace」的提醒
+auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10, assigned = character()) {
   unknown <- unknown_vars(ir, data_names)
   bad <- setdiff(latent, names(ir$vars))
   if (length(bad) > 0) {
@@ -145,14 +146,15 @@ auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10) {
     if (length(sr) > 0) sr_adaptive <- sr_points
     # 每單位超過 2 維的變數（例如每人 4 個時間點的 AR(1) 效果）只能用 Laplace：提醒它可能不準
     # 只看小的多維單位（2 < 維度 ≤ 10，例如 AR(1)）；交叉設計連成一大團的變數本來就該用 Laplace
-    wide <- random[vapply(random, \(v) {
+    wide <- setdiff(random, assigned)
+    wide <- wide[vapply(wide, \(v) {
       d <- unit_dim(v)
       d > 2 && d <= 10
     }, logical(1))]
     if (length(wide) > 0) {
       message(sprintf(paste0("jaba: %s has %d or more correlated elements per unit, so it is integrated by Laplace, ",
         "which can be inaccurate when each unit has little data (binary responses). Check the fit against ",
-        "latent = list(sr = ...) with an `integrate` grid, or reparameterize."),
+        "adaptive quadrature (|> quadrature() in jaba_model(), or latent = list(quadrature = ...)), or reparameterize."),
         paste(wide, collapse = ", "), 3))
     }
   }
@@ -162,6 +164,16 @@ auto_layers <- function(ir, data_names, latent, bayes, sr_points = 10) {
     logical(1))]
   list(fixed = fixed, random = random, sr = sr, marginalize = marginalize, log_par = log_par, pd_par = pd_par,
     sr_adaptive = sr_adaptive, why = why)
+}
+
+# quadrature() 沒給點數時每維的點數：1–2 維的單位 10 點（同自動分層）。3 維以上取 10、7、4 中每單位
+# 點數 q^d 不超過 5,000 的最大者（d = 3：10，1,000 點；d = 4：7，2,401；d = 5、6：4，1,024、4,096），
+# 都高於 Laplace 的速率類（Bilodeau, Stringer & Tang 2026：floor((q + 2) / 3)，q = 4 是第 2 類）；
+# 7 維以上仍是 4（每單位 16,384 點起），記憶體由 adaptive_ml() 的檢查把關
+default_quad_points <- function(d) {
+  if (!is.finite(d) || d <= 2) return(10)
+  ok <- c(10, 7, 4)[c(10, 7, 4)^d <= 5000]
+  if (length(ok) > 0) ok[1] else 4
 }
 
 # 在乘積裡當一個因子的變數（例如 a[j] * (theta[p] - b[j])）：起始值 0 會讓整項和梯度都是 0（2PL 卡在 a = 0）。

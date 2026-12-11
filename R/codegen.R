@@ -79,48 +79,9 @@ vectorize_expr <- function(e, sub) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], vectorize_expr, sub = sub)))
 }
 
-# 強連通分量（Tarjan），回傳依拓撲順序排好的分量清單
-scc_topo <- function(n, from, to) {
-  adj <- split(to, factor(from, levels = seq_len(n)))
-  index <- integer(n)
-  low <- integer(n)
-  on_stack <- logical(n)
-  stack <- integer(0)
-  counter <- 0L
-  comps <- list()
-  strong <- function(v) {
-    counter <<- counter + 1L
-    index[v] <<- counter
-    low[v] <<- counter
-    stack <<- c(stack, v)
-    on_stack[v] <<- TRUE
-    for (w in adj[[v]]) {
-      if (index[w] == 0L) {
-        strong(w)
-        low[v] <<- min(low[v], low[w])
-      } else if (on_stack[w]) {
-        low[v] <<- min(low[v], index[w])
-      }
-    }
-    if (low[v] == index[v]) {
-      comp <- integer(0)
-      repeat {
-        w <- stack[length(stack)]
-        stack <<- stack[-length(stack)]
-        on_stack[w] <<- FALSE
-        comp <- c(comp, w)
-        if (w == v) break
-      }
-      comps[[length(comps) + 1]] <<- comp
-    }
-  }
-  for (v in seq_len(n)) if (index[v] == 0L) strong(v)
-  rev(comps)
-}
 
 # IR 宣告的迴圈索引名稱與它在格點（d$grid）裡的欄
 decl_index_names <- function(d) d$index_names
-index_col <- function(d, ix) match(ix, colnames(d$grid))
 
 # ---- dcat 向量化：x 是資料、prob 是 v[..., a:b]（恰好一個範圍索引）----
 # log p(x) = log v[..., x] − log Σ_k v[..., k]；向量化後是一行，不再逐列
@@ -239,7 +200,7 @@ mvn_group_plan <- function(d, value, rows, cenv) {
   x <- d$lhs
   if (!is.call(x) || !identical(x[[1]], as.name("["))) return(NULL)
   args <- as.list(value)[-1]
-  drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args), ".")
+  drop <- names(args) %in% c("lower_", "upper_") | startsWith(names(args) %||% character(), ".")
   args <- args[!drop]
   idx_names <- decl_index_names(d)
   plan <- tryCatch({
@@ -434,18 +395,6 @@ subst_marg <- function(e, mz) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_marg, mz = mz)))
 }
 
-# 式子裡第一個常數範圍 a:b 的長度（沒有時 NA）
-range_length <- function(e) {
-  if (!is.call(e)) return(NA_integer_)
-  if (identical(e[[1]], as.name(":")) && is.numeric(e[[2]]) && is.numeric(e[[3]])) {
-    return(as.integer(e[[3]] - e[[2]] + 1))
-  }
-  for (k in seq_along(e)[-1]) {
-    r <- range_length(e[[k]])
-    if (!is.na(r)) return(r)
-  }
-  NA_integer_
-}
 
 # 把式子裡的範圍索引 a:b 換成 .kz（dcat 的 prob[1:K] → prob[.kz]）
 subst_range <- function(e) {
@@ -454,82 +403,4 @@ subst_range <- function(e) {
   as.call(c(list(e[[1]]), lapply(as.list(e)[-1], subst_range)))
 }
 
-marg_setup <- function(ir, z) {
-  decls <- ir$decls
-  z_gid <- ir_var_rows(ir, z)
-  z_decl <- unique(ir$row_decl[z_gid])
-  if (length(z_decl) != 1) stop("marginalize: ", z, " must come from a single declaration")
-  dz <- decls[[z_decl]]
-  multi <- identical(dz$dist, "dbern")
-  # dcatlogit：類別的 logit（潛在類別迴歸，類別機率隨共變數變）
-  if (!multi && !dz$dist %in% c("dcat", "dcatlogit")) {
-    stop("marginalize: ", z, " must be dcat() or dcatlogit() (one class per unit) or dbern() (several binary ",
-      "attributes per unit)")
-  }
-  # 組別編號 = z 宣告的展開列順序（列編號已依列順序排好）
-  z_row <- z_gid - ir$gid0[z_decl]
-  n_gid <- ir_n_rows(ir)
-  label <- rep(NA_integer_, n_gid)
-  state_tab <- NULL
-  attr_of <- NULL
-  if (multi) {
-    # 多屬性：z[i, k] ~ dbern(...)，同一個 i 的 K 個屬性一起邊際化，聯合狀態 2^K 個
-    # z[i] ~ dbern() 或 z[i, 1] ~ dbern() 是 K = 1（例如零膨脹的結構零），z[i, k] 是 K 個屬性
-    tgt <- dz$lhs
-    one_attr <- is.call(tgt) && is.name(tgt[[3]]) &&
-      (length(tgt) == 3 || (length(tgt) == 4 && is.numeric(tgt[[4]]) && tgt[[4]] == 1))
-    if (!one_attr && (!is.call(tgt) || length(tgt) != 4 || !is.name(tgt[[3]]) || !is.name(tgt[[4]]))) {
-      stop("marginalize: write the attributes as ", z, "[i, k] ~ dbern(...), unit first and attribute second")
-    }
-    um <- dz$grid[z_row, , drop = FALSE]
-    unit_val <- um[, index_col(dz, as.character(tgt[[3]]))]
-    attr_of <- if (one_attr) rep(1L, length(unit_val)) else as.integer(um[, index_col(dz, as.character(tgt[[4]]))])
-    n_attr <- length(unique(attr_of))
-    if (any(table(unit_val) != n_attr) || n_attr > 12) {
-      stop("marginalize: every unit needs the same attributes ", z, "[i, 1:K] (K <= 12)")
-    }
-    if (!identical(sort(unique(attr_of)), seq_len(n_attr))) {
-      stop("marginalize: the attribute index of ", z, "[i, k] must run over 1:K")
-    }
-    label[z_gid] <- match(unit_val, unique(unit_val))
-    state_tab <- as.matrix(expand.grid(rep(list(0:1), n_attr)))
-    dimnames(state_tab) <- NULL
-    n_class <- nrow(state_tab)
-  } else {
-    # 類別數 = prob（或 logit z）在第一列的長度；算不出來時（參數沒有值）取式子裡的範圍 a:b
-    env <- list2env(c(ir$inputs, ir$values), parent = list2env(vec_fun, parent = baseenv()))
-    prob <- as.list(dz$rhs)[[if (identical(dz$dist, "dcatlogit")) "z" else "prob"]]
-    n_class <- tryCatch(length(eval(prob, as.list(as.data.frame(dz$grid)[z_row[1], , drop = FALSE]), env)),
-      error = function(e) range_length(prob))
-    if (is.na(n_class) || n_class < 2) stop("marginalize: cannot tell the number of classes of ", z)
-    label[z_gid] <- seq_along(z_gid)
-  }
-  # 從 z 的列往下標記組別：經過決定性列繼續傳，遇到其他隨機列就停；一列收到兩個不同組別就報錯
-  child <- ir_adjacency(ir, "down")
-  frontier <- z_gid
-  while (length(frontier) > 0) {
-    to <- unlist(child[frontier], use.names = FALSE)
-    from <- rep(frontier, lengths(child[frontier]))
-    la <- label[from]
-    n_lab <- tapply(la, to, \(x) length(unique(x)))
-    clash <- c(to[!is.na(label[to]) & label[to] != la], as.integer(names(n_lab)[n_lab > 1]))
-    if (length(clash) > 0) {
-      stop("marginalize: node ", ir_row_name(ir, clash[1]), " depends on more than one ", z, "[i]")
-    }
-    new <- is.na(label[to])
-    label[to[new]] <- la[new]
-    fresh <- unique(to[new])
-    frontier <- fresh[!ir$row_stoch[fresh]]
-  }
-  labeled <- which(!is.na(label))
-  block_decl <- setdiff(unique(ir$row_decl[labeled]), z_decl)
-  for (k in block_decl) {
-    d <- decls[[k]]
-    if (d$type == "stoch" && anyNA(label[ir_decl_rows(ir, k)])) {
-      stop("marginalize: declaration mixes rows with and without ", z, ": ", deparse(d$code)[1])
-    }
-  }
-  list(z = z, z_decl = z_decl, z_gid = z_gid, n_class = n_class, n_grp = length(unique(label[z_gid])),
-    label = label, block_decl = block_decl, multi = multi, state_tab = state_tab, attr_of = attr_of)
-}
 
