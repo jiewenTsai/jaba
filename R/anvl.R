@@ -434,7 +434,7 @@ anvl_core <- function(prep, n_t) {
     pi_flat <- anvl::nv_concatenate(anvl::nv_reshape(pi_tn, n_t * n_unit), f64(e1))
     grad_g <- function(G) anvl::gradient(total, wrt = "G")(G, ph, cs)$G
     d_rows <- grad_g(G)
-    pf <- anvl::pushforward(grad_g, G)
+    pf <- anvl::pushforward(grad_g)(G)
     s_cols <- lapply(seq_len(n_pass), \(cc) {
       pf(lapply(seq_len(n_ent), \(e) anvl::nv_fill(if (prep$slot[e] == cc) 1 else 0, dim(G[[e]]))))
     })
