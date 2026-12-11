@@ -20,9 +20,9 @@
 anvl_coverage <- paste0(
   "control = list(backend = \"anvl\") covers the structured Laplace layer (laplace_engine = \"louis\") ",
   "of jaba_ml() and of the frozen grid in jaba_elgm()/jaba_mcmc(), for models with: one quadrature (`sr`) ",
-  "variable, no `marginalize`, identity transforms only, outer parameters outside the Laplace blocks, ",
-  "and the densities normal, bernoulli(logit = ), partial_credit (dpcm_cols, dtppcm_cols) and categorical_logit ",
-  "(dcatlogit_cols). Not covered: control$laplace_is, options(jaba.louis_shared)")
+  "variable, no `marginalize`, identity/log/logit transforms, outer parameters outside the Laplace blocks, ",
+  "and the densities normal, bernoulli(logit = ), partial_credit (dpcm_cols, dtppcm_cols), categorical_logit ",
+  "(dcatlogit_cols), gamma, beta, lognormal, exponential and pc_sd. Not covered: control$laplace_is, options(jaba.louis_shared)")
 
 anvl_stop <- function(why) {
   stop("jaba: backend = \"anvl\" cannot be used here: ", why, ".\n", anvl_coverage, call. = FALSE)
@@ -131,9 +131,10 @@ anvl_prepare <- function(model, plan) {
   if (length(lay$marginalize) > 0) anvl_stop("the model marginalizes a discrete variable")
   tr <- ir$layer$transform
   kinds <- vapply(tr, \(x) x$kind, character(1))
-  if (any(kinds != "identity")) {
-    anvl_stop(paste0("the transforms ", paste(unique(kinds[kinds != "identity"]), collapse = ", "), " are used (",
-      paste(names(kinds)[kinds != "identity"], collapse = ", "), ")"))
+  bad_tr <- !kinds %in% c("identity", "log", "logit")
+  if (any(bad_tr)) {
+    anvl_stop(paste0("the transforms ", paste(unique(kinds[bad_tr]), collapse = ", "), " are used (",
+      paste(names(kinds)[bad_tr], collapse = ", "), ")"))
   }
   ul <- sr_unit_info(model)$ul
   n_unit <- ul$n_unit
@@ -144,7 +145,7 @@ anvl_prepare <- function(model, plan) {
     identical(s[[2]], as.name(".llu")) && is.call(s[[3]]) && length(s[[3]]) == 3, logical(1))
   other_txt <- vapply(stmts[!is_llu], \(s) paste(deparse(s, width.cutoff = 500), collapse = " "), character(1))
   skip <- grepl(paste0("^(\\.ll|\\.jac|\\.llu) <- (0|numeric)|RTMB::AD\\(\\.init|^\\.tr <- \\.tr_|<- \\.tr\\$x$|",
-    "\\.jac \\+ \\.tr\\$jac|\\.put_random|^\\.llu$|RTMB::OBS\\("), other_txt)
+    "\\.jac \\+ \\.tr\\$jac|^\\.llu\\[.*\\] <- \\.llu\\[.*\\] \\+ \\.jac$|\\.put_random|^\\.llu$|RTMB::OBS\\("), other_txt)
   if (any(!skip)) anvl_stop(paste0("the generated code has statements the translator does not read: ",
     paste(other_txt[!skip], collapse = "; ")))
   rnd <- plan$rnd
@@ -215,7 +216,8 @@ anvl_prepare <- function(model, plan) {
     }
     e
   }
-  known_d <- paste0(".d_", c("dnorm", "dbern_logit", "dtppcm_cols", "dpcm_cols", "dcatlogit_cols"))
+  known_d <- paste0(".d_", c("dnorm", "dbern_logit", "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
+    "dgamma", "dbeta", "dlnorm", "dexp", "dpc_sd"))
   for (s in stmts[is_llu]) {
     agg <- s[[3]][[3]]
     mm <- agg[[2]]
@@ -259,8 +261,9 @@ anvl_prepare <- function(model, plan) {
   if (length(sites$psi) == 0) anvl_stop("no row reads a Laplace variable")
   ent_line <- vapply(sites$psi, \(x) x$line, integer(1))
   slot <- stats::ave(seq_along(ent_line), ent_line, FUN = seq_along)
+  fixed_tr <- stats::setNames(vapply(fixed, \(v) tr[[v]]$kind %||% "identity", character(1)), fixed)
   list(ue = ue, lines = lines, sites = sites, ent_line = ent_line, slot = slot, n_unit = n_unit, k = plan$k,
-    fixed = fixed, fixed_len = plan$len[fixed])
+    fixed = fixed, fixed_len = plan$len[fixed], fixed_tr = fixed_tr, bayes = isTRUE(model$bayes))
 }
 
 # ---- 密度（anvl 或 R 的值；unit 行的列是 [n_t, n]，glob 行是 [n]） ----
@@ -320,7 +323,37 @@ anvl_make_env <- function(prep, st) {
       cuts <- list(...)
       pcm_core(x, eta, rep(list(disc), length(cuts)), cuts)
     },
-    dcatlogit_cols = function(x, ...) logit_pick(x, list(...))
+    dcatlogit_cols = function(x, ...) logit_pick(x, list(...)),
+    dgamma = function(x, shape, scale) {
+      if (!is.numeric(shape)) anvl_stop("dgamma() shape must be constant for backend = \"anvl\"")
+      x <- rw(x)
+      scale <- rw(scale)
+      (shape - 1) * log(x) - x / scale - shape * log(scale) - lgamma(shape)
+    },
+    dbeta = function(x, shape1, shape2) {
+      if (!is.numeric(shape1) || !is.numeric(shape2)) {
+        anvl_stop("dbeta() shape parameters must be constant for backend = \"anvl\"")
+      }
+      x <- rw(x)
+      (shape1 - 1) * log(x) + (shape2 - 1) * log1p(-x) - lbeta(shape1, shape2)
+    },
+    dlnorm = function(x, meanlog, sdlog) {
+      x <- rw(x)
+      meanlog <- rw(meanlog)
+      sdlog <- rw(sdlog)
+      lx <- log(x)
+      -0.5 * ((lx - meanlog) / sdlog)^2 - lx - log(sdlog) - 0.5 * log(2 * pi)
+    },
+    dexp = function(x, rate) {
+      x <- rw(x)
+      rate <- rw(rate)
+      log(rate) - rate * x
+    },
+    dpc_sd = function(x, u, alpha) {
+      x <- rw(x)
+      lam <- -log(rw(alpha)) / rw(u)
+      log(lam) - lam * x
+    }
   )
   for (nm in names(dist)) assign(paste0(".d_", nm), dist[[nm]], envir = env)
   assign("ilogit", function(x) 1 / (1 + exp(-x)), envir = env)
@@ -376,11 +409,19 @@ anvl_core <- function(prep, n_t) {
   }))
 
   eval_lines <- function(G, ph, cs) {
+    ph_val <- lapply(stats::setNames(prep$fixed, prep$fixed), \(nm) {
+      th <- ph[[nm]]
+      switch(prep$fixed_tr[[nm]],
+        identity = th,
+        log = exp(th),
+        logit = 1 / (1 + exp(-th))
+      )
+    })
     st$G <- G
-    st$ph <- ph
+    st$ph <- ph_val
     st$nodes <- cs$nodes
     st$n_t <- n_t
-    for (nm in prep$fixed) assign(nm, ph[[nm]], envir = env)
+    for (nm in prep$fixed) assign(nm, ph_val[[nm]], envir = env)
     lapply(seq_along(lines), \(li) {
       st$mode <- if (lines[[li]]$glob) "glob" else "unit"
       st$rw(eval(lines[[li]]$dens, env))
@@ -419,10 +460,23 @@ anvl_core <- function(prep, n_t) {
     w_tn <- exp(a_tn - bt(m))
     w_tn / bt(anvl::nv_sum(w_tn, axes = 1L, drop = FALSE))
   }
+  jac_ph <- function(ph) {
+    if (!prep$bayes) return(anvl_s64(0))
+    terms <- lapply(prep$fixed, \(nm) {
+      th <- ph[[nm]]
+      switch(prep$fixed_tr[[nm]],
+        identity = NULL,
+        log = anvl::nv_sum(th),
+        logit = anvl::nv_sum(-log1p(exp(-th)) - log1p(exp(th)))
+      )
+    })
+    terms <- Filter(Negate(is.null), terms)
+    if (length(terms) == 0L) anvl_s64(0) else Reduce(`+`, terms)
+  }
   obj_j <- function(psi, ph, cs) {
     dens <- eval_lines(gather_all(psi), ph, cs)
     ll <- ll_tn(dens)
-    -anvl::nv_sum(cs$log_det_u + lse_t(ll$a + cs$base_tn)) - glob_sum(dens, ll$out)
+    -anvl::nv_sum(cs$log_det_u + lse_t(ll$a + cs$base_tn)) - glob_sum(dens, ll$out) - jac_ph(ph)
   }
   g_psi <- function(psi, ph, cs) anvl::gradient(obj_j, wrt = "psi")(psi, ph, cs)$psi
   # Louis Hessian：−B − C。B 是 π 加權的逐列 Hessian（前向微分逐列梯度，每個區塊內座標一次），

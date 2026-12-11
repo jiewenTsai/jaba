@@ -156,15 +156,51 @@ test_that("anvl maps quadrature nodes through idx (theta partly given as data)",
   for (p in list(pp$par, pp$par + rnorm(length(pp$par), 0, 0.15))) expect_same_core(o, p)
 })
 
+test_that("anvl supports log and logit outer transforms (ML and Bayes) matching RTMB", {
+  skip_if_no_anvl()
+  # log 變換（lognormal 先驗的參數在 log 尺度估計）：ML 與 Bayes 皆需對齊 RTMB
+  td <- anvl_tppcm(n_person = 60, n_item = 5, sigma_prior = "lognormal")
+  for (by in c(FALSE, TRUE)) {
+    m <- jaba(td$spec, data = td$data, bayes = by)
+    expect_true("log" %in% vapply(m$ir$layer$transform, \(x) x$kind, character(1)))
+    pp <- anvl_parts(m, 6)
+    o <- anvl_pair(pp)
+    expect_same_core(o, pp$par)
+    set.seed(21 + as.integer(by))
+    expect_same_core(o, pp$par + rnorm(length(pp$par), 0, 0.15))
+  }
+  # logit 變換（beta 先驗的參數在 logit 尺度估計）+ log 變換（gamma 先驗）
+  set.seed(22)
+  n <- 60
+  n_item <- 5
+  person <- rep(seq_len(n), n_item)
+  item <- rep(seq_len(n_item), each = n)
+  th <- rnorm(n)
+  b_true <- rnorm(n_item, 0, 0.6)
+  y <- rbinom(n * n_item, 1, plogis(0.4 + th[person] - b_true[item]))
+  m_logit <- jaba_model({
+    p_shift ~ beta(2, 2)
+    sd_b ~ gamma(2, 2)
+    b ~ normal(p_shift, sd_b, dim = n_item) |> laplace()
+    theta ~ normal(0, 1, dim = n) |> quadrature(points = 6)
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  dat_l <- list(y = y, person = person, item = item, n = n, n_item = n_item)
+  for (by in c(FALSE, TRUE)) {
+    m <- jaba(m_logit, data = dat_l, bayes = by)
+    kinds <- vapply(m$ir$layer$transform, \(x) x$kind, character(1))
+    expect_identical(unname(kinds["p_shift"]), "logit")
+    expect_identical(unname(kinds["sd_b"]), "log")
+    pp <- anvl_parts(m, 6)
+    o <- anvl_pair(pp)
+    expect_same_core(o, pp$par)
+    set.seed(31 + as.integer(by))
+    expect_same_core(o, pp$par + rnorm(length(pp$par), 0, 0.15))
+  }
+})
+
 test_that("anvl stops on models outside the translator", {
   skip_if_no_anvl()
-  # 非 identity 的變換（lognormal 先驗的參數在 log 尺度估計）
-  td <- anvl_tppcm(sigma_prior = "lognormal")
-  pp <- anvl_parts(jaba(td$spec, data = td$data), 6)
-  if (any(vapply(pp$m$ir$layer$transform, \(x) x$kind, character(1)) != "identity")) {
-    expect_error(with(pp, louis_obj(m, par, q, lap, lp, hess, start, pos, mode, backend = "anvl")),
-      "transforms")
-  }
   # 外層參數在 Laplace 區塊裡（每題的斜率是外層參數，難度是 Laplace 變數）
   set.seed(11)
   n <- 80

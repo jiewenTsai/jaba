@@ -469,7 +469,9 @@ jaba_build <- function(code, constants, data, inits, fixed, random = character()
     uenv <- new.env(parent = cenv)
     gu <- gen_lines(unit_gid, n_unit, target = uenv)
     txt <- c("function(pars) {", "  .ll <- 0", "  .jac <- 0", sprintf("  .llu <- numeric(%dL)", n_unit + 1),
-      paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines), "  .llu", "}")
+      paste0("  ", head_lines), paste0("  ", par_lines), paste0("  ", gu$lines),
+      if (bayes) sprintf("  .llu[%dL] <- .llu[%dL] + .jac", n_unit + 1L, n_unit + 1L),
+      "  .llu", "}")
     eval(parse(text = txt), envir = uenv)
   }
   list(obj = obj, ir = ir, f = f, make_unit_f = make_unit_f, code_text = code_text, sec_parse = sec_parse, sec_gen = sec_gen,

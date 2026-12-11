@@ -135,7 +135,6 @@ cov_factor <- function(h) {
 # 100 倍以上，等於資料與先驗只決定得了其他方向（這是判斷用的選擇，不是定理）。
 # 正定時（chol 成功）原樣回傳，status = "pd"
 hess_classify <- function(h, fn, mode, labels = NULL, caller = "jaba_elgm", delta = 1e-8, flat_tol = 1e-4) {
-  if (!is.null(tryCatch(chol(h), error = function(e) NULL))) return(list(h = h, status = "pd", n_fixed = 0L))
   d <- nrow(h)
   if (is.null(labels)) labels <- paste0("par", seq_len(d))
   if (!all(is.finite(h))) {
@@ -147,6 +146,10 @@ hess_classify <- function(h, fn, mode, labels = NULL, caller = "jaba_elgm", delt
   s <- h / outer(sc, sc)
   s <- (s + t(s)) / 2
   ev <- base::eigen(s, symmetric = TRUE)
+  # ARM64 Accelerate 的 chol() 對最小特徵值 ~1e-16 的奇異矩陣仍會成功，必須同時檢查縮放特徵值 > delta
+  if (all(ev$values > delta) && !is.null(tryCatch(chol(h), error = function(e) NULL))) {
+    return(list(h = h, status = "pd", n_fixed = 0L))
+  }
   f0 <- fn(mode)
   lam <- ev$values
   n_fixed <- 0L
