@@ -20,19 +20,30 @@ mh_step <- function(u, lp, log_post, chol_prop, step) {
   log_r <- lp_new - lp
   # 目前的值是 -Inf 時任何有限的提案都接受（之前 log_r = Inf 不是有限值，鏈永遠不動）
   accept <- is.finite(lp_new) && (!is.finite(lp) || log(stats::runif(1)) < log_r)
-  if (accept) return(list(u = u_new, lp = lp_new, accept = TRUE))
-  list(u = u, lp = lp, accept = FALSE)
+  if (accept) return(list(u = u_new, lp = lp_new, accept = TRUE, inf = FALSE))
+  list(u = u, lp = lp, accept = FALSE, inf = !is.finite(lp_new))
 }
 
-# 提案的共變異：眾數處 Hessian 的反矩陣（u 尺度）
+# 提案的共變異：眾數處 Hessian 的反矩陣（u 尺度）。回傳右因子 R（z %*% R 的共變異是 H⁻¹），
+# 用 chol(H) 加 backsolve，不先求逆（E43）。H 不正定時：數值雜訊就把壞的特徵值換成量到的曲率
+# （hess_classify()）；鞍點或平坦方向時提案沒有好的尺度，才退回單位矩陣
 proposal_chol <- function(ff, u) {
   hess <- -ff$he(u)
-  cov_u <- tryCatch(solve(hess), error = function(e) NULL)
-  if (is.null(cov_u) || any(!is.finite(cov_u)) || any(base::eigen(cov_u, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
-    warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
-    cov_u <- diag(length(u))
+  fac <- if (all(is.finite(hess))) cov_factor(hess) else NULL
+  if (is.null(fac) && all(is.finite(hess))) {
+    hc <- tryCatch(hess_classify(hess, ff$fn, u, caller = "jaba_mcmc"), error = function(e) NULL)
+    if (!is.null(hc) && hc$status == "noise") {
+      warning(sprintf(paste0("jaba_mcmc: the Hessian at the mode was not positive definite from numerical error; ",
+        "%d direction(s) of the proposal use the curvature measured one standard error either way"), hc$n_fixed),
+        call. = FALSE)
+      fac <- cov_factor(hc$h)
+    }
   }
-  chol(cov_u)
+  if (is.null(fac)) {
+    warning("jaba_mcmc: the Hessian at the mode is not positive definite; using an identity proposal", call. = FALSE)
+    return(diag(length(u)))
+  }
+  t(fac)
 }
 
 mcmc_summary <- function(draws, chain = NULL) {
@@ -47,6 +58,11 @@ mcmc_summary <- function(draws, chain = NULL) {
     q025 = apply(draws, 2, stats::quantile, 0.025), q500 = apply(draws, 2, stats::median),
     q975 = apply(draws, 2, stats::quantile, 0.975), ess = unname(ess), row.names = NULL)
   if (length(by_chain) > 1) out$rhat <- apply(draws, 2, split_rhat, by_chain = by_chain)
+  # 分箱的 MCSE 與 τ_int（E22，見 mcse.R）；SD 與分位數的 MCSE 在 attr(, "mcse")
+  mt <- mcse_table(draws, chain)
+  out$mcse <- mt$mcse
+  out$tau <- mt$tau
+  attr(out, "mcse") <- mt
   out
 }
 
@@ -127,6 +143,9 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   tr <- outer$transform
   log_post <- safe_log_post(outer$ff$fn)
   st <- outer_start(model, start, control)
+  # 軌跡上的每一步都呼叫 fn()：結束時把 obj 的狀態還原成起點時的樣子（E3）
+  state <- eng_state_save(model$obj)
+  on.exit(eng_state_restore(model$obj, state), add = TRUE)
   u <- tr$to_u(st$par)
   chol_prop <- proposal_chol(outer$ff, u)
   d <- length(u)
@@ -143,7 +162,10 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
   }
   n_keep <- floor(n_iter / thin)
   draws <- matrix(NA_real_, n_keep, d)
+  # 每個保留樣本的 log 後驗（u 尺度，含 Jacobian）：熱化檢查用（E23）
+  lp_keep <- numeric(n_keep)
   n_acc <- 0
+  n_inf <- 0
   for (it in seq_len(burn + n_iter)) {
     res <- mh_step(u, lp, log_post, chol_prop, step)
     u <- res$u
@@ -153,15 +175,19 @@ jaba_mh <- function(model, iter = 6000, warmup = 1000, thin = 1, start = NULL, s
       next
     }
     n_acc <- n_acc + res$accept
+    n_inf <- n_inf + res$inf
     keep <- it - burn
-    if (keep %% thin == 0) draws[keep / thin, ] <- tr$to_x(u)
+    if (keep %% thin == 0) {
+      draws[keep / thin, ] <- tr$to_x(u)
+      lp_keep[keep / thin] <- lp
+    }
   }
   sec <- proc.time()[["elapsed"]] - t0
   colnames(draws) <- outer_labels(model)
   accept <- n_acc / n_iter
   structure(list(model = model, method = sprintf("random-walk MH (acceptance %.2f)", accept),
-    summary = mcmc_summary(draws), draws = draws, accept = accept, step = step, sec = sec, k = NA),
-    class = "jaba_bayes")
+    summary = mcmc_summary(draws), draws = draws, lp = lp_keep, accept = accept, step = step, n_inf = n_inf,
+    sec = sec, k = NA), class = "jaba_bayes")
 }
 
 #' Gibbs sampling over discrete outer parameters
@@ -244,8 +270,10 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
 
   n_keep <- floor(n_iter / thin)
   draws <- matrix(NA_real_, n_keep, d + length(gvars))
+  lp_keep <- numeric(n_keep)
   n_acc <- 0
   n_mh <- 0
+  n_inf <- 0
   t1 <- proc.time()[["elapsed"]]
   for (it in seq_len(burn + n_iter)) {
     # (1) 每個離散參數：列舉候選值，從精確的條件分配抽
@@ -269,12 +297,16 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
         step <- step * exp((as.numeric(res$accept) - 0.234) / sqrt(n_adapt))
       } else {
         n_acc <- n_acc + res$accept
+        n_inf <- n_inf + res$inf
         n_mh <- n_mh + 1
       }
     }
     if (it <= burn) next
     keep <- it - burn
-    if (keep %% thin == 0) draws[keep / thin, ] <- c(tr$to_x(u), unlist(grid[row_now, ]))
+    if (keep %% thin == 0) {
+      draws[keep / thin, ] <- c(tr$to_x(u), unlist(grid[row_now, ]))
+      lp_keep[keep / thin] <- lp
+    }
   }
   sec <- proc.time()[["elapsed"]] - t1
   colnames(draws) <- c(outer_labels(models[[1]]), gvars)
@@ -286,7 +318,8 @@ jaba_gibbs <- function(code, gibbs, data = list(), constants = list(), inits = l
   accept <- n_acc / n_mh
   structure(list(model = models[[1]], models = models, grid = grid,
     method = sprintf("Gibbs (discrete: %s) + random-walk MH (acceptance %.2f)", paste(gvars, collapse = ", "), accept),
-    summary = mcmc_summary(cont), discrete = discrete, draws = draws, accept = accept, step = step, sec = sec,
+    summary = mcmc_summary(cont), discrete = discrete, draws = draws, lp = lp_keep,
+    lp_check = lp_check(lp_keep), accept = accept, step = step, n_inf = n_inf, sec = sec,
     sec_build = sec_build, k = NA), class = "jaba_bayes")
 }
 

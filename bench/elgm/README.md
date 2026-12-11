@@ -91,3 +91,26 @@ For the 2PL, a second importance-sampling run (40,000 draws, ESS 23,000, another
 
      The sparse grid's SD errors are 7.6% (2PL) and 9.6% (GLMM).
    - Before this change, `jaba_draws(method = "sir")` evaluated its proposals serially (about 45 minutes for the 2PL), and `quantiles = "sir"` changed only the quantiles.
+6. **Grid rules and the defaults (doc2 E5, E55; `rules.R`, `rules_eight.csv`, `rules_glmm_2pl.csv`).** Each grid is compared with a reference: product k = 15 (eight schools; means against brute-force integration), product k = 5 (GLMM), importance sampling with 10,000 draws (2PL). Errors are the largest SD error (relative) and the largest mean error (in posterior SDs).
+
+   | Model (d) | Grid | Points | SD error | Mean error (SD) |
+   |---|---|---|---|---|
+   | eight schools (2) | product 3 (old default) | 9 | 8.9% | 0.013 |
+   | | product 5 (new default) | 25 | 3.1% | 0.007 |
+   | | product 7 | 49 | 1.4% | 0.006 |
+   | | sparse GHe 3 | 13 | 15.8% | 0.033 |
+   | | sparse nHe 4 | 17 | 13.6% | 0.129 |
+   | GLMM (7) | product 3 | 2,187 | 4.2% | 0.009 |
+   | | sparse GHe 3 (old default) | 113 | 9.6% | 0.023 |
+   | | sparse GHe 4 | 589 | 5.7% | 0.034 |
+   | | sparse nHe 3 | 99 | 6.2% | 0.021 |
+   | | sparse nHe 4 (new default) | 407 | 4.8% | 0.073 |
+   | | sparse nHe 5 | 1,317 | 3.4% | 0.020 |
+   | 2PL (16) | sparse GHe 3 (old default) | 545 | 7.6% | 0.017 |
+   | | sparse nHe 3 | 513 | 6.2% | 0.024 |
+   | | sparse nHe 4 (new default) | 5,057 | 4.3% | 0.023 |
+
+   - Sparse grids are poor at d = 2 (negative weights matter most there), so d ≤ 3 uses the product grid with k = 5.
+   - The nested Genz-Keister rule (nHe) beats Gauss-Hermite (GHe) at the same level and about the same number of points. Level 4 is the first level past the rate class of Laplace (levels 2 and 3 are in it).
+   - nHe level 4 on the 2PL: log p(y) within 0.0008 of importance sampling (SE 0.009), against 0.06 for GHe level 3; 97 s against 15 s on one core.
+   - New defaults of `jaba_elgm()`: product k = 5 for d ≤ 3, product k = 3 for d ≤ 6, sparse nHe level 4 for d ≥ 7 (level 3 when level 4 has more than 10,000 points, d ≥ 20).

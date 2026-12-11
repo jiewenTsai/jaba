@@ -64,7 +64,7 @@ test_that("jaba.ir mixture() syntax works on jaba RTMB (jaba_ml) and matches jab
   if (requireNamespace("jaba.torch", quietly = TRUE)) {
     fit_torch <- jaba.torch::jaba_fit(m_mix, dat, inits = inits, method = "ml")
     expect_lt(abs(as.numeric(logLik(fit_torch)) - as.numeric(logLik(fit_ml))), 1e-5)
-    expect_lt(abs(as.numeric(fit_torch$report$w) - unname(coef(fit_ml)["w"])), 1e-4)
+    expect_lt(abs(as.numeric(fit_torch$report$w) - stats::plogis(unname(coef(fit_ml)["logit(w)"]))), 1e-4)
     expect_lt(max(abs(coef(fit_torch)[-1L] - coef(fit_ml)[-1L])), 1e-4)
   }
 })

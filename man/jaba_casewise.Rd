@@ -4,12 +4,20 @@
 \alias{jaba_casewise}
 \title{Case-wise log-likelihoods, scores and individual parameter contributions}
 \usage{
-jaba_casewise(fit, q = 7, max_points = 2000)
+jaba_casewise(fit, q = NULL, max_points = 2000)
 }
 \arguments{
 \item{fit}{A \code{jaba_fit} from \code{\link[=jaba_ml]{jaba_ml()}}.}
 
-\item{q}{Gauss–Hermite points per latent dimension of a unit.}
+\item{q}{Gauss–Hermite points per latent dimension of a unit. \code{NULL}
+(default) uses the points of the fit when the latent variables were
+integrated by adaptive quadrature (\code{quadrature()}), so the case-wise
+terms add up to the fitted log-likelihood and the scores sum to zero at
+the estimates (and the IPCs average to the estimates); otherwise 7.
+With 7 points against a 10-point fit the score sums were 3e-3 to 7e-3
+in a 1-dimensional 2PL and Rasch model. For fits by Laplace or a fixed
+grid the case-wise terms use a different integration than the fit, so
+the scores do not sum exactly to zero (\code{q = 1} gives the Laplace terms).}
 
 \item{max_points}{Largest grid per unit (\code{q^d}); larger grids stop with an
 error.}
@@ -26,7 +34,24 @@ A list with
 \item \code{ipc}: individual parameter contributions,
 \verb{par + n * H^\{-1\} score_i}, with H the Hessian of the negative
 log-likelihood and n the number of units;
-\item \code{eap}, \code{post_sd}: posterior means and SDs of the latent elements;
+\item \code{eap}, \code{post_sd}: posterior means and SDs of the latent elements given
+the estimates (the outer parameters treated as known);
+\item \code{post_sd_total}, \code{outer_share}: the posterior SD with the uncertainty of
+the estimates added (Kass & Steffey, 1989, eq. 3.8:
+\verb{post_sd^2 + d' V d}, with \code{d} the derivative of the EAP with respect
+to the outer parameters and \code{V = vcov(fit)}), and the share of that
+variance due to the estimates. With few units per parameter the share
+is large and an ELGM fit (\code{\link[=jaba_elgm]{jaba_elgm()}}, \code{\link[=jaba_latent]{jaba_latent()}}) integrates
+the outer parameters instead of this first-order correction;
+\item \code{latent_moments}: for each latent variable with a \code{dnorm(m, s)} prior
+whose \code{m} and \code{s} are the same for all elements, \code{mean_eap} =
+(mean EAP − m) / s and \code{total_var} = (mean posterior variance +
+variance of the EAPs) / s². When an affine change of the latent
+variable can be absorbed by the other parameters (2PL, GRM: not Rasch
+with slopes fixed at 1), these are 0 and 1 at the maximum likelihood
+estimate under exact integration (Schilling & Bock, 2005), so their
+distance from 0 and 1 measures the quadrature error; \code{NULL} when no
+variable qualifies;
 \item \code{units}: the latent nodes of each unit.
 }
 }

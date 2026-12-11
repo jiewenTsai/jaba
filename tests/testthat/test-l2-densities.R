@@ -5,7 +5,9 @@ test_that("univariate densities match nimble's calculate()", {
   for (nm in names(density_cases())) {
     cs <- density_cases()[[nm]]
     md <- jaba(cs$code, data = cs$data, inits = cs$inits, fixed = cs$fixed, bayes = TRUE)
-    expect_equal(-md$obj$fn(md$obj$par), ref[[nm]], tolerance = 1e-8, label = nm)
+    # -fn = logProb + log Jacobian（logit、log、單純形等轉換）；nimble 的 logProb 不含 Jacobian
+    jac <- transform_values(md$ir, md$obj$par)$jac
+    expect_equal(-md$obj$fn(md$obj$par) - jac, ref[[nm]], tolerance = 1e-8, label = nm)
   }
 })
 

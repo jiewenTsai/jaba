@@ -3,7 +3,7 @@
 Sys.setenv(OPENBLAS_NUM_THREADS = "1")
 suppressMessages(pkgload::load_all(".", quiet = TRUE))
 
-bench_cores <- 6L
+bench_cores <- as.integer(Sys.getenv("BENCH_CORES", "6"))
 
 # eight schools（Rubin, 1981）：d = 2，tau 的後驗偏斜、原尺度眾數在邊界 0。參考值用 (mu, tau) 細格點暴力積分
 bench_eight <- function() {

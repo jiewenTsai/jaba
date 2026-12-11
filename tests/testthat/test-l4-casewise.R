@@ -172,3 +172,63 @@ test_that("sr_adaptive: adaptive Gauss-Hermite equals the fine fixed grid", {
   cw <- jaba_casewise(fit_agh, q = 10)
   expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-6)
 })
+
+test_that("jaba_casewise() adds the Kass-Steffey term for the uncertainty of the estimates", {
+  # 隨機截距線性模式：Laplace 精確。doc2 E8：凍結格點下 δ = ∂EAP/∂ψ 用 AD，V₂ = δ' vcov δ
+  set.seed(4)
+  n_g <- 30
+  grp <- rep(seq_len(n_g), each = 5)
+  u0 <- rnorm(n_g, 0, 1)
+  dat <- list(y = 2 + u0[grp] + rnorm(n_g * 5), grp = grp, n_g = n_g)
+  m <- jaba_model({
+    beta ~ normal(0, 10)
+    tau ~ half_normal(5)
+    sigma ~ half_normal(5)
+    u ~ normal(0, tau, dim = n_g) |> laplace()
+    y ~ normal(beta + u[grp], sigma)
+  })
+  fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
+  cw <- jaba_casewise(fit, q = 5)
+  v2 <- cw$post_sd_total^2 - cw$post_sd^2
+  expect_true(all(cw$outer_share > 0 & cw$outer_share < 1))
+  # 對照：每個 ψ 重新置中格點、數值微分 EAP
+  eap_at <- function(par) {
+    g <- unit_grid(fit$model, par, 5, 2000, "test")
+    pt <- unit_post(g, par)
+    rowSums(pt$post[g$ul$elem_unit, , drop = FALSE] * g$u_mat)
+  }
+  d_num <- numDeriv::jacobian(eap_at, fit$par)
+  expect_equal(unname(v2), rowSums((d_num %*% fit_cov(fit)$cov) * d_num), tolerance = 1e-6)
+  # 只看 beta 的部分有閉式 λ² Var(β̂)，λ = τ² / (τ² + σ²/5)；EAP 最接近 0 的單位幾乎只有這一部分
+  lambda <- fit$par[["tau"]]^2 / (fit$par[["tau"]]^2 + fit$par[["sigma"]]^2 / 5)
+  j <- which.min(abs(cw$eap))
+  expect_equal(unname(v2[j]), lambda^2 * vcov(fit)["beta", "beta"], tolerance = 0.02)
+  # ELGM 的後驗 SD（外層積分）：EB 低 7%，加上 V₂ 後差 2%（2026-12-06 實測 0.978；8 校時 0.84，EB 0.61）
+  lat <- jaba_latent(suppressMessages(jaba_elgm(m, data = dat)))
+  expect_equal(mean(cw$post_sd / lat$sd), 0.93, tolerance = 0.02)
+  expect_equal(mean(cw$post_sd_total / lat$sd), 0.98, tolerance = 0.02)
+})
+
+test_that("jaba_casewise() uses the points of an adaptive fit by default, so the scores sum to zero", {
+  # 預設點數 7 對 10 點的配適時，1 維 Rasch 的 score 和是 7e-3（2026-12-06 稽核）
+  set.seed(21)
+  n <- 150
+  n_item <- 4
+  th <- rnorm(n)
+  y_wide <- matrix(rbinom(n * n_item, 1, plogis(outer(th, seq(-1, 1, length.out = n_item), `-`))), n)
+  dat <- list(y = as.vector(y_wide), person = rep(seq_len(n), n_item), item = rep(seq_len(n_item), each = n),
+    n = n, n_item = n_item)
+  m <- jaba_model({
+    b ~ normal(0, 5, dim = n_item)
+    sigma ~ half_normal(3)
+    theta ~ normal(0, sigma, dim = n) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item])
+  })
+  fit <- suppressMessages(jaba(m, data = dat, method = "ml"))
+  expect_equal(fit$model$sr_adaptive, 10)
+  cw <- jaba_casewise(fit)
+  cw7 <- jaba_casewise(fit, q = 7)
+  expect_lt(max(abs(colSums(cw$scores))), 1e-3)
+  expect_gt(max(abs(colSums(cw7$scores))), max(abs(colSums(cw$scores))))
+  expect_equal(cw$loglik_total, cw$loglik_fit, tolerance = 1e-6)
+})

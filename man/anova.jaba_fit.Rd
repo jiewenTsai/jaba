@@ -26,4 +26,12 @@ edge, where the reference is a chi-bar-square mixture (for one variance,
 halve the p-value). The fits must integrate the latent variables in the
 same way: -logLik from Laplace, adaptive quadrature and a fixed grid
 differ by the integration error.
+
+The integration error is not neutral between the fits. With too few
+quadrature points the log-likelihoods are biased low by amounts that
+differ between the fits, and the test can then accept a spurious extra
+factor (Schilling & Bock, 2005, Tables 5-8). Before comparing adaptive-quadrature fits, check that
+\code{fit$quad_check} reports a shift well below 0.1 SEs for each fit (it is
+computed by default), or refit both with more points (\code{sr_adaptive}) and
+confirm the log-likelihoods do not change.
 }

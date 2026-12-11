@@ -20,7 +20,15 @@
 #' (Fisher's identity with the quadrature weights).
 #'
 #' @param fit A `jaba_fit` from [jaba_ml()].
-#' @param q Gauss–Hermite points per latent dimension of a unit.
+#' @param q Gauss–Hermite points per latent dimension of a unit. `NULL`
+#'   (default) uses the points of the fit when the latent variables were
+#'   integrated by adaptive quadrature (`quadrature()`), so the case-wise
+#'   terms add up to the fitted log-likelihood and the scores sum to zero at
+#'   the estimates (and the IPCs average to the estimates); otherwise 7.
+#'   With 7 points against a 10-point fit the score sums were 3e-3 to 7e-3
+#'   in a 1-dimensional 2PL and Rasch model. For fits by Laplace or a fixed
+#'   grid the case-wise terms use a different integration than the fit, so
+#'   the scores do not sum exactly to zero (`q = 1` gives the Laplace terms).
 #' @param max_points Largest grid per unit (`q^d`); larger grids stop with an
 #'   error.
 #' @return A list with
@@ -33,16 +41,38 @@
 #'   * `ipc`: individual parameter contributions,
 #'     `par + n * H^{-1} score_i`, with H the Hessian of the negative
 #'     log-likelihood and n the number of units;
-#'   * `eap`, `post_sd`: posterior means and SDs of the latent elements;
+#'   * `eap`, `post_sd`: posterior means and SDs of the latent elements given
+#'     the estimates (the outer parameters treated as known);
+#'   * `post_sd_total`, `outer_share`: the posterior SD with the uncertainty of
+#'     the estimates added (Kass & Steffey, 1989, eq. 3.8:
+#'     `post_sd^2 + d' V d`, with `d` the derivative of the EAP with respect
+#'     to the outer parameters and `V = vcov(fit)`), and the share of that
+#'     variance due to the estimates. With few units per parameter the share
+#'     is large and an ELGM fit ([jaba_elgm()], [jaba_latent()]) integrates
+#'     the outer parameters instead of this first-order correction;
+#'   * `latent_moments`: for each latent variable with a `dnorm(m, s)` prior
+#'     whose `m` and `s` are the same for all elements, `mean_eap` =
+#'     (mean EAP − m) / s and `total_var` = (mean posterior variance +
+#'     variance of the EAPs) / s². When an affine change of the latent
+#'     variable can be absorbed by the other parameters (2PL, GRM: not Rasch
+#'     with slopes fixed at 1), these are 0 and 1 at the maximum likelihood
+#'     estimate under exact integration (Schilling & Bock, 2005), so their
+#'     distance from 0 and 1 measures the quadrature error; `NULL` when no
+#'     variable qualifies;
 #'   * `units`: the latent nodes of each unit.
 #' @export
-jaba_casewise <- function(fit, q = 7, max_points = 2000) {
+jaba_casewise <- function(fit, q = NULL, max_points = 2000) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_casewise: needs a jaba_fit from jaba_ml()", call. = FALSE)
   if (is.null(fit$model$ir)) stop("jaba_casewise: needs a model built from BUGS code", call. = FALSE)
   model <- fit$model
+  # 預設用配適的點數：逐單位的項才會加回配適的對數概似，score 在估計值的和才是 0（2026-12-06 稽核）
+  if (is.null(q)) q <- if (is.numeric(model$sr_adaptive)) model$sr_adaptive else 7
   # adaptive 的配適：格點用建模時的 Laplace 目標函數（atomic 版的目標函數裡沒有 sr 參數）
   model_lap <- model
   if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
+  # 學生巢套在學校、學校的乘積格點太大時：巢狀求積（nested.R，doc2 E63）
+  ns <- use_nested(model_lap, q, max_points)
+  if (!is.null(ns)) return(nested_casewise(fit, model_lap, q, ns, max_points))
   g <- unit_grid(model_lap, fit$par, q, max_points, "jaba_casewise")
   n_unit <- g$n_unit
   note_fallback(g$n_fallback, "jaba_casewise")
@@ -52,10 +82,77 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
   scores <- sc[seq_len(n_unit), , drop = FALSE]
   colnames(scores) <- labels
 
-  # IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
-  # 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
-  cov <- if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov
-  cov <- unname(cov)
+  # 外層共變異只算一次（sr 單位 3 維以上時是梯度差分，很貴），IPC 與 V₂ 共用
+  cov_fit <- casewise_cov(fit)
+  ipc <- ipc_of(fit, scores, labels, cov_fit)
+
+  post <- pt$post
+  u_mat <- g$u_mat
+  elem_unit <- g$ul$elem_unit
+  eap <- rowSums(post[elem_unit, , drop = FALSE] * u_mat)
+  post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
+  names(eap) <- names(post_sd) <- g$ul$elem_name
+  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
+  v2 <- eap_outer_var(fit, g, pt$a_ref, cov_fit)
+  names(v2) <- g$ul$elem_name
+  list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
+    loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
+    post_sd = post_sd, post_sd_total = sqrt(post_sd^2 + v2), outer_share = v2 / (post_sd^2 + v2),
+    latent_moments = lm, units = unit_table(g$ul), q = q)
+}
+
+# Kass & Steffey (1989) 式 (3.8) 的第二項（doc2 E8 做法 A）：
+#   Var(θ_e | y) ≈ E[Var(θ_e | y, ψ)] + Var(E[θ_e | y, ψ]) ≈ post_sd² + δ_e' Cov(ψ̂) δ_e，δ_e = ∂EAP_e/∂ψ。
+# 格點凍結在 ψ̂（節點與 log_c 不動），EAP_e(ψ) = Σ_t π_bt(ψ) u_et 是 ψ 的光滑函數，δ 由 AD 一次取得。
+# 凍結格點只忽略「格點跟著 ψ 移動」的效果；求積準時，那是求積誤差的量級。
+# Cov(ψ̂) 用 ipc_of() 的同一個矩陣；沒有 SE 的參數當成固定（那一欄不算）
+eap_outer_var <- function(fit, g, a_ref, cov = casewise_cov(fit)) {
+  ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
+  k_lat <- nrow(g$u_mat)
+  if (length(ok) == 0 || k_lat == 0) return(rep(0, k_lat))
+  n_unit <- g$n_unit
+  eu <- g$ul$elem_unit
+  inc <- is.finite(g$log_c)
+  lc0 <- ifelse(inc, g$log_c, 0)
+  eap_fun <- function(th) {
+    s <- 0
+    num <- 0
+    for (t in seq_len(g$n_t)) {
+      ll_t <- g$f_unit(g$build_pars(th, g$u_mat[, t]))
+      w_t <- inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
+      s <- s + w_t
+      num <- num + w_t[eu] * g$u_mat[, t]
+    }
+    num / s[eu]
+  }
+  # δ 是 k_lat × p；wide_jacobian() 用兩次反向，p 次掃描（2PL 1000 人：14 秒 → 3 秒）
+  delta <- wide_jacobian(eap_fun, fit$par, k_lat)[, ok, drop = FALSE]
+  pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
+}
+
+# eap_outer_var() 的巢狀版：EAP(ψ) 是凍結的巢狀格點上 nested_moments() 的平均，δ = ∂EAP/∂ψ 由 AD
+nested_outer_var <- function(fit, g, consts, cov = casewise_cov(fit)) {
+  ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
+  k_lat <- g$ns$k_h + g$ns$k_sub
+  if (length(ok) == 0 || k_lat == 0) return(rep(0, k_lat))
+  eap_fun <- function(th) {
+    node <- function(t, r) g$f_sub(g$build_pars(th, g$u_arr[, t, r]))
+    top <- function(t) g$f_top(g$build_pars(th, g$u_arr[, t, 1]))
+    nested_moments(g, node, top, consts)$m1
+  }
+  delta <- wide_jacobian(eap_fun, fit$par, k_lat)[, ok, drop = FALSE]
+  pmax(rowSums((delta %*% cov[ok, ok, drop = FALSE]) * delta), 0)
+}
+
+# IPC 與 V₂ 用的外層共變異（加權配適用模式本身的 H^{-1}）
+casewise_cov <- function(fit) {
+  unname(if (!is.null(fit$cov_model)) fit$cov_model else fit_cov(fit)$cov)
+}
+
+# IPC = 估計值 + n H^{-1} s_i。H^{-1} 用 vcov() 的同一個矩陣（加權配適用模式本身的 H^{-1}）：
+# 停在界限上的參數那一欄是 NA，其他參數把它當成固定（之前直接 solve(h)，整個矩陣是 NaN、沒有警告）
+ipc_of <- function(fit, scores, labels, cov = casewise_cov(fit)) {
+  n_unit <- nrow(scores)
   ok <- which(apply(cov, 1, \(r) all(is.finite(r[is.finite(diag(cov))]))) & is.finite(diag(cov)))
   ipc <- matrix(NA_real_, nrow(scores), length(fit$par))
   if (length(ok) > 0) {
@@ -67,16 +164,67 @@ jaba_casewise <- function(fit, q = 7, max_points = 2000) {
       if (length(fit$par) - length(ok) == 1) "its" else "their"), call. = FALSE)
   }
   colnames(ipc) <- labels
+  ipc
+}
 
-  post <- pt$post
-  u_mat <- g$u_mat
-  elem_unit <- g$ul$elem_unit
-  eap <- rowSums(post[elem_unit, , drop = FALSE] * u_mat)
-  post_sd <- sqrt(pmax(rowSums(post[elem_unit, , drop = FALSE] * u_mat^2) - eap^2, 0))
-  names(eap) <- names(post_sd) <- g$ul$elem_name
-  list(loglik = pt$loglik, loglik_other = pt$loglik_other, loglik_total = sum(pt$loglik) + pt$loglik_other,
-    loglik_fit = -fit$nll, scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc, eap = eap,
-    post_sd = post_sd, units = unit_table(g$ul), q = q)
+# jaba_casewise() 的巢狀版：單位是學校，對數概似與 score 來自巢狀求積（nested.R）。
+# EAP、後驗 SD 由 nested_moments() 在同一組格點上算；Kass–Steffey 第二項同 eap_outer_var()（格點凍結，δ 由 AD）
+nested_casewise <- function(fit, model, q, ns, max_points) {
+  g <- nested_grid(model, fit$par, q, ns, max_points)
+  note_fallback(g$n_fallback, "jaba_casewise")
+  nt <- nested_tape(g, fit$par)
+  n_unit <- g$n_top
+  sc <- wide_jacobian(nt$tape, fit$par)
+  labels <- outer_labels(fit$model)
+  scores <- sc[seq_len(n_unit), , drop = FALSE]
+  colnames(scores) <- labels
+  ll <- nt$ll
+  cov_fit <- casewise_cov(fit)
+  mom <- nested_moments(g, nt$readers$node, nt$readers$top, nt$consts)
+  eap <- mom$m1
+  post_sd <- sqrt(pmax(mom$m2 - eap^2, 0))
+  names(eap) <- names(post_sd) <- ns$ul_top$elem_name
+  v2 <- nested_outer_var(fit, g, nt$consts, cov_fit)
+  names(v2) <- ns$ul_top$elem_name
+  lm <- tryCatch(latent_moments(fit, eap, post_sd), error = function(e) NULL)
+  list(loglik = ll[seq_len(n_unit)], loglik_other = ll[n_unit + 1], loglik_total = sum(ll), loglik_fit = -fit$nll,
+    scores = scores, score_other = sc[n_unit + 1, ], ipc = ipc_of(fit, scores, labels, cov_fit), eap = eap,
+    post_sd = post_sd, post_sd_total = sqrt(post_sd^2 + v2), outer_share = v2 / (post_sd^2 + v2),
+    latent_moments = lm, units = unit_table(ns$ul_top), q = q, nested = TRUE,
+    sub_units = data.frame(node = ns$ul_sub$elem_name, sub_unit = ns$ul_sub$elem_unit,
+      unit = ns$sub_top[ns$ul_sub$elem_unit]))
+}
+
+# PX 型的潛在動差診斷（doc2 E56；Schilling & Bock, 2005, 式 20–21）。
+# 先驗 θ ~ N(m, s²) 的 m、s 固定，而模式對 θ 的仿射變換可由其他參數吸收時（2PL、GRM：a、b 跟著變），
+# 在 MLE 上 m、s 的分數為 0，也就是
+#   平均 EAP = m，平均後驗變異 + EAP 的變異 = s²（全變異公式；變異用 1/n）。
+# 積分精確時這是恆等式，偏離量就是求積誤差的量尺（S&B 用它看點數夠不夠）。
+# 吸收不了的模式（Rasch 斜率固定為 1 時，s 不能被吸收）偏離是正常的，所以只回報、不警告。
+# 只看先驗是 dnorm 且所有元素的 m、s 相同的變數
+latent_moments <- function(fit, eap, post_sd) {
+  model <- fit$model
+  ir <- model$ir
+  vals <- jaba_values(fit)
+  values <- utils::modifyList(ir$values, vals)
+  var_of <- sub("\\[.*$", "", names(eap))
+  out <- lapply(unique(var_of), \(v) {
+    rows <- ir_var_rows(ir, v)
+    if (length(rows) == 0 || !all(ir_row_dist(ir, rows) %in% "dnorm")) return(NULL)
+    up <- ir_ancestors(ir, rows)
+    vv <- ir_calculate(ir, up[!ir$row_stoch[up]], values)
+    m <- vapply(rows, \(g) ir_row_param(ir, g, "mean", vv), numeric(1))
+    s <- vapply(rows, \(g) ir_row_param(ir, g, "sd", vv), numeric(1))
+    if (!all(is.finite(c(m, s))) || diff(range(m)) > 1e-12 || diff(range(s)) > 1e-12) return(NULL)
+    e <- eap[var_of == v]
+    p <- post_sd[var_of == v]
+    total <- mean(p^2) + mean(e^2) - mean(e)^2
+    data.frame(var = v, n = length(e), mean_eap = (mean(e) - m[1]) / s[1], total_var = total / s[1]^2)
+  })
+  out <- do.call(rbind, out)
+  if (is.null(out)) return(NULL)
+  rownames(out) <- NULL
+  out
 }
 
 unit_table <- function(ul) {
@@ -100,7 +248,7 @@ unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   n_unit <- ul$n_unit
   f_unit <- model$make_unit_f(ul$unit_gid, n_unit)
   k_lat <- length(ul$elem_unit)
-  if (k_lat != sum(lengths(obj$env$parList(par)[latent]))) {
+  if (k_lat != sum(lengths(eng_par_list(obj, par)[latent]))) {
     stop(caller, ": latent variables with `map` are not supported", call. = FALSE)
   }
 
@@ -110,12 +258,12 @@ unit_grid <- function(model, par, q, max_points, caller, lap = NULL) {
   if (k_lat > 0) {
     if (is.null(lap)) lap <- unit_laplace(model, par)
     lap$fn(par)
-    mode <- lap$env$last.par[lap$env$random]
-    hess <- lap$env$spHess(lap$env$last.par, random = TRUE)
+    mode <- eng_last_par(lap)[eng_random_index(lap)]
+    hess <- eng_inner_hessian(lap, eng_last_par(lap))
   }
   gh <- gh_rule(q)
   dims <- tabulate(ul$elem_unit, n_unit)
-  if (q^max(dims) > max_points) {
+  if (rule_points(max(dims), q) > max_points) {
     hint <- if (caller == "jaba_ml") {
       paste0("With `weights` each unit is integrated by its own grid over all its latent variables, so units with ",
         "many latent variables (such as schools with many students) are not supported")
@@ -136,9 +284,9 @@ unit_laplace <- function(model, par) {
   obj <- model$obj
   latent <- c(model$layers$random, model$layers$sr)
   # sr 變數已被積掉，parList() 給 NA：從 0 開始找眾數
-  start <- obj$env$parList(par)
+  start <- eng_par_list(obj, par)
   for (v in latent) start[[v]][is.na(start[[v]])] <- 0
-  RTMB::MakeADFun(model$f, start, random = latent, map = obj$env$map, silent = TRUE)
+  RTMB::MakeADFun(model$f, start, random = latent, map = eng_map(obj), silent = TRUE)
 }
 
 # 單位內的尺度矩陣 L（L L' = H^{-1}，下三角）。H 不正定（單位的內層眾數沒收斂）時退回對角：
@@ -156,9 +304,15 @@ unit_quadrature <- function(mode, hess, elem_unit, n_unit, q) {
   gh <- gh_rule(q)
   k_lat <- length(elem_unit)
   dims <- tabulate(elem_unit, n_unit)
+  use_s7 <- identical(inner_rule(), "stroud7")
   grids <- lapply(setNames(nm = as.character(unique(dims))), \(d) {
     d <- as.integer(d)
     if (d == 0) return(list(x = matrix(0, 1, 0), lc = 0, ref = 1L))
+    if (use_s7 && d %in% 3:6) {
+      # log_c = log w − log φ(x)：和乘積規則同一種權重（對 N(0, I) 的規則換成對 dx）；第一點是中心
+      sr7 <- stroud7_rule(d)
+      return(list(x = sr7$x, lc = log(sr7$w) - rowSums(stats::dnorm(sr7$x, log = TRUE)), ref = 1L))
+    }
     x <- as.matrix(expand.grid(rep(list(gh$nodes), d)))
     lw <- rowSums(matrix(log(gh$weights)[as.matrix(expand.grid(rep(list(seq_len(q)), d)))], ncol = d))
     lc <- lw - rowSums(stats::dnorm(x, log = TRUE))
@@ -244,12 +398,28 @@ unit_ll_tape <- function(g, par) {
 # 回傳 (單位數 + 1) × 外層參數，最後一列是不屬於任何單位的部分
 unit_scores <- function(g, par, post) {
   w_all <- rbind(post, c(1, rep(0, g$n_t - 1)))
-  score_tape <- RTMB::MakeTape(function(th) {
+  wide_jacobian(function(th) {
     acc <- 0
     for (t in seq_len(g$n_t)) acc <- acc + w_all[, t] * g$f_unit(g$build_pars(th, g$u_mat[, t]))
     acc
   }, par)
-  score_tape$jacobian(par)
+}
+
+# f: R^p -> R^m 在 par 的 Jacobian（m × p）。磁帶的 $jacobian() 每個輸出做一次反向掃描、每次掃整條磁帶，
+# 逐單位的輸出（m = 單位數）時成本隨單位數平方成長。m > p 時改用兩次反向：
+#   G(v) = ∇_θ Σ_i v_i f_i(θ) = J' v 對 v 是線性的，所以 G 對 v 的 Jacobian 就是 J'，只要 p 次掃描
+#   （G 的磁帶約為 f 的 3 倍）。2PL 1000 人：score 12.7 秒 → 1.6 秒，差 1e-15
+# f 可以是 R 函數或磁帶（MakeTape 的結果可以在另一個 MakeTape 裡呼叫）
+wide_jacobian <- function(f, par, n_out = NULL) {
+  par0 <- as.numeric(par)
+  n_par <- length(par0)
+  if (is.null(n_out)) n_out <- length(f(par0))
+  if (n_out <= n_par) return(RTMB::MakeTape(function(th) f(th), par0)$jacobian(par0))
+  # 輸入順序 (v, θ)：AD 向量放前面（c(數值, AD) 不行，c(AD, 數值) 可以）
+  tape_v <- RTMB::MakeTape(function(z) sum(z[seq_len(n_out)] * f(z[n_out + seq_len(n_par)])), c(rep(0, n_out), par0))
+  grad_v <- tape_v$jacfun()
+  tape_t <- RTMB::MakeTape(function(v) grad_v(c(v, par0))[n_out + seq_len(n_par)], rep(0, n_out))
+  t(tape_t$jacobian(rep(0, n_out)))
 }
 
 # 加權的負對數擬概似：-Σ_b w_b log ∫ p(y_b, u | θ) du - (不屬於任何單位的部分)。
@@ -285,12 +455,22 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   }
   par <- if (is.null(start)) model$obj$par else start
   names(par) <- names(model$obj$par)
+  # 學生巢套在學校、學校的乘積格點太大時：巢狀求積（nested.R，doc2 E63）。單位是學校
+  ns <- use_nested(model, q, 2000)
+  make_grid <- function(par) {
+    if (is.null(ns)) return(unit_grid(model, par, q, 2000, "jaba_ml"))
+    g <- nested_grid(model, par, q, ns)
+    g$n_unit <- g$n_top
+    g$ul <- ns$ul_top
+    g
+  }
+  make_tape <- function(g, par, w) if (is.null(ns)) weighted_tape(g, par, w) else nested_weighted_tape(g, par, w)
   prev <- Inf
   path <- numeric()
   for (r in seq_len(max_rounds)) {
-    g <- unit_grid(model, par, q, 2000, "jaba_ml")
+    g <- make_grid(par)
     if (r == 1) weights <- check_unit_weights(weights, g)
-    tp <- weighted_tape(g, par, weights)
+    tp <- make_tape(g, par, weights)
     fn <- function(x) as.numeric(tp(x))
     gr <- function(x) as.numeric(tp$jacobian(x))
     opt <- outer_nlminb(par, fn, gr, model$lower, model$upper, control, refine = FALSE)
@@ -310,8 +490,8 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   }
   # 最後一輪：中心放在估計值，在這組格點上再最佳化一次，擬概似、梯度、Hessian 與 score 都用同一組格點
   # （換了格點而不重新最佳化，梯度就不是 0）
-  g <- unit_grid(model, par, q, 2000, "jaba_ml")
-  tp <- weighted_tape(g, par, weights)
+  g <- make_grid(par)
+  tp <- make_tape(g, par, weights)
   fn <- function(x) as.numeric(tp(x))
   gr <- function(x) as.numeric(tp$jacobian(x))
   opt_f <- tryCatch(outer_nlminb(par, fn, gr, model$lower, model$upper, control), error = function(e) NULL)
@@ -324,10 +504,16 @@ weighted_ml <- function(model, weights, start = NULL, control = list(), q = NULL
   nll <- as.numeric(tp(par))
   h <- tp$jacfun()$jacobian(par)
   h <- (h + t(h)) / 2
-  pt <- unit_post(g, par)
-  sc <- unit_scores(g, par, pt$post)[seq_len(g$n_unit), , drop = FALSE]
-  # 不屬於任何單位的資料（權重 1）：沒有逐單位的 score，用它自己的資訊矩陣（模式正確時 = score 的外積）
-  other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
+  if (is.null(ns)) {
+    pt <- unit_post(g, par)
+    sc <- unit_scores(g, par, pt$post)[seq_len(g$n_unit), , drop = FALSE]
+    # 不屬於任何單位的資料（權重 1）：沒有逐單位的 score，用它自己的資訊矩陣（模式正確時 = score 的外積）
+    other_tape <- RTMB::MakeTape(function(th) -g$f_unit(g$build_pars(th, g$u_mat[, 1]))[g$n_unit + 1], par)
+  } else {
+    nt <- nested_tape(g, par)
+    sc <- wide_jacobian(nt$tape, par)[seq_len(g$n_unit), , drop = FALSE]
+    other_tape <- nested_weighted_tape(g, par, numeric(g$n_unit))
+  }
   h_other <- other_tape$jacfun()$jacobian(par)
   meat <- crossprod(sc * weights) + (h_other + t(h_other)) / 2
   # 停在界限上的參數：當成固定在估計值，其餘參數照常算（和未加權的 summary() 相同）
@@ -411,6 +597,76 @@ gh_rule <- function(q) {
   list(nodes = e$values[ord], weights = e$vectors[1, ord]^2)
 }
 
+# 7 次完全對稱求積規則，權重函數 N(0, I_d)，d = 3–6（doc2 E61、E62；doc1 §3.6）。
+# 軌道 {0}、{±r e_i}、{±s e_i ± s e_j}、{(±t, ..., ±t)}，共 2^d + 2d² + 1 點（d = 3／4／5／6：27／49／83／137），
+# 這是 Stroud (1971) E_n^{r²} 7-1 的軌道結構。和乘積 q = 4 一樣對 7 次多項式精確，所以在 Bilodeau et al. 的
+# 速率類 r = 2，但點數少很多（乘積 q = 4：64／256／1,024／4,096）。
+# 半徑與權重由動差方程解出（R = r²、S = s²、T = t²，W1 = 2 w1，W3 = 2^d w3）：
+#   x1²x2²x3²：W3 T³ = 1；x1⁴x2²：4 w2 S³ = 2；x1²x2²：4 w2 S² + W3 T² = 1，所以 S = 2T / (T − 1)；
+#   x1²、x1⁴、x1⁶：W1 R^k + 4(d − 1) w2 S^k + W3 T^k = 1、3、15，消去 W1、R 後剩 T 的一條方程。
+# 每個 d 有兩個根，取 T 最小的那個（最大半徑較小；d = 3 時 4.4 對 7.1）。d = 3–6 時所有權重為正；
+# d = 7 中心權重為負，d ≥ 8 沒有解（W1 R³ = 16 − 2d ≤ 0），所以只用到 d = 6。
+# 回傳 x（點 × d）與 w（和為 1）；單項式精確度見 tests/testthat/test-l3-quadrature-rules.R
+stroud7_rule <- function(d) {
+  if (!d %in% 3:6) stop("stroud7_rule: d must be 3 to 6", call. = FALSE)
+  parts <- function(tt) {
+    c(1 - (d - 1) * (tt - 1)^2 / (2 * tt^2) - 1 / tt^2, 3 - (d - 1) * (tt - 1) / tt - 1 / tt, 16 - 2 * d)
+  }
+  f <- function(tt) {
+    p <- parts(tt)
+    p[2]^2 - p[1] * p[3]
+  }
+  grid <- seq(1.0001, 50, length.out = 5000)
+  fv <- vapply(grid, f, numeric(1))
+  i <- which(diff(sign(fv)) != 0)[1]
+  tt <- stats::uniroot(f, grid[c(i, i + 1)], tol = 1e-15)$root
+  p <- parts(tt)
+  rr <- p[3] / p[2]
+  ss <- 2 * tt / (tt - 1)
+  w1 <- p[1] / rr / 2
+  w2 <- 1 / (2 * ss^3)
+  w3 <- 1 / tt^3 / 2^d
+  w0 <- 1 - 2 * d * w1 - 2 * d * (d - 1) * w2 - 2^d * w3
+  ax <- do.call(rbind, lapply(seq_len(d), \(i) {
+    e <- matrix(0, 2, d)
+    e[, i] <- c(-1, 1) * sqrt(rr)
+    e
+  }))
+  pr <- do.call(rbind, lapply(utils::combn(d, 2, simplify = FALSE), \(ij) {
+    e <- matrix(0, 4, d)
+    e[, ij] <- as.matrix(expand.grid(c(-1, 1), c(-1, 1))) * sqrt(ss)
+    e
+  }))
+  cube <- as.matrix(expand.grid(rep(list(c(-1, 1)), d))) * sqrt(tt)
+  x <- rbind(numeric(d), ax, pr, unname(cube))
+  w <- c(w0, rep(w1, nrow(ax)), rep(w2, nrow(pr)), rep(w3, nrow(cube)))
+  list(x = unname(x), w = w)
+}
+
+# sr 變數連成的單位中最大的維度（ad_hessian() 用）；算不出來時 NA
+sr_max_unit_dim <- function(ir, sr, idx) {
+  tryCatch({
+    ul <- unit_labels(ir, sr, character(), idx)
+    max(tabulate(ul$elem_unit, ul$n_unit))
+  }, error = function(e) NA_integer_)
+}
+
+# 一個 d 維單位的格點數
+rule_points <- function(d, q) {
+  if (identical(inner_rule(), "stroud7") && d %in% 3:6) 2^d + 2 * d^2 + 1 else q^d
+}
+
+# 內層多維單位的規則：options(jaba.inner_rule = "product"（預設，每維 q 點的乘積）或 "stroud7"
+# （3–6 維的單位改用 7 次球面規則，q 只用在其他維度）)
+inner_rule <- function() {
+  opt <- getOption("jaba.inner_rule", "product")
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("product", "stroud7")) {
+    warning("jaba: options(jaba.inner_rule) must be \"product\" or \"stroud7\"; using \"product\"", call. = FALSE)
+    opt <- "product"
+  }
+  opt
+}
+
 # 單位標記：潛在節點經由確定性節點與資料連起來的群組（union-find）。
 # 從潛在節點沿邊往下傳；資料或外層參數這類隨機節點不往下傳（它們的值是常數）
 unit_labels <- function(ir, latent, marginalize, idx) {
@@ -457,14 +713,14 @@ unit_labels <- function(ir, latent, marginalize, idx) {
   seed_name <- c(elem_name, z_names)
   seed_gid <- c(elem_gid, z_gid)
   list(unit_gid = unit_gid, n_unit = length(unit_root), elem_unit = unit_gid[elem_gid], elem_name = elem_name,
-    elem_gid = elem_gid, unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid])
+    elem_gid = elem_gid, unit_nodes = seed_name, unit_of_node = unit_gid[seed_gid], node_gid = seed_gid)
 }
 
 # 由外層參數 th（可以是 AD）與潛在值 u 組出目標函數的參數清單；有 map 時照因子水準展開
 casewise_par_builder <- function(fit, latent) {
   obj <- fit$model$obj
-  base <- obj$env$parList(fit$par)
-  map <- obj$env$map
+  base <- eng_par_list(obj, fit$par)
+  map <- eng_map(obj)
   par_names <- names(fit$par)
   lat_len <- vapply(latent, \(v) length(base[[v]]), integer(1))
   lat_off <- cumsum(c(0, lat_len))
@@ -532,10 +788,10 @@ adaptive_obj <- function(model, par, q) {
   lay <- model$layers
   sr <- lay$sr
   lap$fn(par)
-  lp <- lap$env$last.par
-  rnd <- lap$env$random
-  hess <- lap$env$spHess(lp, random = TRUE)
-  start <- lap$env$parList(par)
+  lp <- eng_last_par(lap)
+  rnd <- eng_random_index(lap)
+  hess <- eng_inner_hessian(lap, lp)
+  start <- eng_par_list(lap, par)
   k_sr <- sum(lengths(start[sr]))
   # 隨機效果在 last.par 裡依參數清單的順序排（不一定是 random 在前、sr 在後）：照名稱取 sr 的位置，依 sr 的順序
   rnd_names <- names(lp)[rnd]
@@ -544,6 +800,9 @@ adaptive_obj <- function(model, par, q) {
   h_sr <- hess[pos, pos]
   if (identical(model$quad_tape, "atomic")) {
     return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode))
+  }
+  if (identical(model$quad_tape, "lse")) {
+    return(adaptive_obj_atomic(model, par, q, lap, lp, hess, start, pos, mode, inline = TRUE))
   }
   sc <- unit_scale(h_sr, sr_unit_info(model))
   trip <- sc$trip
@@ -564,9 +823,76 @@ adaptive_obj <- function(model, par, q) {
     class = "SR")
   for (v in sr) start[[v]][] <- 0
   obj <- RTMB::MakeADFun(f_agq, start, random = c(lay$random, sr),
-    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE)
+    integrate = eng_sr_integrate(stats::setNames(rep(list(srq), length(sr)), sr), lengths(start[sr])),
+    map = eng_map(lap), silent = TRUE)
   obj$n_fallback <- n_fallback
+  obj$jaba_sr_dim <- max(lengths(sr_unit_info(model)$units))
+  obj$jaba_laplace <- length(lay$random) > 0
   obj
+}
+
+# 固定格點的目標函數：sr 變數直接放在格點 grid 上（不置中、不縮放），同建模時的 sr_grid（TMB::SR）
+fixed_grid_obj <- function(model, par, grid = seq(-7, 7, 0.2)) {
+  lap <- model$obj
+  lay <- model$layers
+  sr <- lay$sr
+  start <- eng_par_list(lap, par)
+  for (v in sr) start[[v]][] <- 0
+  obj <- RTMB::MakeADFun(model$f, start, random = c(lay$random, sr),
+    integrate = eng_sr_integrate(stats::setNames(rep(list(TMB::SR(grid)), length(sr)), sr), lengths(start[sr])),
+    map = eng_map(lap), silent = TRUE)
+  obj$jaba_sr_dim <- max(lengths(sr_unit_info(model)$units))
+  obj
+}
+
+# 適應性求積的中心發散時（adaptive_ml()）：找出一直在動的參數，單位 1–2 維時用固定格點估一次，
+# 兩個估計值都用 2q 點、各自置中的適應性求積重算 -logLik，取較好的。回傳固定格點的配適，或 NULL（保留原結果）。
+# 都會發警告
+grid_fallback <- function(model, base, fit, start0, par_path, ll_path, control) {
+  q <- model$sr_adaptive
+  labels <- outer_labels(model)
+  n_r <- length(par_path)
+  moved <- abs(par_path[[n_r]] - start0)
+  moving <- labels[order(-moved)][seq_len(sum(moved > 3))]
+  moving_txt <- if (length(moving) > 0) {
+    sprintf("%s moved by more than 3 from the starting values (", paste(utils::head(moving, 5), collapse = ", "))
+  } else {
+    "no parameter moved by more than 3 from the starting values ("
+  }
+  head_txt <- sprintf(paste0("jaba_ml: the quadrature centers did not settle in %d rounds, and -logLik grew from %.4f ",
+    "(round %d) to %.4f; %sestimation scale), as when an estimate runs to infinity (for example the slope of an ",
+    "item that splits the persons almost perfectly, a Heywood case). "), length(ll_path), -max(ll_path[-1]),
+    which.max(ll_path[-1]) + 1, -utils::tail(ll_path, 1), moving_txt)
+  advice <- "Priors (jaba_elgm(), or jaba(..., bayes = TRUE)) or bounds (`upper`) keep such estimates finite."
+  ul <- model$sr_units$ul
+  dim_u <- max(tabulate(ul$elem_unit))
+  if (dim_u > 2 || 70^dim_u * ul$n_unit > 4e6) {
+    warning(head_txt, "A fixed-grid check is too large for these units; keeping the last round. ", advice, call. = FALSE)
+    return(NULL)
+  }
+  m_g <- base
+  m_g$obj <- tryCatch(fixed_grid_obj(model, fit$par), error = function(e) NULL)
+  fit_g <- if (is.null(m_g$obj)) NULL else tryCatch(suppressWarnings(jaba_ml(m_g, start = start0, control = control)),
+    error = function(e) NULL)
+  ev <- function(p) tryCatch(as.numeric(adaptive_obj(model, p, 2 * q)$fn(p)), error = function(e) NA_real_)
+  nll_a <- ev(fit$par)
+  nll_g <- if (is.null(fit_g)) NA_real_ else ev(fit_g$par)
+  if (!is.finite(nll_g) || (is.finite(nll_a) && nll_a <= nll_g)) {
+    warning(head_txt, sprintf(paste0("A fixed-grid fit was not better (-logLik %.4f against %.4f, both with %d points ",
+      "centered at each estimate); keeping the last round. "), nll_g, nll_a, 2 * q), advice, call. = FALSE)
+    return(NULL)
+  }
+  warning(head_txt, sprintf(paste0("A fixed grid (`grid()`, nodes -7 to 7 by 0.2) fits better: -logLik %.4f against ",
+    "%.4f (both with %d points centered at each estimate); returning the fixed-grid fit. "), nll_g, nll_a, 2 * q),
+    advice, call. = FALSE)
+  fit_g$model$sr_adaptive <- NULL
+  fit_g$model$skip_grid_check <- NULL
+  fit_g$model$laplace_obj <- model$obj
+  fit_g$model$sr_units <- model$sr_units
+  fit_g$grid_fallback <- c(nll_adaptive = nll_a, nll_grid = nll_g, q_check = 2 * q)
+  fit_g$adaptive_path <- ll_path
+  fit_g$rounds_settled <- FALSE
+  fit_g
 }
 
 # 適應性求積的磁帶有多大（粗估）：資料節點在格點上的計算次數。
@@ -653,7 +979,12 @@ memory_limit_gb <- function(avail = available_memory_gb()) {
 # 記憶體因此和點數幾乎無關（代價：每筆資料在單位的完整 q^d 格點上計算，沒有依資料排序省下的部分）。
 # sr 值在每一輪固定（中心 + L x_t 是常數），所以 sr 不再是參數；random 仍用 Laplace。
 # TMB 把 atomic 當成稠密的：有 random（Laplace）時太慢，只在沒有 Laplace 層時使用（atomic_ok()）
-adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) {
+# inline = TRUE（"lse"）：同一個格點與權重，但每個節點直接呼叫逐單位的函數，不包成 atomic。
+# 有 Laplace 層時用：TMB 的 integrate = SR 疊在 Laplace 下面時，記憶體與時間爆增（TPPCM 題目參數 Laplace、
+# 500 人 10 題：146 秒、10 GB）；把求積寫成明的 log-sum-exp、只把 random 交給 TMB 的 Laplace，
+# 是同一個近似（2026-12-06 原型：3.3 秒、0.86 GB，-logLik 差 3e-3 來自格點不同）。
+# atomic 則讓 TMB 把它當成稠密的，Laplace 每一步都要穿過整個模式（慢約 9–50 倍）
+adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode, inline = FALSE) {
   lay <- model$layers
   sr <- lay$sr
   ul <- sr_unit_info(model)$ul
@@ -689,22 +1020,27 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
     pl
   }
   # 目前的外層值與 random 的眾數
-  cur <- lap$env$parList(par, lp)
+  cur <- eng_par_list(lap, par, lp)
   v_other <- unlist(lapply(nm_other, \(k) as.vector(cur[[k]])), use.names = FALSE)
   tape <- RTMB::MakeTape(function(v) f_unit(unpack(v)), c(v_other, u_mat[, 1]))
   # a_ref：目前值下每個單位在中心點那一項的值，只是避免 exp 溢位的常數
   ll_now <- vapply(seq_len(n_t), \(t) tape(c(v_other, u_mat[, t]))[seq_len(n_unit)], numeric(n_unit))
   a_now <- log_c + matrix(ll_now, n_unit, n_t)
   a_ref <- a_now[cbind(seq_len(n_unit), ref)]
-  at <- tape$atomic()
+  at <- if (inline) NULL else tape$atomic()
   inc <- is.finite(log_c)
   lc0 <- ifelse(inc, log_c, 0)
+  # inline：sr 變數放上第 t 個節點的值（常數），其餘參數照原樣
+  at_inline <- function(pars, u) {
+    for (j in seq_along(sr)) pars[[sr[j]]] <- u[sr_off[j] + seq_len(sr_len[j])]
+    f_unit(pars)
+  }
   f_atomic <- function(pars) {
-    v <- do.call(c, lapply(nm_other, \(k) as.vector(pars[[k]])))
+    v <- if (inline) NULL else do.call(c, lapply(nm_other, \(k) as.vector(pars[[k]])))
     acc <- 0
     other <- 0
     for (t in seq_len(n_t)) {
-      ll_t <- at(c(v, u_mat[, t]))
+      ll_t <- if (inline) at_inline(pars, u_mat[, t]) else at(c(v, u_mat[, t]))
       acc <- acc + inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
       if (t == 1) other <- ll_t[n_unit + 1]
     }
@@ -712,11 +1048,20 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
   }
   start_other <- start[nm_other]
   for (k in intersect(lay$random, nm_other)) start_other[[k]][] <- cur[[k]]
-  map <- lap$env$map
+  map <- eng_map(lap)
   map <- map[setdiff(names(map), sr)]
   random <- intersect(lay$random, nm_other)
-  obj <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
-    silent = TRUE)
+  make <- function() {
+    o <- RTMB::MakeADFun(f_atomic, start_other, random = if (length(random) > 0) random else NULL, map = map,
+      silent = TRUE)
+    o$fn(o$par)
+    o
+  }
+  # 稠密的 Laplace 區塊：用壓縮的 Hessian 磁帶（見 eng_with_hess_compress()）
+  dense <- inline && length(random) > 0 && eng_dense_block(hess, setdiff(seq_len(nrow(hess)), pos), pos)
+  obj <- if (dense) eng_with_hess_compress(make) else make()
+  obj$jaba_hess_compress <- dense
+  obj$jaba_laplace <- length(random) > 0
   obj$n_fallback <- uq$n_fallback
   obj
 }
@@ -726,10 +1071,20 @@ adaptive_obj_atomic <- function(model, par, q, lap, lp, hess, start, pos, mode) 
 # 而且模式適合 atomic（沒有 marginalize、沒有 Laplace 層）時才用 atomic
 quad_tape_choice <- function(model, q) {
   opt <- getOption("jaba.quad_tape", "auto")
-  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic")) {
-    warning("jaba_ml: options(jaba.quad_tape) must be \"auto\", \"expand\" or \"atomic\"; using \"auto\"",
+  if (!is.character(opt) || length(opt) != 1 || !opt %in% c("auto", "expand", "atomic", "lse")) {
+    warning("jaba_ml: options(jaba.quad_tape) must be \"auto\", \"expand\", \"atomic\" or \"lse\"; using \"auto\"",
       call. = FALSE)
     opt <- "auto"
+  }
+  # 有 Laplace 層：預設把求積寫成明的 log-sum-exp（見 adaptive_obj_atomic(inline = TRUE)）
+  lse_ok <- lse_available(model)
+  if (identical(opt, "lse") && !lse_ok$ok) {
+    warning("jaba_ml: options(jaba.quad_tape = \"lse\") is not available for this model (", lse_ok$why,
+      "); using \"auto\"", call. = FALSE)
+    opt <- "auto"
+  }
+  if (identical(opt, "lse") || (identical(opt, "auto") && lse_ok$ok && length(model$layers$random) > 0)) {
+    return(list(tape = "lse", gb = NA_real_))
   }
   ok <- atomic_ok(model)
   if (identical(opt, "atomic")) {
@@ -751,12 +1106,22 @@ quad_tape_choice <- function(model, q) {
   list(tape = "expand", gb = quad_memory_check(model, q, est))
 }
 
+# 明的 log-sum-exp 需要的條件：同 atomic_ok()，但可以有 Laplace 層
+lse_available <- function(model) {
+  lay <- model$layers
+  if (length(lay$marginalize) > 0) return(list(ok = FALSE, why = "it has `marginalize` variables"))
+  if (isTRUE(model$bayes)) return(list(ok = FALSE, why = "it was built with bayes = TRUE"))
+  if (is.null(model$make_unit_f)) return(list(ok = FALSE, why = "it was not built from BUGS code"))
+  if (any(lay$sr %in% names(eng_map(model$obj)))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
+  list(ok = TRUE, why = "")
+}
+
 atomic_ok <- function(model) {
   lay <- model$layers
   if (length(lay$marginalize) > 0) return(list(ok = FALSE, why = "it has `marginalize` variables"))
   if (isTRUE(model$bayes)) return(list(ok = FALSE, why = "it was built with bayes = TRUE"))
   if (is.null(model$make_unit_f)) return(list(ok = FALSE, why = "it was not built from BUGS code"))
-  if (any(lay$sr %in% names(model$obj$env$map))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
+  if (any(lay$sr %in% names(eng_map(model$obj)))) return(list(ok = FALSE, why = "an `sr` variable has a `map`"))
   # 有 Laplace 層時不用：TMB 把 atomic 當成稠密的，內層 Newton 每一步都要穿過整個模式。
   # 實測（2 維 dordlogit、300 人、30 校的 Laplace）每次 fn + gr 41.9 秒（展開 0.85 秒），記憶體也沒有比較少
   if (length(lay$random) > 0) {
@@ -780,6 +1145,8 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   # 從那裡開始的求積也救不回來。改成從起始值開始：每輪以目前的估計值找各單位的眾數與曲率，
   # 在那裡放求積點、估計，再換中心，直到概似不再改變
   fit <- list(par = if (is.null(start)) base$obj$par else start)
+  start0 <- fit$par
+  par_path <- list()
 
   # 每個單位一個點、中心在一輪內固定時，估計的是聯合眾數的固定點，不是 Laplace 的 MLE
   # （150 群的 logistic 模式實測 tau 12.3，glmer 的 Laplace 1.80）：q = 1 直接用 Laplace
@@ -832,13 +1199,17 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
       if (grepl("cannot be negative", conditionMessage(w))) invokeRestart("muffleWarning")
     })
     ll_path[paste0("round", r)] <- -fit$nll
+    par_path[[r]] <- fit$par
     if (abs(-fit$nll - prev) < max(tol, 1e-9 * abs(fit$nll))) {
       rounds_done <- TRUE
       break
     }
-    # 中心固定、逐輪更新是固定點迭代（Schilling & Bock, 2005）：下一輪的移動約是這一輪的 rho 倍，
-    # rho 是估計值對格點中心的敏感度（2PL 實測約 0.004）。所以第 2 輪起參數幾乎不動時，下一輪只會
-    # 再確認一次，省下一次重錄。log-lik 的改變也要小，避免 rho 接近 1 時（例如變異數往 0 漂）太早停
+    # 中心固定、逐輪更新是固定點迭代 T(c)：下一輪的移動約是這一輪的 rho 倍，
+    # rho = dT/dc = −[∂²F/∂θ²]⁻¹ ∂²F/∂θ∂c · dc/dθ 是估計值對格點中心的敏感度（2PL 實測約 0.004）。
+    # 這個收斂論證是 jaba 自己的（讀書筆記 doc1 §3.5–3.6）。Schilling & Bock (2005) 只是在一個 E 步內
+    # 固定格點的先例，沒有這個論證；Rabe-Hesketh, Skrondal & Pickles (2005) 是「走一步 Newton 再重新置中」的先例。
+    # 所以第 2 輪起參數幾乎不動時，下一輪只會再確認一次，省下一次重錄。
+    # log-lik 的改變也要小，避免 rho 接近 1 時（例如變異數往 0 漂）太早停
     move <- if (is.null(prev_par)) Inf else max(abs(fit$par - prev_par) / pmax(1, abs(fit$par)))
     if (r >= 2 && move < par_tol && abs(-fit$nll - prev) < 0.01) {
       rounds_done <- TRUE
@@ -849,32 +1220,72 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   }
   warn_negative_nll(model, fit$nll)
   unsettled <- !rounds_done && length(ll_path) == max_rounds
+  # 固定點迭代正常時，第 2 輪起概似會上升或持平。輪數用完而概似反而一路下降（> 0.5）：中心跟著發散的估計值跑，
+  # 例如某題的斜率跑向無限大（2PL 4 題、150 人：log a 到 8.9、b 到 −2035，−logLik 從 381 變 462）。
+  # 改用不依賴中心的固定格點估一次，兩個估計值都用 2q 點、各自置中重算，取較好的（grid_fallback()）
+  if (unsettled && length(ll_path) >= 3 && max(ll_path[-1]) - utils::tail(ll_path, 1) > 0.5) {
+    fb <- grid_fallback(model, base, fit, start0, par_path, ll_path, control)
+    if (!is.null(fb)) {
+      fb$sec_fit <- proc.time()[["elapsed"]] - t0
+      return(fb)
+    }
+    unsettled <- FALSE
+  }
   # 求積點夠不夠：在估計值用兩倍點數重算一次。差超過 0.01 時（每單位資料少、變異大，例如每人 4 個二元反應、
   # sigma 約 2），用兩倍點數再估一次；點數太多（記憶體）時只提醒
   if (check_q && is.finite(fit$nll)) {
     q <- model$sr_adaptive
     ul <- model$sr_units$ul
     dim_u <- max(tabulate(ul$elem_unit))
+    # 兩個點數的差用 SE 衡量（E4）：另一個點數的目標函數在估計值的梯度，配上這個點數的 Hessian，
+    # Newton 減量就是另一個點數的估計值離這裡幾個聯合 SE（見 converge.R；讀書筆記 doc1 §7.3）。
+    # 以前看兩個目標函數在同一點的 -logLik 差。doc1 §3.4 的界：兩者之差在估計值附近「處處」不超過 ε 時，
+    # 估計值最多移動 2√ε 個 SE（F̃(θ̃) ≤ F̃(θ̂) 推得 F(θ̃) − F(θ̂) ≤ 2ε，再用 F − F̂ ≈ ν²/2）。
+    # 但一個點上的差不是附近的上界：差幾乎是常數時（求積誤差多半如此）眾數不動，差在變時一個點又可能低估。
+    # 估計值要問的是移動，所以直接比梯度。
+    # 門檻 0.1 SE：求積誤差造成的偏誤遠小於抽樣誤差（doc1 §7.1 的誤差預算）。內層求積是指數收斂，
+    # q/2 與 q 差 Δ 時 q 本身的誤差約 Δ²（doc1 §7.1），所以二維時比 q/2 是保守的
+    free_q <- !at_bound(fit$par, model$lower, model$upper, tol = 1e-4)
+    h_q <- tryCatch(outer_hessian(fit$model$obj, fit$par, which(free_q)), error = function(e) NULL)
+    # summary()／vcov() 重用（fit_outer_hessian()）；obj_env 確認目標函數還是同一個
+    if (!is.null(h_q)) {
+      fit$outer_hess <- list(par = fit$par, free = which(free_q), h = h_q, obj_env = fit$model$obj$env)
+    }
+    shift_se <- function(obj_other) {
+      if (is.null(h_q) || is.null(obj_other)) return(NA_real_)
+      g <- tryCatch(as.numeric(obj_other$gr(fit$par))[free_q], error = function(e) NULL)
+      if (is.null(g)) return(NA_real_)
+      newton_decrement(g, h_q)
+    }
+    se_tol <- 0.1
     # 二維以上時點數是 (2q)^d，記憶體吃不消（2 維 GRM 的 20 × 20 點已超過 20 GB）：只在一維時加倍重估，
     # 二維時改用一半的點數比較，差很多就提醒
     if (dim_u > 1) {
       q_low <- max(2, ceiling(q / 2))
-      nll_low <- tryCatch(as.numeric(adaptive_obj(model, fit$par, q_low)$fn(fit$par)), error = function(e) NA_real_)
-      fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low)
-      if (is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05) {
+      obj_low <- tryCatch(adaptive_obj(model, fit$par, q_low), error = function(e) NULL)
+      nll_low <- if (is.null(obj_low)) NA_real_ else tryCatch(as.numeric(obj_low$fn(fit$par)), error = function(e) NA_real_)
+      se_low <- shift_se(obj_low)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_low = nll_low, shift_se = se_low)
+      # 沒有 SE 可用（Hessian 不正定）時退回 -logLik 的差
+      big <- if (is.finite(se_low)) se_low > se_tol else is.finite(nll_low) && abs(nll_low - fit$nll) > 0.05
+      if (big) {
         # 求積誤差大致隨點數幾何遞減：q/2 與 q 的差主要是 q/2 的誤差，q 本身通常小得多
         # （kp08 二維 GRM：8 與 15 點差 0.37，15 點對 RTMB 細格點只差 0.004）
-        message(sprintf(paste0("jaba_ml: -logLik is %.4f with %d quadrature points per dimension and %.4f with %d. ",
-          "The error with %d points is usually much smaller than this difference; to check, refit with ",
-          "sr_adaptive = %d (memory grows with the square of the points)"), fit$nll, q, nll_low, q_low,
-          q, q + 5))
+        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension the estimate would move %.2g joint ",
+          "SEs (-logLik %.4f vs %.4f with %d). The error with %d points is usually much smaller than this; to check, ",
+          "refit with sr_adaptive = %d (memory grows with the square of the points)"), q_low, se_low, nll_low,
+          fit$nll, q, q, q + 5))
       }
     } else if ((2 * q)^dim_u * ul$n_unit <= 4e6) {
-      nll_2q <- tryCatch(as.numeric(adaptive_obj(model, fit$par, 2 * q)$fn(fit$par)), error = function(e) NA_real_)
-      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q)
-      if (is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01) {
-        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension -logLik is %.4f, with %d it is %.4f; ",
-          "refitting with %d (set sr_adaptive to choose)"), q, fit$nll, 2 * q, nll_2q, 2 * q))
+      obj_2q <- tryCatch(adaptive_obj(model, fit$par, 2 * q), error = function(e) NULL)
+      nll_2q <- if (is.null(obj_2q)) NA_real_ else tryCatch(as.numeric(obj_2q$fn(fit$par)), error = function(e) NA_real_)
+      se_2q <- shift_se(obj_2q)
+      fit$quad_check <- c(q = q, nll = fit$nll, nll_2q = nll_2q, shift_se = se_2q)
+      big <- if (is.finite(se_2q)) se_2q > se_tol else is.finite(nll_2q) && abs(nll_2q - fit$nll) > 0.01
+      if (big) {
+        message(sprintf(paste0("jaba_ml: with %d quadrature points per dimension the estimate would move %.2g joint ",
+          "SEs (-logLik %.4f with %d, %.4f with %d); refitting with %d (set sr_adaptive to choose)"), 2 * q, se_2q,
+          fit$nll, q, nll_2q, 2 * q, 2 * q))
         model_2q <- model
         model_2q$sr_adaptive <- 2 * q
         fit_2q <- tryCatch(adaptive_ml(model_2q, start = fit$par, control = control, max_rounds = max_rounds,
@@ -904,4 +1315,64 @@ adaptive_ml <- function(model, start = NULL, control = list(), max_rounds = 10, 
   fit$quad_tape <- model$quad_tape
   fit$sec_fit <- proc.time()[["elapsed"]] - t0
   fit
+}
+
+# 逐單位對數概似的磁帶（輸入外層參數，輸出 n_unit + 1：最後一個是不屬於任何單位的部分）。格點固定在 par
+# （求積近似下的逐單位邊際概似），所以它的 Jacobian 就是 jaba_casewise() 的 scores，再微分一次得逐單位 Hessian。
+# 三層巢套時用 nested_tape()（E63）。model 是建好的模式，par 是它的外層值
+unit_loglik_tape <- function(model, par, q = 7, max_points = 2000, caller = "unit_loglik_tape") {
+  model_lap <- model
+  if (!is.null(model$laplace_obj)) model_lap$obj <- model$laplace_obj
+  ns <- use_nested(model_lap, q, max_points)
+  if (!is.null(ns)) {
+    g <- nested_grid(model_lap, par, q, ns, max_points)
+    return(list(tape = nested_tape(g, par)$tape, n_unit = g$n_top))
+  }
+  g <- unit_grid(model_lap, par, q, max_points, caller)
+  n_unit <- g$n_unit
+  a_ref <- unit_post(g, par)$a_ref
+  inc <- is.finite(g$log_c)
+  lc0 <- ifelse(inc, g$log_c, 0)
+  tape <- RTMB::MakeTape(function(th) {
+    s <- 0
+    other <- 0
+    for (t in seq_len(g$n_t)) {
+      ll_t <- g$f_unit(g$build_pars(th, g$u_mat[, t]))
+      s <- s + inc[, t] * exp(lc0[, t] + ll_t[seq_len(n_unit)] - a_ref)
+      if (t == 1) other <- ll_t[n_unit + 1]
+    }
+    c(g$log_det + a_ref + log(s), other)
+  }, par)
+  list(tape = tape, n_unit = n_unit)
+}
+
+# 逐單位的分數（n_group × p）與負對數概似的 Hessian（p × p × n_group），格點固定在 par。
+# group（長度 n_unit，值 1..n_group）先把單位加總成群（例如學生加總到學校）再微分：二次微分的成本是
+# 輸出個數 × p 次反向掃描，600 人 × 7 個參數要 25 秒，加總成 30 校後約 1 秒
+# rows：只要 Hessian 的這些列（例如只要第二步參數的列），其他列留 NA，成本按比例降低
+unit_score_hessian <- function(model, par, group = NULL, rows = NULL, q = 7, max_points = 2000) {
+  ut <- unit_loglik_tape(model, par, q, max_points)
+  n_unit <- ut$n_unit
+  if (is.null(group)) group <- seq_len(n_unit)
+  if (length(group) != n_unit) stop("unit_score_hessian: `group` must have one value per unit", call. = FALSE)
+  n_group <- max(group)
+  members <- split(seq_len(n_unit), factor(group, levels = seq_len(n_group)))
+  tape <- if (n_group == n_unit && identical(as.integer(group), seq_len(n_unit))) ut$tape else {
+    RTMB::MakeTape(function(th) {
+      ll <- ut$tape(th)
+      out <- lapply(members, \(i) sum(ll[i]))
+      do.call(c, out)
+    }, par)
+  }
+  n_out <- if (identical(tape, ut$tape)) n_unit + 1 else n_group
+  p <- length(par)
+  if (is.null(rows)) rows <- seq_len(p)
+  scores <- wide_jacobian(tape, par, n_out)
+  # jacfun() 的輸出是 Jacobian 依欄展開：第 (i, j) 元素在 i + (j - 1) * n_out；只對要的元素再微分一次
+  jf <- tape$jacfun()
+  keep <- as.vector(outer(seq_len(n_group), (rows - 1) * n_out, "+"))
+  j2 <- wide_jacobian(function(th) jf(th)[keep], par, length(keep))
+  hess <- array(NA_real_, c(p, p, n_group))
+  for (k in seq_along(rows)) hess[rows[k], , ] <- -t(j2[(k - 1) * n_group + seq_len(n_group), , drop = FALSE])
+  list(scores = scores[seq_len(n_group), , drop = FALSE], hess = hess, n_unit = n_group)
 }

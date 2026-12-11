@@ -22,10 +22,10 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
   sr <- lay$sr
   if (length(sr) == 0) return(NULL)
   lap$fn(par)
-  lp <- lap$env$last.par
-  rnd <- lap$env$random
-  hess <- lap$env$spHess(lp, random = TRUE)
-  start <- lap$env$parList(par)
+  lp <- eng_last_par(lap)
+  rnd <- eng_random_index(lap)
+  hess <- eng_inner_hessian(lap, lp)
+  start <- eng_par_list(lap, par)
   k_sr <- sum(lengths(start[sr]))
   rnd_names <- names(lp)[rnd]
   pos <- unlist(lapply(sr, \(v) which(rnd_names == v)))
@@ -57,8 +57,8 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
     }), use.names = FALSE)
   }
   centre_scale <- function() {
-    lp_now <- lap$env$last.par
-    h_now <- lap$env$spHess(lp_now, random = TRUE)
+    lp_now <- eng_last_par(lap)
+    h_now <- eng_inner_hessian(lap, lp_now)
     list(centre = as.vector(lp_now[rnd][pos]), scale = scale_vals(h_now[pos, pos, drop = FALSE]))
   }
   cs0 <- centre_scale()
@@ -85,7 +85,8 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
   start0$jaba_rc_centre <- cs0$centre
   start0$jaba_rc_scale <- cs0$scale
   rc <- tryCatch(RTMB::MakeADFun(f_rc, start0, random = c(lay$random, sr),
-    integrate = stats::setNames(rep(list(srq), length(sr)), sr), map = lap$env$map, silent = TRUE),
+    integrate = eng_sr_integrate(stats::setNames(rep(list(srq), length(sr)), sr), lengths(start0[sr])),
+    map = eng_map(lap), silent = TRUE),
     error = function(e) NULL)
   if (is.null(rc)) return(NULL)
   n_x <- length(par)
@@ -102,44 +103,40 @@ recentred_ff <- function(model, par, q, inner = c("newton1", "exact")) {
     xm[j] <- xm[j] - h
     up <- tryCatch({
       lap$fn(xp)
-      lap$env$last.par[rnd]
+      eng_last_par(lap)[rnd]
     }, error = function(e) NULL)
     um <- tryCatch({
       lap$fn(xm)
-      lap$env$last.par[rnd]
+      eng_last_par(lap)[rnd]
     }, error = function(e) NULL)
     if (!is.null(up) && !is.null(um) && all(is.finite(up)) && all(is.finite(um))) jac[, j] <- (up - um) / (2 * h)
   }
   lap$fn(par)
-  lp0 <- lap$env$last.par
+  lp0 <- eng_last_par(lap)
   predict_u <- function(x) u0 + as.vector(jac %*% (x - par))
   # 一步 Newton：從外推點 u_pred，u1 = u_pred − H⁻¹ g；H 不正定或結果不是有限值時回傳 NULL
   newton_one <- function(x) {
     p_full <- lp0
     p_full[-rnd] <- x
     p_full[rnd] <- predict_u(x)
-    g <- lap$env$f(p_full, order = 1)[rnd]
+    g <- eng_joint(lap, p_full, order = 1)[rnd]
     # spHess() 回傳的稀疏矩陣帶著 TMB 快取的因式分解（@factors，屬於別的值）：Matrix::solve() 會直接拿來用，
     # 解出的步長是錯的（實測約 1e-10，正確的是 0.9）。先清掉快取再解
-    h_u <- Matrix::forceSymmetric(lap$env$spHess(p_full, random = TRUE))
+    h_u <- Matrix::forceSymmetric(eng_inner_hessian(lap, p_full))
     h_u@factors <- list()
     step <- tryCatch(as.vector(Matrix::solve(h_u, g)), error = function(e) NULL)
     if (is.null(step) || !all(is.finite(step))) return(NULL)
-    f_pred <- lap$env$f(p_full, order = 0)
+    f_pred <- eng_joint(lap, p_full, order = 0)
     p_full[rnd] <- p_full[rnd] - step
     # 這一步要讓內層的負對數密度下降（H 不正定時可能往上走）；否則改跑完整的內層 Newton
-    f_new <- lap$env$f(p_full, order = 0)
+    f_new <- eng_joint(lap, p_full, order = 0)
     if (!is.finite(f_new) || f_new > f_pred + 1e-8 * max(1, abs(f_pred))) return(NULL)
-    h1 <- lap$env$spHess(p_full, random = TRUE)
+    h1 <- eng_inner_hessian(lap, p_full)
     list(centre = as.vector(p_full[rnd][pos]), scale = scale_vals(h1[pos, pos, drop = FALSE]))
   }
   # 完整的內層 Newton，起點用外推點（random.start 在 TMB 的 env 裡求值；用完還原）
   exact_cs <- function(x) {
-    old_start <- lap$env$random.start
-    on.exit(lap$env$random.start <- old_start, add = TRUE)
-    lap$env$jaba_u_start <- predict_u(x)
-    lap$env$random.start <- quote(jaba_u_start)
-    v_lap <- tryCatch(lap$fn(x), error = function(e) NaN)
+    v_lap <- eng_with_inner_start(lap, predict_u(x), tryCatch(lap$fn(x), error = function(e) NaN))
     if (!is.finite(v_lap)) return(NULL)
     centre_scale()
   }

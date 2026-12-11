@@ -73,6 +73,7 @@ test_that("ELGM checks: gradient, scaled Hessian condition, log p(y) by importan
   expect_equal(stats::runif(1), before)
   ck <- fit7$checks
   expect_lt(ck$max_grad, 1e-3)
+  expect_lt(ck$newton_decrement, 1e-3)
   expect_true(is.finite(ck$hess_cond) && ck$hess_cond >= 1)
   expect_equal(ck$n_nonfinite, 0)
   expect_equal(ck$is_draws, 200)
@@ -82,7 +83,7 @@ test_that("ELGM checks: gradient, scaled Hessian condition, log p(y) by importan
   # log tau 往 tau → 0 有指數尾巴，離常態遠：Pareto k 0.74，超過 200 次抽樣的門檻 0.57，印出提醒
   expect_gt(ck$pareto_k, ck$pareto_k_max)
   out <- paste(utils::capture.output(print(fit7)), collapse = "\n")
-  expect_match(out, "checks: max \\|gradient\\|")
+  expect_match(out, "checks: distance to the mode .* joint SEs")
   expect_match(out, "Pareto k is above")
   # check_draws = 0 不做重要性抽樣
   fit0 <- suppressMessages(jaba_elgm(eight_code, dat, k = 3, check_draws = 0))
