@@ -737,6 +737,9 @@ ml_one <- function(model, start, control, check_grid, weights) {
     return(blavaan_two_stage(model, control = control))
   }
   if (!is.null(model$sr_adaptive)) return(adaptive_ml(model, start = start, control = control))
+  if (identical(control$backend, "anvl") && length(model$layers$random) > 0L && length(model$layers$sr) == 0L) {
+    model$obj <- anvl_schur_obj(model)
+  }
   obj <- model$obj
   par0 <- if (is.null(start)) obj$par else start
   check_start_objective(model, par0, "jaba_ml")
