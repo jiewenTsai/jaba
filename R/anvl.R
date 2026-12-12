@@ -386,6 +386,8 @@ anvl_core <- function(prep, n_t) {
   i32 <- anvl_i32
   st <- new.env()
   env <- anvl_make_env(prep, st)
+  data_f64 <- lapply(prep$sites$data, anvl_f64)
+  assign(".data_get", function(id) data_f64[[id]], envir = env)
   lines <- prep$lines
   sites <- prep$sites
   n_unit <- prep$n_unit
@@ -701,9 +703,10 @@ anvl_schur_prepare <- function(model) {
     as.integer(ix)
   }
 
-  sites <- list(psi = list(), phi = list())
+  sites <- list(psi = list(), phi = list(), data = list())
   lines <- list()
-  rewrite <- function(e, li) {
+  cat_dens <- c(".d_dtppcm_cols", ".d_dpcm_cols", ".d_dcatlogit_cols")
+  rewrite <- function(e, li, keep_raw = FALSE) {
     if (!is.call(e)) return(e)
     if (identical(e[[1L]], as.name("[")) && is.name(e[[2L]])) {
       nm <- as.character(e[[2L]])
@@ -721,10 +724,22 @@ anvl_schur_prepare <- function(model) {
         sites$phi[[length(sites$phi) + 1L]] <<- list(var = nm, pos = pos)
         return(call(".phi_get", length(sites$phi)))
       }
+      if (!keep_raw && exists(nm, envir = fe)) {
+        val <- tryCatch(eval(e, fe), error = function(err) NULL)
+        if ((is.numeric(val) || is.logical(val)) && length(val) > 1L) {
+          sites$data[[length(sites$data) + 1L]] <<- as.numeric(val)
+          return(call(".data_get", length(sites$data)))
+        }
+      }
       return(e)
     }
+    is_cat <- is.name(e[[1L]]) && as.character(e[[1L]]) %in% cat_dens
+    nms_e <- names(e)
     for (q in seq_along(e)[-1L]) {
-      if (!is.null(e[[q]])) e[[q]] <- rewrite(e[[q]], li)
+      if (!is.null(e[[q]])) {
+        kr <- is_cat && (identical(nms_e[q], "x") || (is.null(nms_e) && q == 2L))
+        e[[q]] <- rewrite(e[[q]], li, keep_raw = kr)
+      }
     }
     e
   }
@@ -776,6 +791,8 @@ anvl_schur_core <- function(prep) {
   i32 <- anvl_i32
   st <- new.env()
   env <- anvl_make_env(prep, st)
+  data_f64 <- lapply(prep$sites$data, anvl_f64)
+  assign(".data_get", function(id) data_f64[[id]], envir = env)
   lines <- prep$lines
   sites <- prep$sites
   P <- prep$P
