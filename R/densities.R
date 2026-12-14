@@ -67,11 +67,43 @@ vec_dist <- list(
   dt = function(x, df, mu, sigma) RTMB::dt((x - mu) / sigma, df, log = TRUE) - log(sigma),
   dweib = function(x, shape, scale) RTMB::dweibull(x, shape, scale, log = TRUE),
   dnegbin = function(x, prob, size) RTMB::dnbinom(x, size, prob, log = TRUE),
+  # log-mu 參數化負二項（避免大 eta 時 prob = size / (size + exp(eta)) 下溢）
+  dnegbin_log = function(x, log_mu, size) {
+    if (inherits(x, "simref")) return(RTMB::dnbinom(x, size = size, mu = exp(log_mu), log = TRUE))
+    log_s <- log(size)
+    lgamma(x + size) - lgamma(size) - lgamma(x + 1) +
+      size * log_s + x * log_mu - (x + size) * RTMB::logspace_add(log_s, log_mu)
+  },
   # 零膨脹 Poisson：機率 zi 是結構零。y = 0 時 log(zi + (1 - zi) e^-lambda)（logspace_add，lambda 大時不失準）
   dzipois = function(x, lambda, zi) {
     zero <- as.numeric(x == 0)
     log_pois <- x * log(lambda + 1e-300) - lambda - lgamma(x + 1)
     zero * RTMB::logspace_add(log(zi), log(1 - zi) - lambda) + (1 - zero) * (log(1 - zi) + log_pois)
+  },
+  # logit/log 尺度零膨脹 Poisson（Mplus ZIP 迴歸用，避免 ilogit 飽和成 log(0)）
+  dzipois_logit = function(x, log_lambda, logit_zi) {
+    zero <- as.numeric(x == 0)
+    log_zi <- -RTMB::logspace_add(0 * logit_zi, -logit_zi)
+    log_1mzi <- -RTMB::logspace_add(0 * logit_zi, logit_zi)
+    log_pois <- x * log_lambda - exp(log_lambda) - lgamma(x + 1)
+    zero * RTMB::logspace_add(log_zi, log_1mzi - exp(log_lambda)) + (1 - zero) * (log_1mzi + log_pois)
+  },
+  # 零膨脹負二項（Mplus ZINB）
+  dzinb = function(x, prob, size, zi) {
+    zero <- as.numeric(x == 0)
+    log_nb <- RTMB::dnbinom(x, size, prob, log = TRUE)
+    log_nb0 <- size * log(prob + 1e-300)
+    zero * RTMB::logspace_add(log(zi), log(1 - zi) + log_nb0) + (1 - zero) * (log(1 - zi) + log_nb)
+  },
+  # 3PL IRT（Mplus M3）：P(y = 1) = g + (1 - g) * ilogit(eta)，全在對數尺度計算避免飽和
+  dbern_3pl = function(x, eta, g) {
+    log_g <- log(g + 1e-300)
+    log_1mg <- log(1 - g + 1e-300)
+    log_p_irt <- -RTMB::logspace_add(0 * eta, -eta)
+    log_q_irt <- -RTMB::logspace_add(0 * eta, eta)
+    log_p1 <- RTMB::logspace_add(log_g, log_1mg + log_p_irt)
+    log_p0 <- log_1mg + log_q_irt
+    x * log_p1 + (1 - x) * log_p0
   },
   # sinh-arcsinh（Jones & Pewsey 2009；gamlss 的 SHASHo，RTMB 有同一個）：nu 偏態、tau 尾部（tau < 1 厚尾）
   dshash = function(x, mu, sigma, nu, tau) RTMB::dSHASHo(x, mu, sigma, nu, tau, log = TRUE),
@@ -165,8 +197,8 @@ vec_fun <- list(
   equals = function(a, b) as.numeric(a == b),
   nimC = function(...) c(...),
   nimEquals = function(a, b) as.numeric(a == b),
-  # tanh 寫成 1 − 2 / (e^{2x} + 1)，兩端都不會溢位成 NaN
-  tanh = function(x) 1 - 2 / (exp(2 * x) + 1),
+  # tanh：RTMB 對 advector 原生支援 tanh，兩端都不會溢位成 NaN
+  tanh = function(x) base::tanh(x),
   atanh = function(x) 0.5 * log((1 + x) / (1 - x)),
   inverse = function(x) solve(x),
   # step(x) = 1(x ≥ 0)：AD 不能比較大小，改用 (1 + sign(x)) / 2（只有 x 恰好 0 時給 0.5，JAGS 給 1）

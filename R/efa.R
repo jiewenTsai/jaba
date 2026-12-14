@@ -33,12 +33,18 @@
 #'   rotation `criterion`.
 #' @export
 jaba_rotate <- function(fit, loadings, resid_sd = NULL, method = "geomin", orthogonal = FALSE, eps = NULL,
-                        standardize = !is.null(resid_sd), n_starts = 30, se = TRUE) {
+                        standardize = !is.null(resid_sd), target = NULL, n_starts = 30, se = TRUE) {
   if (!requireNamespace("GPArotation", quietly = TRUE)) stop("jaba_rotate: needs the GPArotation package")
-  # GPForth/GPFoblq 用的是準則名稱（vgQ.<名稱>）；geominQ/geominT 這類包裝名稱換回準則名稱與方向
+  # GPForth/GPFoblq 用的是準則名稱（vgQ.<名稱>）；geominQ/geominT/targetQ/targetT 換回準則名稱與方向
   if (method %in% c("geominQ", "geominT")) {
     orthogonal <- orthogonal || method == "geominT"
     method <- "geomin"
+  } else if (method %in% c("targetQ", "targetT")) {
+    orthogonal <- orthogonal || method == "targetT"
+    method <- "target"
+  }
+  if (identical(method, "target") && is.null(target)) {
+    stop("jaba_rotate: `target` matrix is required for target (ESEM) rotation", call. = FALSE)
   }
   orthogonal <- orthogonal || method %in% c("varimax", "quartimax", "entropy")
   base <- function(par) {
@@ -47,7 +53,11 @@ jaba_rotate <- function(fit, loadings, resid_sd = NULL, method = "geomin", ortho
     v <- jaba_values(f2)
     lam <- as.matrix(v[[loadings]])
     if (is.null(resid_sd)) return(list(lam = lam, psi = NULL))
-    psi <- as.numeric(v[[resid_sd]])^2
+    psi <- if (is.character(resid_sd) && length(resid_sd) == 1L && resid_sd %in% c("logit", "probit")) {
+      rep(if (resid_sd == "logit") pi^2 / 3 else 1.0, nrow(lam))
+    } else {
+      as.numeric(v[[resid_sd]])^2
+    }
     if (standardize) {
       sd_y <- sqrt(rowSums(lam^2) + psi)
       lam <- lam / sd_y
@@ -59,8 +69,17 @@ jaba_rotate <- function(fit, loadings, resid_sd = NULL, method = "geomin", ortho
   m <- ncol(b0$lam)
   if (m < 2) stop("jaba_rotate: needs at least two factors")
   if (is.null(eps)) eps <- if (m == 2) 1e-4 else if (m == 3) 1e-3 else 1e-2
-  crit <- method
-  method_args <- if (crit == "geomin") list(delta = eps) else list()
+  crit <- if (identical(method, "target")) "pst" else method
+  method_args <- if (crit == "geomin") {
+    list(delta = eps)
+  } else if (crit == "pst") {
+    tmat <- as.matrix(target)
+    wmat <- ifelse(is.na(tmat), 0, 1)
+    tmat[is.na(tmat)] <- 0
+    list(W = wmat, Target = tmat)
+  } else {
+    list()
+  }
   gpf <- if (orthogonal) GPArotation::GPForth else GPArotation::GPFoblq
   rotate_from <- function(lam, tmat, eps_conv = 1e-6, maxit = 1000) {
     suppressWarnings(gpf(lam, Tmat = tmat, method = crit, methodArgs = method_args, eps = eps_conv, maxit = maxit))

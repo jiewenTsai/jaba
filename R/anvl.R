@@ -16,14 +16,24 @@
 # 與加總，類別的 log-sum-exp 減平均（和 jaba 的 lse_cols 相同），log det 用 Cholesky。
 # 原型與核對：lab-log E72（A1），E74（接進套件）。
 
+.anvl_known_densities <- c(
+  "dnorm", "dbern_logit", "dbin_logit", "dbern_cloglog",
+  "dpois", "dpois_log", "dordlogit_cols",
+  "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
+  "dgamma", "dinvgamma", "dbeta", "dlnorm", "dexp",
+  "dlogis", "dt", "dunif", "dpc_sd", "dpc_prec", "dflat", "dhalfflat"
+)
+
 # 支援範圍：錯誤訊息列出
 anvl_coverage <- paste0(
   "control = list(backend = \"anvl\") covers the structured Laplace layer (laplace_engine = \"louis\") ",
   "and bipartite Schur-complement pure Laplace models (e.g. crossed random effects) ",
   "of jaba_ml() and of the frozen grid in jaba_elgm()/jaba_mcmc(), for models with: at most one quadrature (`sr`) ",
   "variable, no `marginalize`, identity/log/logit transforms, outer parameters outside the Laplace blocks, ",
-  "and the densities normal, bernoulli(logit = ), partial_credit (dpcm_cols, dtppcm_cols), categorical_logit ",
-  "(dcatlogit_cols), gamma, beta, lognormal, exponential and pc_sd. Not covered: control$laplace_is, options(jaba.louis_shared)")
+  "and the densities normal, bernoulli(logit/cloglog), binomial(logit), poisson(log), ordered_logit (GRM), ",
+  "partial_credit (dpcm_cols, dtppcm_cols), categorical_logit (dcatlogit_cols), gamma, invgamma, beta, ",
+  "lognormal, exponential, logistic, student_t, uniform, pc_sd, pc_prec, flat and half_flat. ",
+  "Not covered: control$laplace_is, options(jaba.louis_shared)")
 
 anvl_stop <- function(why) {
   stop("jaba: backend = \"anvl\" cannot be used here: ", why, ".\n", anvl_coverage, call. = FALSE)
@@ -223,8 +233,7 @@ anvl_prepare <- function(model, plan) {
     }
     e
   }
-  known_d <- paste0(".d_", c("dnorm", "dbern_logit", "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
-    "dgamma", "dbeta", "dlnorm", "dexp", "dpc_sd"))
+  known_d <- paste0(".d_", .anvl_known_densities)
   for (s in stmts[is_llu]) {
     agg <- s[[3]][[3]]
     mm <- agg[[2]]
@@ -310,6 +319,12 @@ anvl_make_env <- function(prep, st) {
     for (k in seq_along(cuts)) z[[k + 1]] <- z[[k]] + rw(discs[[k]]) * (eta - rw(cuts[[k]]))
     logit_pick(x, z)
   }
+  # 溢位安全 softplus(z) = max(z, 0) + log1p(exp(-|z|))，雙重遮罩避免 XLA 出現 0 * Inf = NaN
+  softplus <- function(z) {
+    pos <- z > 0
+    zm <- anvl::nv_ifelse(pos, -z, z)
+    anvl::nv_ifelse(pos, z, z * 0) + log1p(exp(zm))
+  }
   dist <- list(
     dnorm = function(x, mean, sd) {
       x <- rw(x)
@@ -319,7 +334,55 @@ anvl_make_env <- function(prep, st) {
     },
     dbern_logit = function(x, size = 1, eta) {
       eta <- rw(eta)
-      rw(x) * eta - log1p(exp(eta))
+      rw(x) * eta - softplus(eta)
+    },
+    dbin_logit = function(x, size, eta) {
+      if (!is.numeric(x) || !is.numeric(size)) {
+        anvl_stop("dbin_logit() x and size must be constant data for backend = \"anvl\"")
+      }
+      eta <- rw(eta)
+      xr <- rw(x)
+      sr <- rw(size)
+      rw(lchoose(size, x)) + xr * eta - sr * softplus(eta)
+    },
+    dbern_cloglog = function(x, eta) {
+      eta <- rw(eta)
+      ee <- exp(eta)
+      # log(1 - exp(-ee)) = log(-expm1(-ee))；用 log1p(-exp(-ee) + 1e-300) 防數值下溢
+      log_p <- log(1 - exp(-ee) + 1e-300)
+      rw(x) * log_p - (1 - rw(x)) * ee
+    },
+    dpois = function(x, lambda) {
+      if (!is.numeric(x)) anvl_stop("dpois() x must be constant data for backend = \"anvl\"")
+      lam <- rw(lambda)
+      rw(x) * log(lam + 1e-300) - lam - rw(lgamma(x + 1))
+    },
+    dpois_log = function(x, log_lambda) {
+      if (!is.numeric(x)) anvl_stop("dpois_log() x must be constant data for backend = \"anvl\"")
+      ll <- rw(log_lambda)
+      rw(x) * ll - exp(ll) - rw(lgamma(x + 1))
+    },
+    dordlogit_cols = function(x, eta, ...) {
+      cuts <- list(...)
+      eta <- rw(eta)
+      K <- length(cuts) + 1L
+      # P(y <= k) = ilogit(cut_k - eta); P(y = k) = F_k - F_{k-1}
+      Fs <- lapply(cuts, \(c_k) 1 / (1 + exp(-(rw(c_k) - eta))))
+      probs <- vector("list", K)
+      probs[[1L]] <- Fs[[1L]]
+      if (K > 2L) {
+        for (k in 2:(K - 1L)) probs[[k]] <- Fs[[k]] - Fs[[k - 1L]]
+      }
+      probs[[K]] <- 1 - Fs[[K - 1L]]
+      lp <- lapply(probs, \(p) log(0.5 * (p + sqrt(p * p + 1e-30))))
+      xv <- as.integer(x)
+      res <- NULL
+      for (k in seq_len(K)) {
+        mk <- rw(as.numeric(xv == k))
+        term <- mk * lp[[k]]
+        res <- if (is.null(res)) term else res + term
+      }
+      res
     },
     dtppcm_cols = function(x, eta, ...) {
       a <- list(...)
@@ -336,6 +399,12 @@ anvl_make_env <- function(prep, st) {
       x <- rw(x)
       scale <- rw(scale)
       (shape - 1) * log(x) - x / scale - shape * log(scale) - lgamma(shape)
+    },
+    dinvgamma = function(x, shape, rate) {
+      if (!is.numeric(shape)) anvl_stop("dinvgamma() shape must be constant for backend = \"anvl\"")
+      x <- rw(x)
+      scale <- 1 / rw(rate)
+      shape * log(scale) - lgamma(shape) - (shape + 1) * log(x) - scale / x
     },
     dbeta = function(x, shape1, shape2) {
       if (!is.numeric(shape1) || !is.numeric(shape2)) {
@@ -356,11 +425,31 @@ anvl_make_env <- function(prep, st) {
       rate <- rw(rate)
       log(rate) - rate * x
     },
+    dlogis = function(x, location, scale) {
+      u <- (rw(x) - rw(location)) / rw(scale)
+      -u - log(rw(scale)) - 2 * softplus(-u)
+    },
+    dt = function(x, df, mu, sigma) {
+      if (!is.numeric(df)) anvl_stop("dt() df must be constant for backend = \"anvl\"")
+      u <- (rw(x) - rw(mu)) / rw(sigma)
+      lgamma((df + 1) / 2) - lgamma(df / 2) - 0.5 * log(df * pi) - log(rw(sigma)) -
+        ((df + 1) / 2) * log1p(u * u / df)
+    },
+    dunif = function(x, min, max) {
+      0 * rw(x) - log(rw(max) - rw(min))
+    },
     dpc_sd = function(x, u, alpha) {
       x <- rw(x)
       lam <- -log(rw(alpha)) / rw(u)
       log(lam) - lam * x
-    }
+    },
+    dpc_prec = function(x, u, alpha) {
+      x <- rw(x)
+      lam <- -log(rw(alpha)) / rw(u)
+      log(lam / 2) - 1.5 * log(x) - lam / sqrt(x)
+    },
+    dflat = function(x) 0 * rw(x),
+    dhalfflat = function(x) 0 * rw(x)
   )
   for (nm in names(dist)) assign(paste0(".d_", nm), dist[[nm]], envir = env)
   assign("ilogit", function(x) 1 / (1 + exp(-x)), envir = env)
@@ -476,7 +565,10 @@ anvl_core <- function(prep, n_t) {
       switch(prep$fixed_tr[[nm]],
         identity = NULL,
         log = anvl::nv_sum(th),
-        logit = anvl::nv_sum(-log1p(exp(-th)) - log1p(exp(th)))
+        logit = {
+          zm <- anvl::nv_ifelse(th > 0, -th, th)
+          anvl::nv_sum(zm - 2 * log1p(exp(zm)))
+        }
       )
     })
     terms <- Filter(Negate(is.null), terms)
@@ -744,8 +836,7 @@ anvl_schur_prepare <- function(model) {
     e
   }
 
-  known_d <- paste0(".d_", c("dnorm", "dbern_logit", "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
-    "dgamma", "dbeta", "dlnorm", "dexp", "dpc_sd"))
+  known_d <- paste0(".d_", .anvl_known_densities)
   for (s in stmts[is_ll]) {
     rhs <- s[[3L]][[3L]]
     dens_expr <- if (is.call(rhs) && identical(rhs[[1L]], as.name("sum"))) rhs[[2L]] else rhs
@@ -859,7 +950,10 @@ anvl_schur_core <- function(prep) {
       switch(prep$fixed_tr[[nm]],
         identity = NULL,
         log = anvl::nv_sum(th),
-        logit = anvl::nv_sum(-log1p(exp(-th)) - log1p(exp(th)))
+        logit = {
+          zm <- anvl::nv_ifelse(th > 0, -th, th)
+          anvl::nv_sum(zm - 2 * log1p(exp(zm)))
+        }
       )
     })
     terms <- Filter(Negate(is.null), terms)
@@ -996,14 +1090,15 @@ anvl_schur_obj <- function(model) {
     ph <- ph_of(key)
     u1 <- memo$u1
     u2 <- memo$u2
-    # 檢查暖啟動是否優於 0
-    r0 <- anvl_dt(core$fg(anvl_f64(numeric(P)), anvl_f64(numeric(I)), ph))
-    f0 <- as.numeric(anvl::as_array(r0$f))
-    rc <- anvl_dt(core$fg(anvl_f64(u1), anvl_f64(u2), ph))
-    fc <- as.numeric(anvl::as_array(rc$f))
-    if (!is.finite(fc) || (is.finite(f0) && f0 < fc)) {
-      u1 <- numeric(P)
-      u2 <- numeric(I)
+    # 僅當暖啟動非零且失穩（非有限值）時才重試原點，避免每次外層求值多跑一次 fg
+    has_warm <- any(u1 != 0) || any(u2 != 0)
+    if (has_warm) {
+      rc <- anvl_dt(core$fg(anvl_f64(u1), anvl_f64(u2), ph))
+      fc <- as.numeric(anvl::as_array(rc$f))
+      if (!is.finite(fc)) {
+        u1 <- numeric(P)
+        u2 <- numeric(I)
+      }
     }
 
     ok <- FALSE
@@ -1086,7 +1181,7 @@ anvl_schur_obj <- function(model) {
   }
 
   env <- new.env(parent = emptyenv())
-  env$map <- list()
+  env$map <- eng_map(model$obj)
   env$random <- integer(0)
   env$last.par <- par0
   env$parList <- function(x = par0, par = NULL) {
@@ -1114,5 +1209,5 @@ anvl_schur_obj <- function(model) {
     matrix(gv, 1L)
   }
 
-  list(par = par0, fn = fn, gr = gr, env = env, jaba_anvl_schur = TRUE)
+  list(par = par0, fn = fn, gr = gr, env = env, jaba_laplace = TRUE, jaba_anvl_schur = TRUE)
 }

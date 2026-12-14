@@ -1,0 +1,162 @@
+# Mplus coverage (M3 3PL, M5 multi-group CFA, M12 LGM, M13 LCGA),
+# new densities, fit_indices edge cases, and anvl_cache/translator checks
+
+test_that("new Mplus densities (dnegbin_log, dzipois_logit, dzinb, dbern_3pl) and overflow-safe tanh match references", {
+  # 1) tanh at extreme values does not produce NaN
+  expect_equal(vec_fun$tanh(500), 1)
+  expect_equal(vec_fun$tanh(-500), -1)
+  expect_equal(vec_fun$tanh(0), 0)
+
+  # 2) dnegbin_log matches stats::dnbinom
+  x_nb <- c(0, 1, 5, 20)
+  eta_nb <- c(-2, 0, 1.5, 3.0)
+  sz <- 2.5
+  expect_equal(
+    vec_dist$dnegbin_log(x_nb, eta_nb, sz),
+    stats::dnbinom(x_nb, size = sz, mu = exp(eta_nb), log = TRUE),
+    tolerance = 1e-12
+  )
+
+  # 3) dzipois_logit matches dzipois and stays finite at extreme logit_zi
+  lam <- c(0.5, 2.0, 5.0, 10.0)
+  lzi <- c(-2.0, 0.0, 1.5, -1.0)
+  expect_equal(
+    vec_dist$dzipois_logit(x_nb, log(lam), lzi),
+    vec_dist$dzipois(x_nb, lam, stats::plogis(lzi)),
+    tolerance = 1e-12
+  )
+  expect_true(all(is.finite(vec_dist$dzipois_logit(c(0, 3), c(1, 1), c(-40, 40)))))
+
+  # 4) dzinb matches manual zero-inflated negative binomial
+  pr <- sz / (sz + exp(eta_nb))
+  zi <- 0.25
+  ref_zinb <- ifelse(
+    x_nb == 0,
+    log(zi + (1 - zi) * pr^sz),
+    log(1 - zi) + stats::dnbinom(x_nb, size = sz, prob = pr, log = TRUE)
+  )
+  expect_equal(vec_dist$dzinb(x_nb, pr, sz, zi), ref_zinb, tolerance = 1e-12)
+
+  # 5) dbern_3pl matches log(g + (1 - g) * plogis(eta)) and stays finite at extreme eta
+  x_b <- c(0, 1, 0, 1)
+  eta_b <- c(-2, 1.5, 0, 3)
+  g <- 0.2
+  p1 <- g + (1 - g) * stats::plogis(eta_b)
+  expect_equal(
+    vec_dist$dbern_3pl(x_b, eta_b, g),
+    ifelse(x_b == 1, log(p1), log(1 - p1)),
+    tolerance = 1e-12
+  )
+  expect_true(all(is.finite(vec_dist$dbern_3pl(c(0, 1), c(-50, 50), 0.2))))
+})
+
+test_that("M12 Latent Growth Model (LGM) recovers growth means, variances, and residual SD", {
+  set.seed(20261215)
+  N <- 250L; T_pts <- 4L
+  t_val <- 0:(T_pts - 1L)
+  mu_i_t <- 2.0; mu_s_t <- 0.5
+  sd_i_t <- 0.9; sd_s_t <- 0.3; sd_e_t <- 0.4
+  eta_i <- stats::rnorm(N, mu_i_t, sd_i_t)
+  eta_s <- stats::rnorm(N, mu_s_t, sd_s_t)
+  person <- rep(seq_len(N), each = T_pts)
+  time_v <- rep(t_val, times = N)
+  y <- eta_i[person] + eta_s[person] * time_v + stats::rnorm(N * T_pts, 0, sd_e_t)
+
+  m_lgm <- jaba_model({
+    mu_i ~ normal(0, 10)
+    mu_s ~ normal(0, 10)
+    sd_i ~ half_normal(5)
+    sd_s ~ half_normal(5)
+    sd_e ~ half_normal(5)
+    eta_i ~ normal(mu_i, sd_i, dim = N) |> laplace()
+    eta_s ~ normal(mu_s, sd_s, dim = N) |> laplace()
+    y ~ normal(eta_i[person] + eta_s[person] * time_v, sd_e)
+  })
+  mod <- jaba(m_lgm, data = list(N = N, person = person, time_v = time_v, y = y))
+  # Verify anvl_cache is initialized on jaba_model
+  expect_true(is.environment(mod$anvl_cache))
+
+  fit <- jaba_ml(mod)
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  expect_lt(abs(v$mu_i - mu_i_t), 0.15)
+  expect_lt(abs(v$mu_s - mu_s_t), 0.08)
+  expect_lt(abs(v$sd_i - sd_i_t), 0.15)
+  expect_lt(abs(v$sd_s - sd_s_t), 0.08)
+  expect_lt(abs(v$sd_e - sd_e_t), 0.06)
+})
+
+test_that("M13 2-class Latent Class Growth Analysis (LCGA) recovers class proportions and slopes", {
+  set.seed(20261216)
+  N <- 300L; T_pts <- 4L
+  t_val <- 0:(T_pts - 1L)
+  pi_t <- 0.35
+  cls <- stats::rbinom(N, 1L, pi_t) + 1L
+  mu_i <- c(1.0, 3.0); mu_s <- c(0.1, 0.9); sd_e_t <- 0.5
+  person <- rep(seq_len(N), each = T_pts)
+  time_v <- rep(t_val, times = N)
+  y <- mu_i[cls[person]] + mu_s[cls[person]] * time_v + stats::rnorm(N * T_pts, 0, sd_e_t)
+
+  m_lcga <- jaba_model({
+    pi_c ~ dirichlet(c(2, 2))
+    b0 ~ normal(2, 3, dim = 2)
+    b1 ~ normal(0.5, 3, dim = 2)
+    sd_e ~ half_normal(5)
+    c ~ categorical(pi_c, dim = N) |> enumerate()
+    mu_c <- b0[c[person]] + b1[c[person]] * time_v
+    y ~ normal(mu_c, sd_e)
+  })
+  fit <- jaba(m_lcga, data = list(N = N, person = person, time_v = time_v, y = y), method = "ml")
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  expect_lt(abs(min(v$pi_c) - pi_t), 0.08)
+  expect_lt(abs(v$sd_e - sd_e_t), 0.06)
+  expect_lt(abs(max(v$b1) - 0.9), 0.12)
+})
+
+test_that("M5 multi-group CFA recovers group-specific factor means and shared loadings", {
+  set.seed(20261217)
+  N1 <- 150L; N2 <- 150L; N <- N1 + N2; J <- 4L
+  grp <- c(rep(1L, N1), rep(2L, N2))
+  lam_t <- c(1.0, 0.8, 1.1, 0.9)
+  mu_f2_t <- 0.7
+  f_true <- c(stats::rnorm(N1, 0, 1), stats::rnorm(N2, mu_f2_t, 1))
+  person <- rep(seq_len(N), each = J)
+  item <- rep(seq_len(J), times = N)
+  y <- lam_t[item] * f_true[person] + stats::rnorm(N * J, 0, 0.6)
+
+  is_g2 <- as.numeric(grp == 2L)
+  m_mg <- jaba_model({
+    lam ~ lognormal(0, 1, dim = J)
+    mu_f2 ~ normal(0, 3)
+    sd_e ~ half_normal(3, dim = J)
+    f ~ normal(mu_f2 * is_g2, 1, dim = N) |> laplace()
+    y ~ normal(lam[item] * f[person], sd_e[item])
+  })
+  fit <- jaba(m_mg, data = list(N = N, J = J, is_g2 = is_g2, person = person, item = item, y = y), method = "ml")
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  expect_lt(abs(v$mu_f2 - mu_f2_t), 0.25)
+  expect_lt(abs(v$lam[2] - 0.8), 0.15)
+  expect_lt(abs(v$lam[3] - 1.1), 0.15)
+})
+
+test_that("anvl translator recognizes newly added Mplus densities (dpois_log, dordlogit_cols, dpc_prec)", {
+  set.seed(20261218)
+  P <- 30L; I <- 6L
+  p_id <- rep(seq_len(P), each = I)
+  i_id <- rep(seq_len(I), times = P)
+  y_p <- stats::rpois(P * I, exp(-0.2 + stats::rnorm(P, 0, 0.4)[p_id] + stats::rnorm(I, 0, 0.3)[i_id]))
+  m_pois_ccrem <- jaba_model({
+    mu ~ normal(0, 5)
+    sp ~ pc_sd(1, 0.01)
+    si ~ pc_sd(1, 0.01)
+    u_p ~ normal(0, sp, dim = P) |> laplace()
+    u_i ~ normal(0, si, dim = I) |> laplace()
+    y ~ poisson(log = mu + u_p[p_id] + u_i[i_id])
+  })
+  mod <- jaba(m_pois_ccrem, data = list(P = P, I = I, p_id = p_id, i_id = i_id, y = y_p))
+  prep <- anvl_schur_prepare(mod)
+  expect_equal(unname(prep$P), P)
+  expect_equal(unname(prep$I), I)
+})

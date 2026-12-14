@@ -381,6 +381,7 @@ jaba_build_code <- function(code, data = list(), constants = list(), inits = lis
       log_par = log_par),
     bayes = bayes, input = input, sr_adaptive = sr_adaptive, auto = auto,
     lower = bounds$lower, upper = bounds$upper, idx = br$idx, source = source_info,
+    anvl_cache = new.env(parent = emptyenv()),
     timing = c(parse = br$sec_parse, generate = br$sec_gen, tape = br$sec_tape),
     size = c(nodes = br$n_nodes, vectorized = br$n_vec, row_loops = br$n_row)),
     class = "jaba_model")

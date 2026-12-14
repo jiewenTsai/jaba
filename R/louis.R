@@ -347,10 +347,14 @@ louis_obj <- function(model, par, q, lap, lp, hess, start, pos, mode, max_block 
   tp_og <- tp_o$jacfun()
   tp_oh <- tp_og$jacfun()
   le$w_o <- matrix(0, n_x, n_x)
-  tp_ot <- RTMB::MakeTape(function(x) {
-    wm <- RTMB::DataEval(le_getter(le, "w_o"), x[1])
-    sum(matrix(tp_oh(x), n_x, n_x) * wm)
-  }, x_now)$jacfun()
+  tp_ot <- if (!anvl) {
+    RTMB::MakeTape(function(x) {
+      wm <- RTMB::DataEval(le_getter(le, "w_o"), x[1])
+      sum(matrix(tp_oh(x), n_x, n_x) * wm)
+    }, x_now)$jacfun()
+  } else {
+    NULL
+  }
   set_point <- function(x, t) {
     le$x <- x
     le$u <- u_mat[, t]

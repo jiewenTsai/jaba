@@ -59,7 +59,12 @@ as_bayes <- function(model, caller) {
 # 這樣 ML 與貝氏用同一種內層積分，不會改成 Laplace
 freeze_adaptive <- function(model, start = NULL, control = list()) {
   anvl_check_model(model, control)
-  if (is.null(model$sr_adaptive)) return(list(model = model, start = start))
+  if (is.null(model$sr_adaptive)) {
+    if (identical(control$backend, "anvl") && !isTRUE(model$obj$jaba_anvl_schur)) {
+      model$obj <- anvl_schur_obj(model)
+    }
+    return(list(model = model, start = start))
+  }
   fit <- adaptive_ml(model, start = start, control = control)
   frozen <- fit$model
   # fit$model$sr_adaptive 是實際用的點數（點數不夠時 adaptive_ml() 會加倍重估）

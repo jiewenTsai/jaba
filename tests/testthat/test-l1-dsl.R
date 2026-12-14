@@ -39,6 +39,7 @@ test_that("2PL in the embedded syntax gives the same IR as hand-written long-for
 })
 
 test_that("2PL in the embedded syntax gives the same fit as the wide BUGS model (LSAT7)", {
+  skip_if_not_installed("mirt")
   y_wide <- lsat7_y()
   fit_dsl <- jaba(model_2pl_dsl, data = long_2pl_data(y_wide), method = "ml")
   fit_bugs <- jaba(code_2pl, data = list(y = y_wide, P = nrow(y_wide), J = ncol(y_wide)),
@@ -488,6 +489,7 @@ test_that("min() and max() with two arguments are elementwise; pow() outside a r
 })
 
 test_that("jaba() takes only jaba_model() models from users; BUGS code points to jabaBugs", {
+  skip_if_not_installed("mirt")
   withr::local_options(jaba.internal_bugs = FALSE)
   expect_error(jaba(code_2pl, data = list(y = lsat7_y())), "jabaBugs")
   expect_error(jaba("model { y ~ dnorm(0, 1) }"), "jabaBugs")

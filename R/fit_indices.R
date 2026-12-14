@@ -68,8 +68,13 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
   df <- n_moments - k
   chisq_b <- 2 * (ll_h1 - ll_base)
   df_b <- n_moments - 2 * p
-  cfi <- 1 - max(chisq - df, 0) / max(chisq - df, chisq_b - df_b, 0)
-  tli <- if (df > 0) ((chisq_b / df_b) - (chisq / df)) / ((chisq_b / df_b) - 1) else NA_real_
+  den_cfi <- max(chisq - df, chisq_b - df_b, 0)
+  cfi <- if (den_cfi == 0) 1 else 1 - max(chisq - df, 0) / den_cfi
+  tli <- if (df > 0 && df_b > 0 && abs((chisq_b / df_b) - 1) > 1e-12) {
+    ((chisq_b / df_b) - (chisq / df)) / ((chisq_b / df_b) - 1)
+  } else {
+    NA_real_
+  }
   rmsea <- if (df > 0) sqrt(max(chisq - df, 0) / (df * n)) else NA_real_
   ci <- if (df > 0) rmsea_interval(chisq, df, n) else c(NA_real_, NA_real_)
   c(out, logLik_H1 = ll_h1, chisq = chisq, df = df,
@@ -116,6 +121,7 @@ mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_
   b <- solve(xtx, crossprod(xd, y_fill))
   sigma <- diag(apply(y, 2, \(v) stats::var(v, na.rm = TRUE)), p)
   ll_old <- -Inf
+  converged <- FALSE
   for (it in seq_len(max_iter)) {
     mu <- xd %*% b
     y_hat <- y
@@ -137,8 +143,14 @@ mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_
     res <- y_hat - xd %*% b
     sigma <- (crossprod(res) + c_sum) / n
     ll <- loglik_at(xd %*% b, sigma)
-    if (abs(ll - ll_old) < tol * (1 + abs(ll))) break
+    if (abs(ll - ll_old) < tol * (1 + abs(ll))) {
+      converged <- TRUE
+      break
+    }
     ll_old <- ll
+  }
+  if (!converged) {
+    warning(sprintf("jaba_fit_indices: saturated EM did not converge within %d iterations", max_iter), call. = FALSE)
   }
   ll
 }
