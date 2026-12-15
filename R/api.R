@@ -61,7 +61,7 @@ freeze_adaptive <- function(model, start = NULL, control = list()) {
   anvl_check_model(model, control)
   if (is.null(model$sr_adaptive)) {
     if (identical(control$backend, "anvl") && !isTRUE(model$obj$jaba_anvl_schur)) {
-      model$obj <- anvl_schur_obj(model)
+      model$obj <- anvl_schur_obj(model, device = control$device %||% "cpu")
     }
     return(list(model = model, start = start))
   }

@@ -739,7 +739,7 @@ ml_one <- function(model, start, control, check_grid, weights) {
   }
   if (!is.null(model$sr_adaptive)) return(adaptive_ml(model, start = start, control = control))
   if (identical(control$backend, "anvl") && length(model$layers$random) > 0L && length(model$layers$sr) == 0L) {
-    model$obj <- anvl_schur_obj(model)
+    model$obj <- anvl_schur_obj(model, device = control$device %||% "cpu")
   }
   obj <- model$obj
   par0 <- if (is.null(start)) obj$par else start

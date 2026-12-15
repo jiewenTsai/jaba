@@ -139,9 +139,25 @@ anvl_check_model <- function(model, control) {
   anvl_stop("the model has no supported Laplace layer (needs `laplace()` + `quadrature()`, or pure bipartite `laplace()`)")
 }
 
-anvl_f64 <- function(x) anvl::nv_array(x, dtype = "f64")
-anvl_i32 <- function(x) anvl::nv_array(as.integer(x), dtype = "i32")
-anvl_s64 <- function(x) anvl::nv_scalar(x, dtype = "f64")
+.anvl_device <- new.env(parent = emptyenv())
+.anvl_device$cur <- "cpu"
+
+anvl_cur_device <- function() .anvl_device$cur %||% "cpu"
+
+with_anvl_device <- function(device, expr) {
+  dev <- if (is.null(device)) "cpu" else match.arg(device, c("cpu", "cuda"))
+  if (identical(dev, "cuda") && !nzchar(Sys.getenv("XLA_PYTHON_CLIENT_PREALLOCATE"))) {
+    Sys.setenv(XLA_PYTHON_CLIENT_PREALLOCATE = "false")
+  }
+  old <- .anvl_device$cur
+  .anvl_device$cur <- dev
+  on.exit(.anvl_device$cur <- old, add = TRUE)
+  force(expr)
+}
+
+anvl_f64 <- function(x) anvl::nv_array(x, dtype = "f64", device = anvl_cur_device())
+anvl_i32 <- function(x) anvl::nv_array(as.integer(x), dtype = "i32", device = anvl_cur_device())
+anvl_s64 <- function(x) anvl::nv_scalar(x, dtype = "f64", device = anvl_cur_device())
 anvl_dt <- function(expr) anvl::with_default_dtypes(c(float = "f64"), expr)
 
 # 共用值空間變換（identity / log / logit / simplex / pd），對齊 jaba.ir/R/transform.R
@@ -825,21 +841,22 @@ anvl_cache_env <- function(model) {
 }
 
 # louis_obj() 的 anvl 版核心。回傳 eval_x、hess_xl、gr 用的函數；centre() 每次呼叫時讀目前的中心
-anvl_louis <- function(model, plan, n_t, centre, x_slices, psi_x, n_x) {
+anvl_louis <- function(model, plan, n_t, centre, x_slices, psi_x, n_x, device = "cpu") {
   anvl_require()
+  dev <- match.arg(device, c("cpu", "cuda"))
   ce <- anvl_cache_env(model)
   if (is.null(ce$prep)) ce$prep <- anvl_prepare(model, plan)
   prep <- ce$prep
   if (prep$k != length(psi_x)) anvl_stop("the Laplace layer does not match the translated program")
-  key <- paste0("nt", n_t)
-  if (is.null(ce[[key]])) ce[[key]] <- anvl_dt(anvl_core(prep, n_t))
+  key <- if (dev == "cpu") paste0("nt", n_t) else paste0("nt", n_t, "_", dev)
+  if (is.null(ce[[key]])) ce[[key]] <- with_anvl_device(dev, anvl_dt(anvl_core(prep, n_t)))
   core <- ce[[key]]
   n_unit <- prep$n_unit
   # 第一次呼叫（編譯）的時間記在 ce$log
   run <- function(nm, ...) {
     first <- is.null(ce$log[[paste(key, nm)]])
     t0 <- proc.time()[["elapsed"]]
-    r <- anvl_dt(core[[nm]](...))
+    r <- with_anvl_device(dev, anvl_dt(core[[nm]](...)))
     if (first) {
       invisible(lapply(r, anvl::as_array))
       ce$log[[paste(key, nm)]] <- proc.time()[["elapsed"]] - t0
@@ -1279,13 +1296,15 @@ anvl_schur_core <- function(prep) {
   list(fg = fg_fn, newton = newton_fn, newton4 = newton4_fn, gr = gr_fn)
 }
 
-anvl_schur_obj <- function(model) {
+anvl_schur_obj <- function(model, device = "cpu") {
   anvl_require()
+  dev <- match.arg(device, c("cpu", "cuda"))
   ce <- anvl_cache_env(model)
   if (is.null(ce$schur_prep)) ce$schur_prep <- anvl_schur_prepare(model)
   prep <- ce$schur_prep
-  if (is.null(ce$schur_core)) ce$schur_core <- anvl_dt(anvl_schur_core(prep))
-  core <- ce$schur_core
+  skey <- paste0("schur_core_", dev)
+  if (is.null(ce[[skey]])) ce[[skey]] <- with_anvl_device(dev, anvl_dt(anvl_schur_core(prep)))
+  core <- ce[[skey]]
   P <- prep$P
   I <- prep$I
   K_tot <- P + I
@@ -1295,10 +1314,10 @@ anvl_schur_obj <- function(model) {
   const_log2pi <- 0.5 * K_tot * log(2 * pi)
 
   ph_of <- function(p) {
-    lapply(stats::setNames(fixed, fixed), \(nm) {
+    with_anvl_device(dev, lapply(stats::setNames(fixed, fixed), \(nm) {
       v <- unname(p[par_names == nm])
       if (length(v) == 1L) anvl_s64(v) else anvl_f64(v)
-    })
+    }))
   }
 
   memo <- new.env(parent = emptyenv())
@@ -1315,9 +1334,9 @@ anvl_schur_obj <- function(model) {
     ph <- ph_of(key)
     u1 <- memo$u1
     u2 <- memo$u2
-    run_fg <- function(a1, a2) if (I == 0L) core$fg(anvl_f64(a1), ph) else core$fg(anvl_f64(a1), anvl_f64(a2), ph)
-    run_nw <- function(a1, a2, d) if (I == 0L) core$newton(anvl_f64(a1), ph, anvl_s64(d)) else core$newton(anvl_f64(a1), anvl_f64(a2), ph, anvl_s64(d))
-    run_nw4 <- function(a1, a2) if (I == 0L) core$newton4(anvl_f64(a1), ph) else core$newton4(anvl_f64(a1), anvl_f64(a2), ph)
+    run_fg <- function(a1, a2) with_anvl_device(dev, if (I == 0L) core$fg(anvl_f64(a1), ph) else core$fg(anvl_f64(a1), anvl_f64(a2), ph))
+    run_nw <- function(a1, a2, d) with_anvl_device(dev, if (I == 0L) core$newton(anvl_f64(a1), ph, anvl_s64(d)) else core$newton(anvl_f64(a1), anvl_f64(a2), ph, anvl_s64(d)))
+    run_nw4 <- function(a1, a2) with_anvl_device(dev, if (I == 0L) core$newton4(anvl_f64(a1), ph) else core$newton4(anvl_f64(a1), anvl_f64(a2), ph))
 
     # 快速通道：先跑融合 4 步 XLA Newton（最多 2 輪 = 8 步，1–2 次呼叫即可收斂，免逐次 R↔PJRT 搬運）
     ok <- FALSE
@@ -1464,11 +1483,11 @@ anvl_schur_obj <- function(model) {
     env$last.par <- stats::setNames(as.numeric(p), names(par0))
     st <- inner(p)
     if (!isTRUE(st$ok)) return(matrix(NaN, 1L, length(p)))
-    gr_r <- if (I == 0L) {
+    gr_r <- with_anvl_device(dev, if (I == 0L) {
       anvl_dt(core$gr(anvl_f64(st$u1), ph_of(as.numeric(p))))
     } else {
       anvl_dt(core$gr(anvl_f64(st$u1), anvl_f64(st$u2), ph_of(as.numeric(p))))
-    }
+    })
     gv <- as.numeric(anvl::as_array(gr_r$gr))
     matrix(gv, 1L)
   }

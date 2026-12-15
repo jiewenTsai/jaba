@@ -6,8 +6,9 @@
 \usage{
 jaba_mhrm(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter = 200L,
   mh_steps = 5L, mh_sd = 0.75, gain_c = 1, gain_alpha = 0.75, he_every = 5L,
-  max_step = 0.5, polyak = 0.5, se = TRUE, se_draws = 80L, seed = 1L,
-  backend = c("rtmb", "anvl"), trace = FALSE)
+  max_step = 0.5, polyak = 0.5, se = TRUE, se_draws = 80L, tol = 1e-3,
+  win = 20L, min_iter = 60L, mll_draws = 100L, seed = 1L,
+  backend = c("rtmb", "anvl"), device = c("cpu", "cuda"), trace = FALSE)
 }
 \arguments{
 \item{model}{A \code{jaba_model} with continuous latent variables (\code{laplace()} or \code{quadrature()}).}

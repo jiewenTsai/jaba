@@ -32,18 +32,26 @@
 #' @param se Logical; if `TRUE`, computes Louis (1982) observed information and SEs
 #'   from `se_draws` post-convergence MH samples at the final estimate.
 #' @param se_draws Number of posterior MH draws used for Louis observed information.
+#' @param tol Window early-stopping tolerance in Stage 3 (`0` disables early stopping).
+#' @param win Window size (iterations) for Stage-3 early stopping check (default `20L`).
+#' @param min_iter Minimum Stage-3 iterations before early stopping can trigger.
+#' @param mll_draws Number of Monte Carlo Importance Sampling draws per unit for
+#'   estimating the marginal log-likelihood (`0` skips `logLik`/`AIC`/`BIC`).
 #' @param seed Random seed.
 #' @param backend Computation backend: `"rtmb"` (default) or `"anvl"` (XLA-compiled
 #'   fused MH transitions + complete-data gradient via `anvl::jit()`).
+#' @param device Target device for `backend = "anvl"`: `"cpu"` (default) or `"cuda"`.
 #' @param trace Logical; if `TRUE`, prints periodic progress.
-#' @return A `jaba_mhrm` object (compatible with [jaba_values()], `coef()`, `vcov()`, `print()`).
+#' @return A `jaba_mhrm` object (compatible with [jaba_values()], `coef()`, `vcov()`, `logLik()`, `AIC()`, `BIC()`, `print()`).
 #' @export
 jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter = 200L,
                       mh_steps = 5L, mh_sd = 0.75, gain_c = 1.0, gain_alpha = 0.75,
                       he_every = 5L, max_step = 0.5, polyak = 0.5,
-                      se = TRUE, se_draws = 80L, seed = 1L,
-                      backend = c("rtmb", "anvl"), trace = FALSE) {
+                      se = TRUE, se_draws = 80L, tol = 1e-3, win = 20L, min_iter = 60L,
+                      mll_draws = 100L, seed = 1L,
+                      backend = c("rtmb", "anvl"), device = c("cpu", "cuda"), trace = FALSE) {
   backend <- match.arg(backend)
+  device <- match.arg(device)
   if (!inherits(model, "jaba_model")) {
     stop("jaba_mhrm: needs a jaba_model from jaba()", call. = FALSE)
   }
@@ -73,7 +81,7 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
   use_anvl <- identical(backend, "anvl")
   anvl_eng <- if (use_anvl) {
     anvl_require()
-    anvl_mhrm_core(model, ul, par_names, latent, mh_steps = as.integer(mh_steps))
+    anvl_mhrm_core(model, ul, par_names, latent, mh_steps = as.integer(mh_steps), device = device)
   } else NULL
 
   # 建立聯合 RTMB 磁帶（random = NULL）：rtmb 後端使用
@@ -106,7 +114,7 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
   }
   eval_gr <- function(th, u) {
     if (use_anvl) {
-      anvl_eng$gr(u, th)
+      anvl_eng$gr(th)
     } else {
       as.vector(joint_obj$gr(pack_joint(th, u)))[par_idx]
     }
@@ -162,6 +170,7 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
 
   # 向量化逐單位隨機漫步 MH
   u <- stats::rnorm(k_lat, 0, 0.5)
+  if (use_anvl) anvl_eng$set_u(u)
   ll_cur <- if (!use_anvl) as.numeric(f_unit(build_pars(theta, u)))[seq_len(n_unit)] else NULL
   mh_step <- function(th, u_cur, ll_c, sd_prop, n_steps) {
     acc_tot <- 0
@@ -201,13 +210,14 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
   sd_cur <- mh_sd
   H_last <- Gamma
 
+  n_s3_run <- 0L
+  converged_early <- FALSE
   t0 <- proc.time()[["elapsed"]]
   for (it in seq_len(n_tot)) {
     if (use_anvl) {
       z_m <- matrix(stats::rnorm(mh_steps * k_lat), mh_steps, k_lat)
       lu_m <- matrix(log(stats::runif(mh_steps * n_unit)), mh_steps, n_unit)
-      res_x <- anvl_eng$step_gr(u, theta, z_m, lu_m, sd_cur)
-      u <- res_x$u
+      res_x <- anvl_eng$step_gr(theta, z_m, lu_m, sd_cur)
       g_th <- res_x$g_th
       acc_it <- res_x$acc
     } else {
@@ -255,29 +265,42 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
     theta <- theta_new
 
     if (it > n_burn + n_stage2) {
-      hist_th[it - n_burn - n_stage2, ] <- theta
+      k3 <- it - n_burn - n_stage2
+      n_s3_run <- k3
+      hist_th[k3, ] <- theta
+      # Cai (2010) 視窗早停：連續兩個 win 步視窗平均最大變動 < tol
+      if (tol > 0 && k3 >= min_iter && k3 >= 2L * win && k3 %% win == 0L) {
+        w_new <- colMeans(hist_th[(k3 - win + 1L):k3, , drop = FALSE])
+        w_old <- colMeans(hist_th[(k3 - 2L * win + 1L):(k3 - win), , drop = FALSE])
+        if (max(abs(w_new - w_old)) < tol) {
+          converged_early <- TRUE
+          break
+        }
+      }
     }
     if (isTRUE(trace) && (it %% 50L == 0L || it == n_tot)) {
       message(sprintf("jaba_mhrm: iter %d/%d  acc=%.2f  mh_sd=%.3f  |step|=%.4f",
-        it, n_tot, mh$acc, sd_cur, sqrt(sum((gamma_k * step)^2))))
+        it, n_tot, acc_it, sd_cur, sqrt(sum((gamma_k * step)^2))))
     }
   }
+  hist_th <- hist_th[seq_len(n_s3_run), , drop = FALSE]
 
   # Polyak-Ruppert 尾端平均
-  if (polyak > 0 && n_iter >= 4L) {
-    k_start <- max(1L, floor((1 - polyak) * n_iter) + 1L)
-    par_hat <- colMeans(hist_th[k_start:n_iter, , drop = FALSE])
+  if (polyak > 0 && n_s3_run >= 4L) {
+    k_start <- max(1L, floor((1 - polyak) * n_s3_run) + 1L)
+    par_hat <- colMeans(hist_th[k_start:n_s3_run, , drop = FALSE])
   } else {
     par_hat <- theta
   }
   names(par_hat) <- par_names
 
-  # 後收斂 Louis (1982) 觀測資訊矩陣 I_obs = E[H_comp] - Cov(s_comp)
-  # 白化缺失資訊比例矩陣 M = L_H^{-T} S_cov L_H^{-1}，特徵值即各方向 FMI ∈ [0, 1)；
-  # 若有限抽樣使個別噪聲特徵值 >= 1，只截斷噪聲方向（<= 0.92）而非退回整個 H_bar，確保 SE 準確且必為正定
+  # 後收斂 Louis (1982) 觀測資訊矩陣 + 同時累積潛在變數後驗平均／標準差供 IS 邊際對數概似使用
   V_obs <- matrix(NA_real_, p, p, dimnames = list(par_names, par_names))
   se_vec <- stats::setNames(rep(NA_real_, p), par_names)
   I_obs <- NULL
+  u_sum <- numeric(k_lat)
+  u_sq  <- numeric(k_lat)
+  n_u_draws <- 0L
   if (isTRUE(se) && se_draws >= 10L) {
     n_se <- max(as.integer(se_draws), as.integer(4L * p))
     if (!use_anvl) ll_cur <- as.numeric(f_unit(build_pars(par_hat, u)))[seq_len(n_unit)]
@@ -285,17 +308,28 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
     H_acc <- matrix(0, p, p)
     n_h <- 0L
     h_stride <- max(1L, as.integer(floor(n_se / 25L)))
+    u_stride <- max(1L, as.integer(floor(n_se / 40L)))
     for (s in seq_len(n_se)) {
       if (use_anvl) {
         z_m <- matrix(stats::rnorm(mh_steps * k_lat), mh_steps, k_lat)
         lu_m <- matrix(log(stats::runif(mh_steps * n_unit)), mh_steps, n_unit)
-        res_x <- anvl_eng$step_gr(u, par_hat, z_m, lu_m, sd_cur)
-        u <- res_x$u
+        res_x <- anvl_eng$step_gr(par_hat, z_m, lu_m, sd_cur)
         g_s <- res_x$g_th
+        if (mll_draws > 0L && s %% u_stride == 0L) {
+          u_cur_v <- anvl_eng$get_u()
+          u_sum <- u_sum + u_cur_v
+          u_sq <- u_sq + u_cur_v^2
+          n_u_draws <- n_u_draws + 1L
+        }
       } else {
         mh <- mh_step(par_hat, u, ll_cur, sd_cur, max(3L, mh_steps))
         u <- mh$u; ll_cur <- mh$ll
         g_s <- eval_gr(par_hat, u)
+        if (mll_draws > 0L && s %% u_stride == 0L) {
+          u_sum <- u_sum + u
+          u_sq <- u_sq + u^2
+          n_u_draws <- n_u_draws + 1L
+        }
       }
       S_mat[s, ] <- -g_s
       if (s == 1L || s %% h_stride == 0L) {
@@ -334,6 +368,38 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
       se_vec <- sqrt(diag(V_obs))
     }
   }
+  # Monte Carlo Importance Sampling 邊際對數概似（flexMIRT / mirt MLL 對應）
+  mll <- NA_real_
+  if (mll_draws > 0L) {
+    if (n_u_draws >= 5L) {
+      u_mu <- u_sum / n_u_draws
+      u_sd <- sqrt(pmax(u_sq / n_u_draws - u_mu^2, 0.04)) * 1.25
+    } else {
+      u_mu <- rep(0, k_lat)
+      u_sd <- rep(1.1, k_lat)
+    }
+    S_is <- as.integer(mll_draws)
+    lw_mat <- matrix(0, S_is, n_unit)
+    ll_other <- 0
+    for (s in seq_len(S_is)) {
+      z_s <- stats::rnorm(k_lat)
+      u_s <- u_mu + u_sd * z_s
+      log_q_elem <- stats::dnorm(u_s, u_mu, u_sd, log = TRUE)
+      log_q_u <- as.numeric(rowsum(log_q_elem, elem_unit, reorder = FALSE))
+      if (use_anvl) {
+        llu <- anvl_eng$unit_ll(u_s, par_hat)
+        lw_mat[s, ] <- llu$u - log_q_u
+        if (s == 1L) ll_other <- llu$other
+      } else {
+        llu <- as.numeric(f_unit(build_pars(par_hat, u_s)))
+        lw_mat[s, ] <- llu[seq_len(n_unit)] - log_q_u
+        if (s == 1L) ll_other <- llu[n_unit + 1L]
+      }
+    }
+    m_col <- apply(lw_mat, 2L, max)
+    ll_units <- m_col + log(colMeans(exp(sweep(lw_mat, 2L, m_col, "-"))))
+    mll <- sum(ll_units) + ll_other
+  }
   elapsed <- proc.time()[["elapsed"]] - t0
 
   structure(list(
@@ -341,9 +407,19 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
     se = se_vec,
     vcov = V_obs,
     info = I_obs,
+    logLik = mll,
+    nll = if (is.finite(mll)) -mll else NA_real_,
+    AIC = if (is.finite(mll)) -2 * mll + 2 * p else NA_real_,
+    BIC = if (is.finite(mll)) -2 * mll + log(n_unit) * p else NA_real_,
+    aBIC = if (is.finite(mll)) -2 * mll + log((n_unit + 2) / 24) * p else NA_real_,
+    n_units = n_unit,
+    n_iter_run = n_s3_run,
+    converged_early = converged_early,
+    backend = backend,
+    device = if (use_anvl) device else "cpu",
     model = model,
     history = hist_th,
-    acc_rate = mean(acc_hist[(n_burn + 1L):n_tot]),
+    acc_rate = mean(acc_hist[(n_burn + 1L):(n_burn + n_stage2 + n_s3_run)]),
     mh_sd = sd_cur,
     elapsed = elapsed,
     convergence = 0L
@@ -351,16 +427,28 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
 }
 
 #' @export
+logLik.jaba_mhrm <- function(object, ...) {
+  val <- object$logLik %||% NA_real_
+  structure(val, df = length(object$par), nobs = object$n_units, class = "logLik")
+}
+
+#' @export
 print.jaba_mhrm <- function(x, ...) {
-  cat(sprintf("jaba MH-RM fit (%d outer parameters, elapsed %.2fs, mean MH accept %.2f)\n",
-    length(x$par), x$elapsed, x$acc_rate))
+  cat(sprintf("jaba MH-RM fit (%s/%s, %d outer params, %d Stage-3 iters%s, elapsed %.2fs, acc %.2f)\n",
+    x$backend %||% "rtmb", x$device %||% "cpu", length(x$par), x$n_iter_run %||% nrow(x$history),
+    if (isTRUE(x$converged_early)) " [early stop]" else "", x$elapsed, x$acc_rate))
+  if (is.finite(x$logLik %||% NA_real_)) {
+    cat(sprintf("  IS marginal logLik = %.3f  AIC = %.2f  BIC = %.2f  aBIC = %.2f\n",
+      x$logLik, x$AIC, x$BIC, x$aBIC))
+  }
   tab <- cbind(est = x$par, se = x$se)
   print(round(tab, 4))
   invisible(x)
 }
 
-# ---- ANVL / XLA 融合 MH-RM 核心：把 mh_steps 步逐單位 MH + 精確外層梯度融進單一 anvl::jit ----
-anvl_mhrm_core <- function(model, ul, par_names, latent, mh_steps = 5L) {
+# ---- ANVL / XLA 融合 MH-RM 核心：裝置常駐 u + mh_steps 步逐單位 MH + 精確外層梯度融進單一 anvl::jit ----
+anvl_mhrm_core <- function(model, ul, par_names, latent, mh_steps = 5L, device = "cpu") {
+  dev <- match.arg(device, c("cpu", "cuda"))
   ir <- model$ir
   idx <- model$idx
   n_unit <- ul$n_unit
@@ -488,14 +576,15 @@ anvl_mhrm_core <- function(model, ul, par_names, latent, mh_steps = 5L) {
 
   st <- new.env()
   env <- anvl_make_env(prep, st)
-  data_f64 <- lapply(sites$data, anvl_f64)
+  data_f64 <- with_anvl_device(dev, lapply(sites$data, anvl_f64))
   assign(".data_get", function(id) data_f64[[id]], envir = env)
-  psi_i32 <- lapply(sites$psi, \(s) anvl_i32(s$pos))
+  psi_i32 <- with_anvl_device(dev, lapply(sites$psi, \(s) anvl_i32(s$pos)))
   unit_lines <- which(!vapply(lines, \(l) l$glob, logical(1)))
   glob_lines <- which(vapply(lines, \(l) l$glob, logical(1)))
-  u_idx_all <- if (length(unit_lines) > 0L) anvl_i32(unlist(lapply(unit_lines, \(li) lines[[li]]$unit))) else NULL
-  in_units <- anvl_i32(seq_len(n_unit))
-  elem_u_i32 <- anvl_i32(elem_unit)
+  u_idx_all <- if (length(unit_lines) > 0L) with_anvl_device(dev, anvl_i32(unlist(lapply(unit_lines, \(li) lines[[li]]$unit)))) else NULL
+  in_units <- with_anvl_device(dev, anvl_i32(seq_len(n_unit)))
+  out_unit <- with_anvl_device(dev, anvl_i32(n_unit + 1L))
+  elem_u_i32 <- with_anvl_device(dev, anvl_i32(elem_unit))
 
   eval_lines <- function(u, ph) {
     ph_val <- .anvl_eval_fixed(ph, prep)
@@ -505,19 +594,24 @@ anvl_mhrm_core <- function(model, ul, par_names, latent, mh_steps = 5L) {
     for (nm in fixed) assign(nm, ph_val[[nm]], envir = env)
     lapply(seq_along(lines), \(li) st$rw(eval(lines[[li]]$dens, env)))
   }
-  unit_ll <- function(u, ph) {
+  unit_ll_both <- function(u, ph) {
     dens <- eval_lines(u, ph)
     vals <- do.call(anvl::nv_concatenate, lapply(unit_lines, \(li) anvl::nv_reshape(dens[[li]], lines[[li]]$n)))
     acc <- anvl::nv_subset_assign(anvl::nv_fill(0, n_unit + 1L), u_idx_all, value = vals, update_fn = "add")
-    anvl::nv_subset(acc, in_units)
+    other <- anvl::nv_sum(anvl::nv_subset(acc, out_unit))
+    if (length(glob_lines) > 0L) {
+      other <- other + Reduce(`+`, lapply(glob_lines, \(li) anvl::nv_sum(dens[[li]])))
+    }
+    list(u = anvl::nv_subset(acc, in_units), other = other + .anvl_jac_ph(ph, prep))
   }
+  unit_ll <- function(u, ph) unit_ll_both(u, ph)$u
   neg_total <- function(u, ph) {
     dens <- eval_lines(u, ph)
     -Reduce(`+`, lapply(dens, anvl::nv_sum)) - .anvl_jac_ph(ph, prep)
   }
   flat_ph <- function(g) do.call(anvl::nv_concatenate, lapply(fixed, \(nm) anvl::nv_reshape(g[[nm]], fixed_len[[nm]])))
 
-  step_gr_jit <- anvl_dt(anvl::jit(function(u, ph, z_mat, lu_mat, sd_prop) {
+  step_gr_jit <- with_anvl_device(dev, anvl_dt(anvl::jit(function(u, ph, z_mat, lu_mat, sd_prop) {
     ll_c <- unit_ll(u, ph)
     acc_sum <- anvl_s64(0)
     for (s in seq_len(mh_steps)) {
@@ -533,32 +627,49 @@ anvl_mhrm_core <- function(model, ul, par_names, latent, mh_steps = 5L) {
     }
     g_ph <- anvl::gradient(neg_total, wrt = "ph")(u, ph)$ph
     list(u = u, g_th = flat_ph(g_ph), acc = acc_sum / anvl_s64(mh_steps))
-  }))
+  })))
 
-  gr_jit <- anvl_dt(anvl::jit(function(u, ph) {
+  gr_jit <- with_anvl_device(dev, anvl_dt(anvl::jit(function(u, ph) {
     g_ph <- anvl::gradient(neg_total, wrt = "ph")(u, ph)$ph
     list(g_th = flat_ph(g_ph))
-  }))
+  })))
+
+  unit_ll_jit <- with_anvl_device(dev, anvl_dt(anvl::jit(function(u, ph) {
+    unit_ll_both(u, ph)
+  })))
 
   ph_of <- function(th) {
-    lapply(stats::setNames(fixed, fixed), \(nm) {
+    with_anvl_device(dev, lapply(stats::setNames(fixed, fixed), \(nm) {
       v <- unname(th[par_names == nm])
       if (length(v) == 1L) anvl_s64(v) else anvl_f64(v)
-    })
+    }))
   }
 
+  # 裝置常駐潛在狀態 u_dev：整個 MH-RM 迴圈免把 u 搬回 R
+  state <- new.env(parent = emptyenv())
+  state$u_dev <- NULL
+
   list(
-    step_gr = function(u, th, z_mat, lu_mat, sd_prop) {
-      out <- anvl_dt(step_gr_jit(anvl_f64(u), ph_of(th), anvl_f64(z_mat), anvl_f64(lu_mat), anvl_s64(sd_prop)))
+    set_u = function(u_vec) {
+      state$u_dev <- with_anvl_device(dev, anvl_f64(u_vec))
+      invisible(NULL)
+    },
+    get_u = function() as.numeric(anvl::as_array(state$u_dev)),
+    step_gr = function(th, z_mat, lu_mat, sd_prop) {
+      out <- with_anvl_device(dev, anvl_dt(step_gr_jit(state$u_dev, ph_of(th), anvl_f64(z_mat), anvl_f64(lu_mat), anvl_s64(sd_prop))))
+      state$u_dev <- out$u
       list(
-        u = as.numeric(anvl::as_array(out$u)),
         g_th = as.numeric(anvl::as_array(out$g_th)),
         acc = as.numeric(anvl::as_array(out$acc))
       )
     },
-    gr = function(u, th) {
-      out <- anvl_dt(gr_jit(anvl_f64(u), ph_of(th)))
+    gr = function(th) {
+      out <- with_anvl_device(dev, anvl_dt(gr_jit(state$u_dev, ph_of(th))))
       as.numeric(anvl::as_array(out$g_th))
+    },
+    unit_ll = function(u_vec, th) {
+      out <- with_anvl_device(dev, anvl_dt(unit_ll_jit(anvl_f64(u_vec), ph_of(th))))
+      list(u = as.numeric(anvl::as_array(out$u)), other = as.numeric(anvl::as_array(out$other)))
     }
   )
 }

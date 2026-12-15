@@ -36,13 +36,18 @@ louis_control <- function(control) {
   if (!is.character(backend) || length(backend) != 1 || !backend %in% c("rtmb", "anvl")) {
     stop("control$backend must be \"rtmb\" or \"anvl\"", call. = FALSE)
   }
+  device <- control$device %||% "cpu"
+  if (!is.character(device) || length(device) != 1 || !device %in% c("cpu", "cuda")) {
+    stop("control$device must be \"cpu\" or \"cuda\"", call. = FALSE)
+  }
   if (backend == "anvl" && engine == "tmb") anvl_stop("laplace_engine = \"tmb\" was asked for")
   if (backend == "anvl" && n_is > 0) anvl_stop("control$laplace_is was asked for")
-  list(engine = engine, max_block = as.integer(max_block), n_is = 4L * as.integer(ceiling(n_is / 4)), backend = backend)
+  list(engine = engine, max_block = as.integer(max_block), n_is = 4L * as.integer(ceiling(n_is / 4)),
+    backend = backend, device = device)
 }
 
 # jaba 自己的 control 選項：傳給 nlminb 之前拿掉
-jaba_control_names <- c("laplace_engine", "louis_max_block", "laplace_is", "backend")
+jaba_control_names <- c("laplace_engine", "louis_max_block", "laplace_is", "backend", "device")
 strip_jaba_control <- function(control) control[setdiff(names(control), jaba_control_names)]
 
 # 結構檢查與列單位的配置。回傳 list(ok, why, ...)；ok = FALSE 時 why 說明原因
