@@ -7,11 +7,11 @@
 \title{Two-stage Mplus-style LCA estimation, classification diagnostics, and BLRT}
 \usage{
 jaba_lca(model, starts = c(20L, 4L), init_iter = 20L, start = NULL,
-  control = list(), weights = NULL, seed = 1L)
+  control = list(), weights = NULL, seed = 1L, cores = 1L)
 
 jaba_lca_summary(fit)
 
-jaba_blrt(fit_k0, fit_k1, refit_k0, refit_k1, B = 50L, seed = 1L)
+jaba_blrt(fit_k0, fit_k1, refit_k0, refit_k1, B = 50L, seed = 1L, cores = 1L)
 }
 \arguments{
 \item{model}{A \code{jaba_model} (typically using \code{enumerate()} for LCA / LPA / LCGA).}

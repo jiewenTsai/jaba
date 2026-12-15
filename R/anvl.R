@@ -450,13 +450,13 @@ anvl_make_env <- function(prep, st) {
       rw(x) * eta - softplus(eta)
     },
     dbin_logit = function(x, size, eta) {
-      if (!is.numeric(x) || !is.numeric(size)) {
-        anvl_stop("dbin_logit() x and size must be constant data for backend = \"anvl\"")
-      }
       eta <- rw(eta)
       xr <- rw(x)
       sr <- rw(size)
-      rw(lchoose(size, x)) + xr * eta - sr * softplus(eta)
+      lc <- if (is.numeric(x) && is.numeric(size)) rw(lchoose(size, x)) else {
+        lgamma(sr + 1) - lgamma(xr + 1) - lgamma(sr - xr + 1)
+      }
+      lc + xr * eta - sr * softplus(eta)
     },
     dbern_cloglog = function(x, eta) {
       eta <- rw(eta)
@@ -476,60 +476,62 @@ anvl_make_env <- function(prep, st) {
       xr * log_p1 + (1 - xr) * log_p0
     },
     dnegbin = function(x, prob, size) {
-      if (!is.numeric(x)) anvl_stop("dnegbin() x must be constant data for backend = \"anvl\"")
       xr <- rw(x)
       pr <- rw(prob)
       sz <- rw(size)
-      lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
+      lgamma(xr + sz) - lgamma(sz) - lg1 + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
     },
     dnegbin_log = function(x, log_mu, size) {
-      if (!is.numeric(x)) anvl_stop("dnegbin_log() x must be constant data for backend = \"anvl\"")
       xr <- rw(x)
       lm <- rw(log_mu)
       sz <- rw(size)
       log_s <- log(sz)
-      lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log_s + xr * lm - (xr + sz) * lse2(log_s, lm)
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
+      lgamma(xr + sz) - lgamma(sz) - lg1 + sz * log_s + xr * lm - (xr + sz) * lse2(log_s, lm)
     },
     dzipois = function(x, lambda, zi) {
-      if (!is.numeric(x)) anvl_stop("dzipois() x must be constant data for backend = \"anvl\"")
-      zero <- rw(as.numeric(x == 0))
       xr <- rw(x)
+      zero <- if (is.numeric(x)) rw(as.numeric(x == 0)) else anvl::nv_ifelse(xr == 0, xr * 0 + 1, xr * 0)
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
       lam <- rw(lambda)
       zv <- rw(zi)
-      log_pois <- xr * log(lam + 1e-300) - lam - rw(lgamma(x + 1))
+      log_pois <- xr * log(lam + 1e-300) - lam - lg1
       zero * lse2(log(zv + 1e-300), log(1 - zv + 1e-300) - lam) + (1 - zero) * (log(1 - zv + 1e-300) + log_pois)
     },
     dzipois_logit = function(x, log_lambda, logit_zi) {
-      if (!is.numeric(x)) anvl_stop("dzipois_logit() x must be constant data for backend = \"anvl\"")
-      zero <- rw(as.numeric(x == 0))
       xr <- rw(x)
+      zero <- if (is.numeric(x)) rw(as.numeric(x == 0)) else anvl::nv_ifelse(xr == 0, xr * 0 + 1, xr * 0)
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
       ll <- rw(log_lambda)
       lz <- rw(logit_zi)
       log_zi <- -softplus(-lz)
       log_1mzi <- -softplus(lz)
-      log_pois <- xr * ll - exp(ll) - rw(lgamma(x + 1))
+      log_pois <- xr * ll - exp(ll) - lg1
       zero * lse2(log_zi, log_1mzi - exp(ll)) + (1 - zero) * (log_1mzi + log_pois)
     },
     dzinb = function(x, prob, size, zi) {
-      if (!is.numeric(x)) anvl_stop("dzinb() x must be constant data for backend = \"anvl\"")
-      zero <- rw(as.numeric(x == 0))
       xr <- rw(x)
+      zero <- if (is.numeric(x)) rw(as.numeric(x == 0)) else anvl::nv_ifelse(xr == 0, xr * 0 + 1, xr * 0)
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
       pr <- rw(prob)
       sz <- rw(size)
       zv <- rw(zi)
-      log_nb <- lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
+      log_nb <- lgamma(xr + sz) - lgamma(sz) - lg1 + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
       log_nb0 <- sz * log(pr + 1e-300)
       zero * lse2(log(zv + 1e-300), log(1 - zv + 1e-300) + log_nb0) + (1 - zero) * (log(1 - zv + 1e-300) + log_nb)
     },
     dpois = function(x, lambda) {
-      if (!is.numeric(x)) anvl_stop("dpois() x must be constant data for backend = \"anvl\"")
+      xr <- rw(x)
       lam <- rw(lambda)
-      rw(x) * log(lam + 1e-300) - lam - rw(lgamma(x + 1))
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
+      xr * log(lam + 1e-300) - lam - lg1
     },
     dpois_log = function(x, log_lambda) {
-      if (!is.numeric(x)) anvl_stop("dpois_log() x must be constant data for backend = \"anvl\"")
+      xr <- rw(x)
       ll <- rw(log_lambda)
-      rw(x) * ll - exp(ll) - rw(lgamma(x + 1))
+      lg1 <- if (is.numeric(x)) rw(lgamma(x + 1)) else lgamma(xr + 1)
+      xr * ll - exp(ll) - lg1
     },
     dordlogit_cols = function(x, eta, ...) {
       cuts <- list(...)
@@ -1143,6 +1145,17 @@ anvl_schur_core <- function(prep) {
       h11_d <- hess_1(u1, ph) + damp
       list(f = vg$value, g1 = vg$grad$u1, d1 = vg$grad$u1 / h11_d, ld = anvl::nv_sum(log(h11_d)))
     })
+    # 融合 4 步純 Newton 進單一 XLA 編譯圖，消掉 R ↔ PJRT 往返搬運
+    newton4_fn <- jit(function(u1, ph) {
+      for (k_s in seq_len(4L)) {
+        vg <- anvl::value_and_gradient(obj_f1, wrt = "u1")(u1, ph)
+        h11 <- hess_1(u1, ph)
+        u1 <- u1 - vg$grad$u1 / h11
+      }
+      vg <- anvl::value_and_gradient(obj_f1, wrt = "u1")(u1, ph)
+      h11 <- hess_1(u1, ph)
+      list(u1 = u1, f = vg$value, g_max = anvl::nv_max(abs(vg$grad$u1)), ld = anvl::nv_sum(log(h11)))
+    })
     gr_fn <- jit(function(u1, ph) {
       h11 <- hess_1(u1, ph)
       gl <- anvl::gradient(obj_l1, wrt = c("u1", "ph"))(u1, ph)
@@ -1152,7 +1165,7 @@ anvl_schur_core <- function(prep) {
       flat <- function(g) do.call(anvl::nv_concatenate, lapply(prep$fixed, \(nm) anvl::nv_reshape(g[[nm]], prep$fixed_len[[nm]])))
       list(gr = flat(gl$ph) - flat(cr))
     })
-    return(list(fg = fg_fn, newton = newton_fn, gr = gr_fn))
+    return(list(fg = fg_fn, newton = newton_fn, newton4 = newton4_fn, gr = gr_fn))
   }
 
   # 僅需 n_pass (= 2) 次 pushforward 即可建立精確的 (h11, H12, H22)
@@ -1229,6 +1242,26 @@ anvl_schur_core <- function(prep) {
     list(f = vg$value, g1 = vg$grad$u1, g2 = vg$grad$u2, d1 = sol$v1, d2 = sol$v2, ld = ld)
   })
 
+  # 融合 4 步純 Schur Newton 進單一 XLA 編譯圖，消掉 R ↔ PJRT 往返搬運
+  newton4_fn <- jit(function(u1, u2, ph) {
+    for (k_s in seq_len(4L)) {
+      vg <- anvl::value_and_gradient(obj_f, wrt = c("u1", "u2"))(u1, u2, ph)
+      hp <- hess_parts(u1, u2, ph)
+      S <- schur_S(hp$h11, hp$H12, hp$H22)
+      sol <- schur_solve(hp$h11, hp$H12, S, vg$grad$u1, vg$grad$u2)
+      u1 <- u1 - sol$v1
+      u2 <- u2 - sol$v2
+    }
+    vg <- anvl::value_and_gradient(obj_f, wrt = c("u1", "u2"))(u1, u2, ph)
+    hp <- hess_parts(u1, u2, ph)
+    S <- schur_S(hp$h11, hp$H12, hp$H22)
+    ld <- log_det_schur(hp$h11, S)
+    g1m <- anvl::nv_max(abs(vg$grad$u1))
+    g2m <- anvl::nv_max(abs(vg$grad$u2))
+    g_max <- anvl::nv_ifelse(g1m > g2m, g1m, g2m)
+    list(u1 = u1, u2 = u2, f = vg$value, g_max = g_max, ld = ld)
+  })
+
   gr_fn <- jit(function(u1, u2, ph) {
     hp <- hess_parts(u1, u2, ph)
     S <- schur_S(hp$h11, hp$H12, hp$H22)
@@ -1243,7 +1276,7 @@ anvl_schur_core <- function(prep) {
     list(gr = flat(gl$ph) - flat(cr))
   })
 
-  list(fg = fg_fn, newton = newton_fn, gr = gr_fn)
+  list(fg = fg_fn, newton = newton_fn, newton4 = newton4_fn, gr = gr_fn)
 }
 
 anvl_schur_obj <- function(model) {
@@ -1284,6 +1317,42 @@ anvl_schur_obj <- function(model) {
     u2 <- memo$u2
     run_fg <- function(a1, a2) if (I == 0L) core$fg(anvl_f64(a1), ph) else core$fg(anvl_f64(a1), anvl_f64(a2), ph)
     run_nw <- function(a1, a2, d) if (I == 0L) core$newton(anvl_f64(a1), ph, anvl_s64(d)) else core$newton(anvl_f64(a1), anvl_f64(a2), ph, anvl_s64(d))
+    run_nw4 <- function(a1, a2) if (I == 0L) core$newton4(anvl_f64(a1), ph) else core$newton4(anvl_f64(a1), anvl_f64(a2), ph)
+
+    # 快速通道：先跑融合 4 步 XLA Newton（最多 2 輪 = 8 步，1–2 次呼叫即可收斂，免逐次 R↔PJRT 搬運）
+    ok <- FALSE
+    f_fin <- NA_real_
+    ld_fin <- NA_real_
+    if (!is.null(core$newton4)) {
+      u1_f <- u1
+      u2_f <- u2
+      for (blk in seq_len(2L)) {
+        rf <- tryCatch(anvl_dt(run_nw4(u1_f, u2_f)), error = function(e) NULL)
+        if (is.null(rf)) break
+        gm <- as.numeric(anvl::as_array(rf$g_max))
+        fv <- as.numeric(anvl::as_array(rf$f))
+        ldv <- as.numeric(anvl::as_array(rf$ld))
+        if (!is.finite(gm) || !is.finite(fv) || !is.finite(ldv)) break
+        u1_f <- as.numeric(anvl::as_array(rf$u1))
+        if (I > 0L) u2_f <- as.numeric(anvl::as_array(rf$u2))
+        if (gm < 1e-9) {
+          u1 <- u1_f; u2 <- u2_f
+          f_fin <- fv; ld_fin <- ldv; ok <- TRUE
+          break
+        }
+        if (gm < 1e-1) {
+          u1 <- u1_f; u2 <- u2_f
+        } else {
+          break
+        }
+      }
+    }
+    if (ok) {
+      memo$u1 <- u1; memo$u2 <- u2
+      memo$key <- key; memo$f <- f_fin; memo$ld <- ld_fin; memo$ok <- TRUE
+      return(memo)
+    }
+
     # 僅當暖啟動非零且失穩（非有限值）時才重試原點，避免每次外層求值多跑一次 fg
     has_warm <- any(u1 != 0) || (I > 0L && any(u2 != 0))
     if (has_warm) {
@@ -1295,9 +1364,6 @@ anvl_schur_obj <- function(model) {
       }
     }
 
-    ok <- FALSE
-    f_fin <- NA_real_
-    ld_fin <- NA_real_
     damp <- 0
     for (it in seq_len(60L)) {
       res <- NULL

@@ -14,12 +14,15 @@
 #' @param control List of control options passed to [jaba_ml()].
 #' @param weights Optional unit-level weights passed to [jaba_ml()].
 #' @param seed Random seed.
+#' @param cores Number of CPU cores for parallel Stage-1 / Stage-2 starts
+#'   (uses `parallel::mclapply` on Unix/Linux/macOS when `cores > 1L`; falls
+#'   back to sequential `lapply` on Windows).
 #' @return A `jaba_fit` object with extra fields `lca_starts` (Stage-2 summary
 #'   data frame) and `replicated` (number of Stage-2 starts matching the best
 #'   log-likelihood within `1e-4`).
 #' @export
 jaba_lca <- function(model, starts = c(20L, 4L), init_iter = 20L, start = NULL,
-                     control = list(), weights = NULL, seed = 1L) {
+                     control = list(), weights = NULL, seed = 1L, cores = 1L) {
   if (!inherits(model, "jaba_model")) {
     stop("jaba_lca: needs a jaba_model from jaba()", call. = FALSE)
   }
@@ -30,6 +33,14 @@ jaba_lca <- function(model, starts = c(20L, 4L), init_iter = 20L, start = NULL,
   }
   n_init <- starts[1L]
   n_final <- min(starts[2L], n_init)
+  cores <- max(1L, as.integer(cores))
+  par_apply <- function(X, FUN) {
+    if (cores > 1L && .Platform$OS.type == "unix" && length(X) > 1L) {
+      parallel::mclapply(X, FUN, mc.cores = min(cores, length(X)))
+    } else {
+      lapply(X, FUN)
+    }
+  }
   local_seed(seed)
 
   base <- if (is.null(start)) model$obj$par else start
@@ -47,9 +58,9 @@ jaba_lca <- function(model, starts = c(20L, 4L), init_iter = 20L, start = NULL,
   }
   cand_starts <- c(list(base), lapply(seq_len(max(0L, n_init - 1L)), \(k) jitter_start()))
 
-  # Stage 1: 短步數預熱篩選
+  # Stage 1: 短步數預熱篩選（支援多核平行）
   ctrl_s1 <- utils::modifyList(control, list(iter.max = as.integer(init_iter), eval.max = as.integer(init_iter * 4L)))
-  s1_fits <- lapply(cand_starts, \(st) {
+  s1_fits <- par_apply(cand_starts, \(st) {
     tryCatch(suppressWarnings(ml_one(model, st, ctrl_s1, check_grid = FALSE, weights = weights)),
       error = function(e) NULL)
   })
@@ -57,8 +68,8 @@ jaba_lca <- function(model, starts = c(20L, 4L), init_iter = 20L, start = NULL,
   if (all(!is.finite(s1_nll))) stop("jaba_lca: every Stage-1 start failed", call. = FALSE)
   top_idx <- order(s1_nll)[seq_len(n_final)]
 
-  # Stage 2: 前 n_final 個候選精修至收斂
-  s2_fits <- lapply(top_idx, \(idx) {
+  # Stage 2: 前 n_final 個候選精修至收斂（支援多核平行）
+  s2_fits <- par_apply(top_idx, \(idx) {
     st2 <- if (!is.null(s1_fits[[idx]])) s1_fits[[idx]]$par else cand_starts[[idx]]
     tryCatch(suppressWarnings(ml_one(model, st2, control, check_grid = FALSE, weights = weights)),
       error = function(e) NULL)
@@ -168,25 +179,33 @@ print.jaba_lca_summary <- function(x, ...) {
 #' @param refit_k1 Function `function(sim_data)` returning a `jaba_fit` for the alternative model.
 #' @param B Number of bootstrap replicates (default `50L`).
 #' @param seed Random seed.
+#' @param cores Number of CPU cores for parallel bootstrap replicates
+#'   (`parallel::mclapply` on Unix/Linux/macOS when `cores > 1L`).
 #' @return A list of class `"jaba_blrt"` with `lrt_obs`, `df`, `p_value`,
 #'   `lrt_boot`, `n_valid`, and `B`.
 #' @export
-jaba_blrt <- function(fit_k0, fit_k1, refit_k0, refit_k1, B = 50L, seed = 1L) {
+jaba_blrt <- function(fit_k0, fit_k1, refit_k0, refit_k1, B = 50L, seed = 1L, cores = 1L) {
   if (!inherits(fit_k0, "jaba_fit") || !inherits(fit_k1, "jaba_fit")) {
     stop("jaba_blrt: `fit_k0` and `fit_k1` must be jaba_fit objects", call. = FALSE)
   }
   B <- as.integer(B)
+  cores <- max(1L, as.integer(cores))
   local_seed(seed)
   lrt_obs <- 2 * (as.numeric(logLik(fit_k1)) - as.numeric(logLik(fit_k0)))
   df_diff <- length(fit_k1$par) - length(fit_k0$par)
   sims <- stats::simulate(fit_k0, nsim = B, engine = "ir")
-  lrt_boot <- vapply(seq_len(B), \(b) {
+  one_rep <- function(b) {
     tryCatch({
       f0 <- suppressWarnings(refit_k0(sims[[b]]))
       f1 <- suppressWarnings(refit_k1(sims[[b]]))
       2 * (as.numeric(logLik(f1)) - as.numeric(logLik(f0)))
     }, error = function(e) NA_real_)
-  }, numeric(1))
+  }
+  lrt_boot <- if (cores > 1L && .Platform$OS.type == "unix" && B > 1L) {
+    unlist(parallel::mclapply(seq_len(B), one_rep, mc.cores = min(cores, B)), use.names = FALSE)
+  } else {
+    vapply(seq_len(B), one_rep, numeric(1))
+  }
   ok <- is.finite(lrt_boot)
   n_valid <- sum(ok)
   p_val <- if (n_valid > 0L) (1 + sum(lrt_boot[ok] >= lrt_obs)) / (n_valid + 1) else NA_real_
