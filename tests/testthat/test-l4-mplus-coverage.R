@@ -159,4 +159,91 @@ test_that("anvl translator recognizes newly added Mplus densities (dpois_log, do
   prep <- anvl_schur_prepare(mod)
   expect_equal(unname(prep$P), P)
   expect_equal(unname(prep$I), I)
+
+  # Single-block pure Laplace (1-level Poisson GLMM, I = 0)
+  m_1blk <- jaba_model({
+    mu ~ normal(0, 5)
+    sp ~ pc_sd(1, 0.01)
+    u_p ~ normal(0, sp, dim = P) |> laplace()
+    y ~ poisson(log = mu + u_p[p_id])
+  })
+  mod1 <- jaba(m_1blk, data = list(P = P, p_id = p_id, y = y_p))
+  prep1 <- anvl_schur_prepare(mod1)
+  expect_equal(unname(prep1$P), P)
+  expect_equal(prep1$I, 0L)
+})
+
+test_that("M17 latent interaction (XWITH / LMS) recovers interaction slope beta_int", {
+  set.seed(20261219)
+  N <- 250L; J <- 3L
+  f1 <- stats::rnorm(N)
+  f2 <- stats::rnorm(N)
+  p_id <- rep(seq_len(N), each = J)
+  j_id <- rep(seq_len(J), times = N)
+  y1 <- f1[p_id] + stats::rnorm(N * J, 0, 0.5)
+  y2 <- f2[p_id] + stats::rnorm(N * J, 0, 0.5)
+  b0_t <- 0.5; b1_t <- 0.7; b2_t <- -0.4; bint_t <- 0.6; sd_z_t <- 0.5
+  z <- b0_t + b1_t * f1 + b2_t * f2 + bint_t * f1 * f2 + stats::rnorm(N, 0, sd_z_t)
+
+  m_lms <- jaba_model({
+    b0 ~ normal(0, 5)
+    b1 ~ normal(0, 5)
+    b2 ~ normal(0, 5)
+    bint ~ normal(0, 5)
+    sd_y ~ half_normal(3)
+    sd_z ~ half_normal(3)
+    f1 ~ normal(0, 1, dim = N) |> laplace()
+    f2 ~ normal(0, 1, dim = N) |> laplace()
+    y1 ~ normal(f1[p_id], sd_y)
+    y2 ~ normal(f2[p_id], sd_y)
+    z ~ normal(b0 + b1 * f1 + b2 * f2 + bint * f1 * f2, sd_z)
+  })
+  fit <- jaba(m_lms, data = list(N = N, p_id = p_id, y1 = y1, y2 = y2, z = z), method = "ml")
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  expect_lt(abs(v$b1 - b1_t), 0.18)
+  expect_lt(abs(v$b2 - b2_t), 0.18)
+  expect_lt(abs(v$bint - bint_t), 0.18)
+})
+
+test_that("M12 RI-CLPM (Random-Intercept Cross-Lagged Panel Model) recovers cross-lagged effects", {
+  set.seed(20261220)
+  N <- 300L
+  ri_x <- stats::rnorm(N, 0, 0.8)
+  ri_y <- stats::rnorm(N, 0, 0.8)
+  ar_x_t <- 0.4; ar_y_t <- 0.45; cl_xy_t <- 0.3; cl_yx_t <- -0.25; sd_w_t <- 0.6
+  wx1 <- stats::rnorm(N, 0, 0.8); wy1 <- stats::rnorm(N, 0, 0.8)
+  wx2 <- ar_x_t * wx1 + cl_yx_t * wy1 + stats::rnorm(N, 0, sd_w_t)
+  wy2 <- ar_y_t * wy1 + cl_xy_t * wx1 + stats::rnorm(N, 0, sd_w_t)
+  wx3 <- ar_x_t * wx2 + cl_yx_t * wy2 + stats::rnorm(N, 0, sd_w_t)
+  wy3 <- ar_y_t * wy2 + cl_xy_t * wx2 + stats::rnorm(N, 0, sd_w_t)
+  x1 <- ri_x + wx1; x2 <- ri_x + wx2; x3 <- ri_x + wx3
+  y1 <- ri_y + wy1; y2 <- ri_y + wy2; y3 <- ri_y + wy3
+
+  m_riclpm <- jaba_model({
+    ar_x ~ normal(0, 2)
+    ar_y ~ normal(0, 2)
+    cl_xy ~ normal(0, 2)
+    cl_yx ~ normal(0, 2)
+    sd_rix ~ half_normal(3)
+    sd_riy ~ half_normal(3)
+    sd_w1 ~ half_normal(3)
+    sd_w ~ half_normal(3)
+    ri_x ~ normal(0, sd_rix, dim = N) |> laplace()
+    ri_y ~ normal(0, sd_riy, dim = N) |> laplace()
+    wx1 <- x1 - ri_x; wy1 <- y1 - ri_y
+    wx2 <- x2 - ri_x; wy2 <- y2 - ri_y
+    x1 ~ normal(ri_x, sd_w1)
+    y1 ~ normal(ri_y, sd_w1)
+    x2 ~ normal(ri_x + ar_x * wx1 + cl_yx * wy1, sd_w)
+    y2 ~ normal(ri_y + ar_y * wy1 + cl_xy * wx1, sd_w)
+    x3 ~ normal(ri_x + ar_x * wx2 + cl_yx * wy2, sd_w)
+    y3 ~ normal(ri_y + ar_y * wy2 + cl_xy * wx2, sd_w)
+  })
+  fit <- jaba(m_riclpm, data = list(N = N, x1 = x1, x2 = x2, x3 = x3, y1 = y1, y2 = y2, y3 = y3), method = "ml")
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  expect_lt(abs(v$ar_x - ar_x_t), 0.15)
+  expect_lt(abs(v$cl_xy - cl_xy_t), 0.15)
+  expect_lt(abs(v$cl_yx - cl_yx_t), 0.15)
 })

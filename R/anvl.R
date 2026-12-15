@@ -729,8 +729,8 @@ anvl_schur_prepare <- function(model) {
   if (length(lay$sr) > 0L) anvl_stop("pure Laplace anvl engine does not take quadrature variables")
   if (length(lay$marginalize) > 0L) anvl_stop("the model marginalizes a discrete variable")
   rnd <- lay$random
-  if (length(rnd) != 2L) {
-    anvl_stop(sprintf("pure Laplace anvl Schur engine currently expects 2 random-effect variables (got %d)", length(rnd)))
+  if (!length(rnd) %in% c(1L, 2L)) {
+    anvl_stop(sprintf("pure Laplace anvl engine expects 1 or 2 random-effect variables (got %d)", length(rnd)))
   }
   tr <- ir$layer$transform
   kinds <- vapply(tr, \(x) x$kind, character(1))
@@ -750,15 +750,21 @@ anvl_schur_prepare <- function(model) {
     p
   }
 
-  # 較大維度的隨機變數當 u1（對角消去），較小維度當 u2（Schur 補數稠密塊）
+  # 單區塊純 Laplace（length(rnd) == 1）：u1 對角消去、I = 0；雙區塊：較大維度當 u1、較小當 u2（Schur 補數）
   len_rnd <- vapply(rnd, \(v) length(idx[[v]]), integer(1))
   ord <- order(len_rnd, decreasing = TRUE)
   u1_name <- rnd[ord[1L]]
-  u2_name <- rnd[ord[2L]]
   P <- len_rnd[ord[1L]]
-  I <- len_rnd[ord[2L]]
   pos_u1 <- pars_pos(u1_name)
-  pos_u2 <- pars_pos(u2_name)
+  if (length(rnd) == 2L) {
+    u2_name <- rnd[ord[2L]]
+    I <- len_rnd[ord[2L]]
+    pos_u2 <- pars_pos(u2_name)
+  } else {
+    u2_name <- NULL
+    I <- 0L
+    pos_u2 <- NULL
+  }
 
   par_names <- names(model$obj$par)
   fixed <- unique(par_names)
@@ -797,13 +803,13 @@ anvl_schur_prepare <- function(model) {
 
   sites <- list(psi = list(), phi = list(), data = list())
   lines <- list()
-  cat_dens <- c(".d_dtppcm_cols", ".d_dpcm_cols", ".d_dcatlogit_cols")
+  cat_dens <- c(".d_dtppcm_cols", ".d_dpcm_cols", ".d_dcatlogit_cols", ".d_dordlogit_cols")
   rewrite <- function(e, li, keep_raw = FALSE) {
     if (!is.call(e)) return(e)
     if (identical(e[[1L]], as.name("[")) && is.name(e[[2L]])) {
       nm <- as.character(e[[2L]])
       args <- as.list(e)[-(1:2)]
-      if (nm == u1_name || nm == u2_name) {
+      if (nm == u1_name || (!is.null(u2_name) && nm == u2_name)) {
         grp <- if (nm == u1_name) 1L else 2L
         pos <- (if (grp == 1L) pos_u1 else pos_u2)[lin_index(args, dims_of(nm))]
         if (anyNA(pos)) anvl_stop(paste0("a row reads an element of ", nm, " that is data"))
@@ -917,7 +923,7 @@ anvl_schur_core <- function(prep) {
   h11_idx_i32 <- if (length(h11_idx) > 0L) i32(unlist(h11_idx)) else NULL
   h12_idx_i32 <- if (length(h12_idx) > 0L) i32(unlist(h12_idx)) else NULL
   h22_idx_i32 <- if (length(h22_idx) > 0L) i32(unlist(h22_idx)) else NULL
-  eye_I <- anvl_f64(diag(I))
+  eye_I <- if (I > 0L) anvl_f64(diag(I)) else NULL
 
   eval_lines <- function(G, ph) {
     ph_val <- lapply(stats::setNames(prep$fixed, prep$fixed), \(nm) {
@@ -962,6 +968,44 @@ anvl_schur_core <- function(prep) {
 
   total_G <- function(G, ph) Reduce(`+`, lapply(eval_lines(G, ph), anvl::nv_sum))
   obj_f <- function(u1, u2, ph) -total_G(gather_all(u1, u2), ph) - jac_ph(ph)
+
+  if (I == 0L) {
+    gather_1 <- function(u1) {
+      lapply(seq_len(n_ent), \(e) anvl::nv_subset(u1, i32(sites$psi[[e]]$pos)))
+    }
+    obj_f1 <- function(u1, ph) -total_G(gather_1(u1), ph) - jac_ph(ph)
+    hess_1 <- function(u1, ph) {
+      G <- gather_1(u1)
+      grad_g <- function(G) anvl::gradient(total_G, wrt = "G")(G, ph)$G
+      pf <- anvl::pushforward(grad_g)(G)
+      s_cols <- lapply(seq_len(n_pass), \(cc) {
+        pf(lapply(seq_len(n_ent), \(e) anvl::nv_fill(if (prep$slot[e] == cc) 1 else 0, dim(G[[e]]))))
+      })
+      v11 <- lapply(pair_meta, \(pm) -s_cols[[pm$c1]][[pm$e2]])
+      anvl::nv_subset_assign(anvl::nv_fill(0, P), h11_idx_i32,
+        value = do.call(anvl::nv_concatenate, v11), update_fn = "add")
+    }
+    obj_l1 <- function(u1, ph) obj_f1(u1, ph) + 0.5 * anvl::nv_sum(log(hess_1(u1, ph)))
+    fg_fn <- jit(function(u1, ph) {
+      vg <- anvl::value_and_gradient(obj_f1, wrt = "u1")(u1, ph)
+      list(f = vg$value, g1 = vg$grad$u1)
+    })
+    newton_fn <- jit(function(u1, ph, damp) {
+      vg <- anvl::value_and_gradient(obj_f1, wrt = "u1")(u1, ph)
+      h11_d <- hess_1(u1, ph) + damp
+      list(f = vg$value, g1 = vg$grad$u1, d1 = vg$grad$u1 / h11_d, ld = anvl::nv_sum(log(h11_d)))
+    })
+    gr_fn <- jit(function(u1, ph) {
+      h11 <- hess_1(u1, ph)
+      gl <- anvl::gradient(obj_l1, wrt = c("u1", "ph"))(u1, ph)
+      v1 <- gl$u1 / h11
+      cross_fun <- function(ph, u1, v1) anvl::nv_sum(anvl::gradient(obj_f1, wrt = "u1")(u1, ph)$u1 * v1)
+      cr <- anvl::gradient(cross_fun, wrt = "ph")(ph, u1, v1)$ph
+      flat <- function(g) do.call(anvl::nv_concatenate, lapply(prep$fixed, \(nm) anvl::nv_reshape(g[[nm]], prep$fixed_len[[nm]])))
+      list(gr = flat(gl$ph) - flat(cr))
+    })
+    return(list(fg = fg_fn, newton = newton_fn, gr = gr_fn))
+  }
 
   # 僅需 n_pass (= 2) 次 pushforward 即可建立精確的 (h11, H12, H22)
   hess_parts <- function(u1, u2, ph) {
@@ -1090,10 +1134,12 @@ anvl_schur_obj <- function(model) {
     ph <- ph_of(key)
     u1 <- memo$u1
     u2 <- memo$u2
+    run_fg <- function(a1, a2) if (I == 0L) core$fg(anvl_f64(a1), ph) else core$fg(anvl_f64(a1), anvl_f64(a2), ph)
+    run_nw <- function(a1, a2, d) if (I == 0L) core$newton(anvl_f64(a1), ph, anvl_s64(d)) else core$newton(anvl_f64(a1), anvl_f64(a2), ph, anvl_s64(d))
     # 僅當暖啟動非零且失穩（非有限值）時才重試原點，避免每次外層求值多跑一次 fg
-    has_warm <- any(u1 != 0) || any(u2 != 0)
+    has_warm <- any(u1 != 0) || (I > 0L && any(u2 != 0))
     if (has_warm) {
-      rc <- anvl_dt(core$fg(anvl_f64(u1), anvl_f64(u2), ph))
+      rc <- anvl_dt(run_fg(u1, u2))
       fc <- as.numeric(anvl::as_array(rc$f))
       if (!is.finite(fc)) {
         u1 <- numeric(P)
@@ -1109,16 +1155,15 @@ anvl_schur_obj <- function(model) {
       res <- NULL
       d_try <- damp
       for (att in seq_len(10L)) {
-        r_try <- tryCatch(anvl_dt(core$newton(anvl_f64(u1), anvl_f64(u2), ph, anvl_s64(d_try))),
-          error = function(e) NULL)
+        r_try <- tryCatch(anvl_dt(run_nw(u1, u2, d_try)), error = function(e) NULL)
         if (!is.null(r_try)) {
           ld_t <- as.numeric(anvl::as_array(r_try$ld))
           d1_t <- as.numeric(anvl::as_array(r_try$d1))
-          d2_t <- as.numeric(anvl::as_array(r_try$d2))
+          d2_t <- if (I > 0L) as.numeric(anvl::as_array(r_try$d2)) else numeric(0)
           if (is.finite(ld_t) && all(is.finite(d1_t)) && all(is.finite(d2_t))) {
             res <- list(f = as.numeric(anvl::as_array(r_try$f)),
               g1 = as.numeric(anvl::as_array(r_try$g1)),
-              g2 = as.numeric(anvl::as_array(r_try$g2)),
+              g2 = if (I > 0L) as.numeric(anvl::as_array(r_try$g2)) else numeric(0),
               d1 = d1_t, d2 = d2_t, ld = ld_t, damp = d_try)
             break
           }
@@ -1126,14 +1171,14 @@ anvl_schur_obj <- function(model) {
         d_try <- if (d_try == 0) 1e-6 else d_try * 100
       }
       if (is.null(res)) break
-      g_max <- max(max(abs(res$g1)), max(abs(res$g2)))
+      g_max <- if (I > 0L) max(max(abs(res$g1)), max(abs(res$g2))) else max(abs(res$g1))
       if (is.finite(g_max) && g_max < 1e-9 && res$damp == 0) {
         ok <- TRUE
         f_fin <- res$f
         ld_fin <- res$ld
         break
       }
-      slope <- sum(res$g1 * res$d1) + sum(res$g2 * res$d2)
+      slope <- sum(res$g1 * res$d1) + if (I > 0L) sum(res$g2 * res$d2) else 0
       if (!is.finite(slope) || slope <= 0) {
         damp <- if (res$damp == 0) 1e-4 else res$damp * 100
         next
@@ -1142,8 +1187,8 @@ anvl_schur_obj <- function(model) {
       acc <- FALSE
       for (ls in seq_len(16L)) {
         u1_n <- u1 - a * res$d1
-        u2_n <- u2 - a * res$d2
-        rn <- anvl_dt(core$fg(anvl_f64(u1_n), anvl_f64(u2_n), ph))
+        u2_n <- if (I > 0L) u2 - a * res$d2 else numeric(0)
+        rn <- anvl_dt(run_fg(u1_n, u2_n))
         fn_v <- as.numeric(anvl::as_array(rn$f))
         if (is.finite(fn_v) && fn_v <= res$f - 1e-4 * a * slope + 1e-12 * abs(res$f)) {
           u1 <- u1_n
@@ -1160,9 +1205,9 @@ anvl_schur_obj <- function(model) {
       }
       damp <- if (res$damp > 0) res$damp / 100 else 0
       if (damp < 1e-8) damp <- 0
-      step_max <- max(max(abs(a * res$d1)), max(abs(a * res$d2)))
+      step_max <- if (I > 0L) max(max(abs(a * res$d1)), max(abs(a * res$d2))) else max(abs(a * res$d1))
       if (step_max < 1e-10 && g_max < 1e-6) {
-        r_fin <- anvl_dt(core$newton(anvl_f64(u1), anvl_f64(u2), ph, anvl_s64(0)))
+        r_fin <- anvl_dt(run_nw(u1, u2, 0))
         f_fin <- as.numeric(anvl::as_array(r_fin$f))
         ld_fin <- as.numeric(anvl::as_array(r_fin$ld))
         ok <- is.finite(f_fin) && is.finite(ld_fin)
@@ -1189,7 +1234,7 @@ anvl_schur_obj <- function(model) {
     pl <- model$obj$env$parList(x)
     if (isTRUE(st$ok)) {
       pl[[prep$u1_name]][model$idx[[prep$u1_name]]] <- st$u1
-      pl[[prep$u2_name]][model$idx[[prep$u2_name]]] <- st$u2
+      if (I > 0L) pl[[prep$u2_name]][model$idx[[prep$u2_name]]] <- st$u2
     }
     pl
   }
@@ -1205,7 +1250,12 @@ anvl_schur_obj <- function(model) {
     env$last.par <- stats::setNames(as.numeric(p), names(par0))
     st <- inner(p)
     if (!isTRUE(st$ok)) return(matrix(NaN, 1L, length(p)))
-    gv <- as.numeric(anvl::as_array(anvl_dt(core$gr(anvl_f64(st$u1), anvl_f64(st$u2), ph_of(as.numeric(p))))$gr))
+    gr_r <- if (I == 0L) {
+      anvl_dt(core$gr(anvl_f64(st$u1), ph_of(as.numeric(p))))
+    } else {
+      anvl_dt(core$gr(anvl_f64(st$u1), anvl_f64(st$u2), ph_of(as.numeric(p))))
+    }
+    gv <- as.numeric(anvl::as_array(gr_r$gr))
     matrix(gv, 1L)
   }
 
