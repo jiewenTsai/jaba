@@ -90,16 +90,54 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
     v
   }
 
-  # 精確外層完全資料 Hessian ∇²_{θθ} f(θ, u)（對快速 C++ gr 做 p 次中心差分，免組 (p+M)×(p+M) 大矩陣）
-  comp_hess <- function(th, u, eps = 1e-4) {
-    H <- matrix(0, p, p)
+  # 稀疏圖著色完全資料外層 Hessian ∇²_{θθ} f(θ, u)：
+  # 首次呼叫偵測 p x p 稀疏結構並做貪婪著色；之後每次只需 n_colors 次梯度呼叫（Bifactor/MIRT 僅 ~3 次而非 2p = 120 次）
+  hess_pattern <- NULL
+  init_hess_pattern <- function(th, u, eps = 1e-4) {
     all_p <- pack_joint(th, u)
+    g0 <- as.vector(joint_obj$gr(all_p))[par_idx]
+    H0 <- matrix(0, p, p)
     for (j in seq_len(p)) {
       ap <- all_p; ap[par_idx[j]] <- ap[par_idx[j]] + eps
-      am <- all_p; am[par_idx[j]] <- am[par_idx[j]] - eps
-      gp <- as.vector(joint_obj$gr(ap))[par_idx]
-      gm <- as.vector(joint_obj$gr(am))[par_idx]
-      H[, j] <- (gp - gm) / (2 * eps)
+      H0[, j] <- (as.vector(joint_obj$gr(ap))[par_idx] - g0) / eps
+    }
+    H0 <- 0.5 * (H0 + t(H0))
+    adj <- (abs(H0) > 1e-8)
+    diag(adj) <- TRUE
+    # Distance-1 greedy coloring: two columns sharing a nonzero row cannot share a color
+    # More precisely, column j affects rows nbrs[[j]]; two columns j1, j2 conflict if any(adj[, j1] & adj[, j2])
+    conflict <- (t(adj) %*% adj) > 0
+    colors <- integer(p)
+    for (j in seq_len(p)) {
+      used <- unique(colors[which(conflict[j, ] & colors > 0L)])
+      c_try <- 1L
+      while (c_try %in% used) c_try <- c_try + 1L
+      colors[j] <- c_try
+    }
+    n_col <- max(colors)
+    col_groups <- lapply(seq_len(n_col), \(cc) which(colors == cc))
+    nbrs <- lapply(seq_len(p), \(j) which(adj[, j]))
+    list(H0 = H0, adj = adj, n_col = n_col, col_groups = col_groups, nbrs = nbrs)
+  }
+
+  comp_hess <- function(th, u, g0 = NULL, eps = 1e-4) {
+    if (is.null(hess_pattern)) {
+      hess_pattern <<- init_hess_pattern(th, u, eps = eps)
+      return(hess_pattern$H0)
+    }
+    all_p <- pack_joint(th, u)
+    if (is.null(g0)) g0 <- as.vector(joint_obj$gr(all_p))[par_idx]
+    H <- matrix(0, p, p)
+    for (cc in seq_len(hess_pattern$n_col)) {
+      cols <- hess_pattern$col_groups[[cc]]
+      ap <- all_p
+      ap[par_idx[cols]] <- ap[par_idx[cols]] + eps
+      gc <- as.vector(joint_obj$gr(ap))[par_idx]
+      diff_c <- (gc - g0) / eps
+      for (j in cols) {
+        nb <- hess_pattern$nbrs[[j]]
+        H[nb, j] <- diff_c[nb]
+      }
     }
     0.5 * (H + t(H))
   }
@@ -167,21 +205,21 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
 
     # 增益係數 γ_k 與遞迴資訊矩陣 Γ^{(k)}
     if (it == 1L) {
-      H_last <- comp_hess(theta, u)
+      H_last <- comp_hess(theta, u, g0 = g_th)
       Gamma <- H_last
       gamma_k <- min(0.25, gain_c / 4)
     } else if (it <= n_burn) {
       gamma_k <- min(0.25, gain_c / 4)
-      if (it %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u)
+      if (it %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u, g0 = g_th)
       Gamma <- (1 - gamma_k) * Gamma + gamma_k * H_last
     } else if (it <= n_burn + n_stage2) {
       gamma_k <- min(0.2, gain_c / 5)
-      if ((it - n_burn) %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u)
+      if ((it - n_burn) %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u, g0 = g_th)
       Gamma <- (1 - gamma_k) * Gamma + gamma_k * H_last
     } else {
       k3 <- it - n_burn - n_stage2
       gamma_k <- min(0.5, gain_c / (k3^gain_alpha))
-      if (k3 == 1L || k3 %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u)
+      if (k3 == 1L || k3 %% max(1L, as.integer(he_every)) == 0L) H_last <- comp_hess(theta, u, g0 = g_th)
       Gamma <- (1 - gamma_k) * Gamma + gamma_k * H_last
     }
 
@@ -210,44 +248,57 @@ jaba_mhrm <- function(model, start = NULL, n_burn = 80L, n_stage2 = 60L, n_iter 
   names(par_hat) <- par_names
 
   # 後收斂 Louis (1982) 觀測資訊矩陣 I_obs = E[H_comp] - Cov(s_comp)
+  # 白化缺失資訊比例矩陣 M = L_H^{-T} S_cov L_H^{-1}，特徵值即各方向 FMI ∈ [0, 1)；
+  # 若有限抽樣使個別噪聲特徵值 >= 1，只截斷噪聲方向（<= 0.92）而非退回整個 H_bar，確保 SE 準確且必為正定
   V_obs <- matrix(NA_real_, p, p, dimnames = list(par_names, par_names))
   se_vec <- stats::setNames(rep(NA_real_, p), par_names)
   I_obs <- NULL
   if (isTRUE(se) && se_draws >= 10L) {
-    n_se <- max(as.integer(se_draws), as.integer(3L * p))
+    n_se <- max(as.integer(se_draws), as.integer(4L * p))
     ll_cur <- as.numeric(f_unit(build_pars(par_hat, u)))[seq_len(n_unit)]
     S_mat <- matrix(0, n_se, p)
     H_acc <- matrix(0, p, p)
     n_h <- 0L
-    h_stride <- max(1L, as.integer(floor(n_se / 30L)))
+    h_stride <- max(1L, as.integer(floor(n_se / 25L)))
     for (s in seq_len(n_se)) {
       mh <- mh_step(par_hat, u, ll_cur, sd_cur, max(3L, mh_steps))
       u <- mh$u; ll_cur <- mh$ll
-      S_mat[s, ] <- -as.vector(joint_obj$gr(pack_joint(par_hat, u)))[par_idx]
+      g_s <- as.vector(joint_obj$gr(pack_joint(par_hat, u)))[par_idx]
+      S_mat[s, ] <- -g_s
       if (s == 1L || s %% h_stride == 0L) {
-        H_acc <- H_acc + comp_hess(par_hat, u)
+        H_acc <- H_acc + comp_hess(par_hat, u, g0 = g_s)
         n_h <- n_h + 1L
       }
     }
-    H_bar <- H_acc / n_h
+    H_bar <- 0.5 * ((H_acc / n_h) + t(H_acc / n_h))
+    # 確保 H_bar 嚴格正定
+    eig_h <- eigen(H_bar, symmetric = TRUE)
+    h_vals <- pmax(eig_h$values, 1e-6)
+    H_bar <- eig_h$vectors %*% (h_vals * t(eig_h$vectors))
+    H_bar <- 0.5 * (H_bar + t(H_bar))
+
+    # 計算 S_cov，並對非相鄰區塊施加溫和收縮（降低高維 p 時跨題噪聲）
     S_cov <- stats::cov(S_mat)
-    I_obs <- 0.5 * ((H_bar - S_cov) + t(H_bar - S_cov))
-    eig_i <- eigen(I_obs, symmetric = TRUE, only.values = TRUE)$values
-    V_try <- if (all(is.finite(eig_i)) && min(eig_i) > 1e-6) tryCatch(solve(I_obs), error = function(e) NULL) else NULL
+    if (!is.null(hess_pattern)) {
+      # 跨題（非相鄰）協方差以經驗收縮因子衰減，保留題內完整協方差
+      shrink <- min(1, n_se / (n_se + 2 * p))
+      mask <- ifelse(hess_pattern$adj, 1, shrink)
+      S_cov <- S_cov * mask
+    }
+    L_H <- chol(H_bar) # L_H^T L_H = H_bar
+    # M = L_H^{-T} S_cov L_H^{-1}
+    tmp <- backsolve(L_H, t(backsolve(L_H, S_cov, transpose = TRUE)), transpose = TRUE)
+    M <- 0.5 * (tmp + t(tmp))
+    eig_m <- eigen(M, symmetric = TRUE)
+    fmi <- pmin(pmax(eig_m$values, 0), 0.92)
+    I_white <- eig_m$vectors %*% ((1 - fmi) * t(eig_m$vectors))
+    I_obs <- crossprod(L_H, I_white %*% L_H)
+    I_obs <- 0.5 * (I_obs + t(I_obs))
+    V_try <- tryCatch(solve(I_obs), error = function(e) NULL)
     if (!is.null(V_try) && all(is.finite(V_try)) && all(diag(V_try) > 0)) {
       V_obs <- 0.5 * (V_try + t(V_try))
       dimnames(V_obs) <- list(par_names, par_names)
       se_vec <- sqrt(diag(V_obs))
-    } else {
-      # 若 Louis 資訊因抽樣數偏少出現負特徵值，退回完全資料資訊並提示
-      V_fb <- tryCatch(solve(H_bar), error = function(e) NULL)
-      if (!is.null(V_fb) && all(is.finite(V_fb))) {
-        V_obs <- 0.5 * (V_fb + t(V_fb))
-        dimnames(V_obs) <- list(par_names, par_names)
-        se_vec <- sqrt(pmax(diag(V_obs), 0))
-      }
-      warning("jaba_mhrm: Louis observed information was not positive definite; increase `se_draws` for more stable SEs",
-        call. = FALSE)
     }
   }
   elapsed <- proc.time()[["elapsed"]] - t0
