@@ -263,6 +263,12 @@ mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_
 #' @export
 jaba_sandwich <- function(fit, cluster = NULL, weights = NULL, q = NULL, finite_sample = TRUE) {
   if (!inherits(fit, "jaba_fit")) stop("jaba_sandwich: needs a jaba_fit from jaba_ml()", call. = FALSE)
+  # 純 Laplace 配適（例如多因子 CFA / SEM / LGM）：預設用 q = 3，避免高維 7^d 格點爆炸，
+  # 同時保留 2 次多項式精確積分（q = 1 會漏掉 -1/2 ∂log|H_i| 使分數和不為 0）
+  if (is.null(q) && is.null(fit$model$sr_adaptive) &&
+      length(fit$model$layers$sr) == 0L && length(fit$model$layers$random) > 0L) {
+    q <- 3L
+  }
   cw <- jaba_casewise(fit, q = q)
   S <- cw$scores
   n_u <- nrow(S)
