@@ -345,4 +345,11 @@ test_that("jaba_sandwich and automatic MLR / TYPE=COMPLEX fit indices work on CF
   expect_gt(fi_mlr[["scaling"]], 0.5)
   expect_lt(fi_mlr[["scaling"]], 2.0)
   expect_gt(fi_cpx[["scaling"]], 0.5)
+
+  # Verify ir_rdist handles all 4 newly added Mplus densities
+  expect_true(all(c("dbern_3pl", "dnegbin_log", "dzipois_logit", "dzinb") %in% names(ir_rdist)))
+  expect_length(ir_rdist$dbern_3pl(10L, list(eta = 0, g = 0.2)), 10L)
+  expect_length(ir_rdist$dnegbin_log(10L, list(log_mu = 1, size = 2)), 10L)
+  expect_length(ir_rdist$dzipois_logit(10L, list(log_lambda = 1, logit_zi = -1)), 10L)
+  expect_length(ir_rdist$dzinb(10L, list(prob = 0.5, size = 2, zi = 0.2)), 10L)
 })

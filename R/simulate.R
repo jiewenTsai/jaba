@@ -13,6 +13,7 @@ ir_rdist <- list(
   dnorm = \(n, a) stats::rnorm(n, a$mean, a$sd),
   dlnorm = \(n, a) stats::rlnorm(n, a$meanlog, a$sdlog),
   dbern = \(n, a) stats::rbinom(n, 1, a$prob),
+  dbern_3pl = \(n, a) stats::rbinom(n, 1, a$g + (1 - a$g) * stats::plogis(a$eta)),
   dbin = \(n, a) stats::rbinom(n, a$size, a$prob),
   dpois = \(n, a) stats::rpois(n, a$lambda),
   dexp = \(n, a) stats::rexp(n, a$rate),
@@ -23,10 +24,13 @@ ir_rdist <- list(
   dt = \(n, a) a$mu + a$sigma * stats::rt(n, a$df),
   dweib = \(n, a) stats::rweibull(n, a$shape, a$scale),
   dnegbin = \(n, a) stats::rnbinom(n, size = a$size, prob = a$prob),
+  dnegbin_log = \(n, a) stats::rnbinom(n, size = a$size, mu = exp(a$log_mu)),
   dshash = \(n, a) sim_draw$dshash(n, a$mu, a$sigma, a$nu, a$tau),
   dald = \(n, a) sim_draw$dald(n, a$mu, a$sigma, a$tau),
   dinvgamma = \(n, a) sim_draw$dinvgamma(n, a$shape, a$rate),
   dzipois = \(n, a) sim_draw$dzipois(n, a$lambda, a$zi),
+  dzipois_logit = \(n, a) sim_draw$dzipois(n, exp(a$log_lambda), stats::plogis(a$logit_zi)),
+  dzinb = \(n, a) ifelse(stats::runif(n) < a$zi, 0L, stats::rnbinom(n, size = a$size, prob = a$prob)),
   # PC prior：sd ~ Exp(lambda)；精準度 = 1 / sd^2
   dpc_sd = \(n, a) stats::rexp(n, -log(a$alpha) / a$u),
   dpc_prec = \(n, a) 1 / stats::rexp(n, -log(a$alpha) / a$u)^2
