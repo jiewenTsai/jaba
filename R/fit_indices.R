@@ -24,12 +24,18 @@
 #'   outcomes the model describes, one row per unit.
 #' @param x Optional numeric matrix (or data frame) of covariates the model
 #'   conditions on, one row per unit, without `NA`.
+#' @param sigma_hat Optional `p x p` model-implied covariance matrix of `y` for
+#'   computing Mplus/Bentler `SRMR`.
+#' @param scaling Optional positive numeric Yuan-Bentler / MLR scaling factor
+#'   (length 1, or length 2 `c(c_model, c_base)`) to compute scaled
+#'   `chisq_MLR`, `pvalue_MLR`, `CFI_MLR`, `TLI_MLR`, `RMSEA_MLR` and its 90% CI.
 #' @return A named numeric vector: `logLik`, `npar`, `AIC`, `BIC`, `aBIC`
 #'   (sample-size adjusted BIC, n* = (n + 2) / 24), and with `y` also
 #'   `logLik_H1`, `chisq`, `df`, `pvalue`, `chisq_base`, `df_base`, `CFI`,
-#'   `TLI`, `RMSEA`, `RMSEA_lower`, `RMSEA_upper` (90% interval).
+#'   `TLI`, `RMSEA`, `RMSEA_lower`, `RMSEA_upper` (90% interval), plus `SRMR`
+#'   when `sigma_hat` is given and `*_MLR` indices when `scaling` is given.
 #' @export
-jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
+jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL, scaling = NULL) {
   ll <- as.numeric(logLik(fit))
   k <- length(fit$par)
   if (!is.null(y) && all_discrete_data(fit$model)) {
@@ -56,7 +62,8 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
   if (is.null(y)) return(out)
   p <- ncol(y)
   q <- ncol(x)
-  ll_h1 <- mvn_saturated_loglik(y, x)
+  sat <- mvn_saturated_fit(y, x)
+  ll_h1 <- sat$ll
   ll_base <- sum(apply(y, 2, \(v) {
     v <- v[!is.na(v)]
     s2 <- mean((v - mean(v))^2)
@@ -77,10 +84,54 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL) {
   }
   rmsea <- if (df > 0) sqrt(max(chisq - df, 0) / (df * n)) else NA_real_
   ci <- if (df > 0) rmsea_interval(chisq, df, n) else c(NA_real_, NA_real_)
-  c(out, logLik_H1 = ll_h1, chisq = chisq, df = df,
+  res <- c(out, logLik_H1 = ll_h1, chisq = chisq, df = df,
     pvalue = if (df > 0) stats::pchisq(chisq, df, lower.tail = FALSE) else NA_real_,
     chisq_base = chisq_b, df_base = df_b, CFI = cfi, TLI = min(tli, 1), RMSEA = rmsea,
     RMSEA_lower = ci[1], RMSEA_upper = ci[2])
+
+  # Mplus / Bentler SRMR（當提供模型隱含共變異矩陣 sigma_hat 時）
+  if (!is.null(sigma_hat)) {
+    sh <- as.matrix(sigma_hat)
+    if (!identical(dim(sh), c(p, p))) {
+      stop(sprintf("jaba_fit_indices: `sigma_hat` must be a %d x %d matrix", p, p), call. = FALSE)
+    }
+    S <- sat$sigma
+    sd_obs <- sqrt(pmax(diag(S), 1e-30))
+    std_diff <- (S - sh) / outer(sd_obs, sd_obs)
+    lt <- lower.tri(std_diff, diag = TRUE)
+    res <- c(res, SRMR = sqrt(mean(std_diff[lt]^2)))
+  }
+
+  # Mplus MLR / Yuan-Bentler 縮放適配指標
+  if (!is.null(scaling)) {
+    sc <- as.numeric(scaling)
+    if (!length(sc) %in% c(1L, 2L) || any(!is.finite(sc)) || any(sc <= 0)) {
+      stop("jaba_fit_indices: `scaling` must be 1 or 2 positive finite numbers", call. = FALSE)
+    }
+    c_m <- sc[1L]
+    c_b <- if (length(sc) == 2L) sc[2L] else sc[1L]
+    chisq_mlr <- chisq / c_m
+    chisq_b_mlr <- chisq_b / c_b
+    den_cfi_mlr <- max(chisq_mlr - df, chisq_b_mlr - df_b, 0)
+    cfi_mlr <- if (den_cfi_mlr == 0) 1 else 1 - max(chisq_mlr - df, 0) / den_cfi_mlr
+    tli_mlr <- if (df > 0 && df_b > 0 && abs((chisq_b_mlr / df_b) - 1) > 1e-12) {
+      ((chisq_b_mlr / df_b) - (chisq_mlr / df)) / ((chisq_b_mlr / df_b) - 1)
+    } else {
+      NA_real_
+    }
+    rmsea_mlr <- if (df > 0) sqrt(max(chisq_mlr - df, 0) / (df * n)) else NA_real_
+    ci_mlr <- if (df > 0) rmsea_interval(chisq_mlr, df, n) else c(NA_real_, NA_real_)
+    res <- c(res,
+      scaling = c_m,
+      chisq_MLR = chisq_mlr,
+      pvalue_MLR = if (df > 0) stats::pchisq(chisq_mlr, df, lower.tail = FALSE) else NA_real_,
+      CFI_MLR = cfi_mlr,
+      TLI_MLR = min(tli_mlr, 1),
+      RMSEA_MLR = rmsea_mlr,
+      RMSEA_MLR_lower = ci_mlr[1],
+      RMSEA_MLR_upper = ci_mlr[2])
+  }
+  res
 }
 
 # 90% 信賴區間：非中心參數 λ 使 P(χ²_df(λ) ≤ 觀察值) = 0.95 與 0.05，RMSEA = sqrt(λ / (df n))
@@ -95,9 +146,9 @@ rmsea_interval <- function(chisq, df, n) {
   c(sqrt(solve_ncp(0.95) / (df * n)), sqrt(solve_ncp(0.05) / (df * n)))
 }
 
-# 飽和模式的對數概似：y 對 [1, x] 的多變量迴歸，殘差共變異不設限（沒有 x 時就是多變量常態）。
+# 飽和模式的對數概似與動差：y 對 [1, x] 的多變量迴歸，殘差共變異不設限（沒有 x 時就是多變量常態）。
 # 有缺失時用 EM（FIML 的 H1）：x 完整，所以 M 步的 B 是對補值後 y 的最小平方解，一步就是精確的
-mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_iter = 5000) {
+mvn_saturated_fit <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_iter = 5000) {
   n <- nrow(y)
   p <- ncol(y)
   xd <- cbind(1, x)
@@ -114,8 +165,10 @@ mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_
   }
   if (all(obs)) {
     b <- solve(xtx, crossprod(xd, y))
-    res <- y - xd %*% b
-    return(loglik_at(xd %*% b, crossprod(res) / n))
+    mu <- xd %*% b
+    res <- y - mu
+    sigma <- crossprod(res) / n
+    return(list(ll = loglik_at(mu, sigma), mu = mu, sigma = sigma))
   }
   y_fill <- apply(y, 2, \(v) ifelse(is.na(v), mean(v, na.rm = TRUE), v))
   b <- solve(xtx, crossprod(xd, y_fill))
@@ -152,5 +205,9 @@ mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_
   if (!converged) {
     warning(sprintf("jaba_fit_indices: saturated EM did not converge within %d iterations", max_iter), call. = FALSE)
   }
-  ll
+  list(ll = ll, mu = xd %*% b, sigma = sigma)
+}
+
+mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_iter = 5000) {
+  mvn_saturated_fit(y, x, tol = tol, max_iter = max_iter)$ll
 }

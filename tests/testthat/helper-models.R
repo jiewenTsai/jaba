@@ -1,6 +1,7 @@
 # 共用的小模型：每層測試都用同一個建立函數，確保測的是同一個模型
 
 lsat7_y <- function() {
+  testthat::skip_if_not_installed("mirt")
   as.matrix(mirt::expand.table(mirt::LSAT7))
 }
 

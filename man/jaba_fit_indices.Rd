@@ -4,7 +4,7 @@
 \alias{jaba_fit_indices}
 \title{Fit indices of an ML fit}
 \usage{
-jaba_fit_indices(fit, n = NULL, y = NULL, x = NULL)
+jaba_fit_indices(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL, scaling = NULL)
 }
 \arguments{
 \item{fit}{A \code{jaba_fit} from a model built with \code{bayes = FALSE}.}
@@ -17,12 +17,20 @@ outcomes the model describes, one row per unit.}
 
 \item{x}{Optional numeric matrix (or data frame) of covariates the model
 conditions on, one row per unit, without \code{NA}.}
+
+\item{sigma_hat}{Optional \eqn{p \times p} model-implied covariance matrix of \code{y}
+(or residual covariance given \code{x}) to compute Bentler/Mplus \code{SRMR}.}
+
+\item{scaling}{Optional Yuan--Bentler / Mplus MLR scaling correction factor
+(length 1: \eqn{c_m}; length 2: \code{c(c_m, c_b)} for model and baseline) to compute
+\code{chisq_MLR}, \code{pvalue_MLR}, \code{CFI_MLR}, \code{TLI_MLR}, and \code{RMSEA_MLR}.}
 }
 \value{
 A named numeric vector: \code{logLik}, \code{npar}, \code{AIC}, \code{BIC}, \code{aBIC}
 (sample-size adjusted BIC, n* = (n + 2) / 24), and with \code{y} also
 \code{logLik_H1}, \code{chisq}, \code{df}, \code{pvalue}, \code{chisq_base}, \code{df_base}, \code{CFI},
-\code{TLI}, \code{RMSEA}, \code{RMSEA_lower}, \code{RMSEA_upper} (90\% interval).
+\code{TLI}, \code{RMSEA}, \code{RMSEA_lower}, \code{RMSEA_upper} (90\% interval), plus
+\code{SRMR} when \code{sigma_hat} is supplied and \code{*_MLR} indices when \code{scaling} is supplied.
 }
 \description{
 Information criteria for any ML fit, and, when \code{y} is given, the

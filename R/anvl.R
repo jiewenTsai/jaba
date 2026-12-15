@@ -21,18 +21,21 @@
   "dpois", "dpois_log", "dordlogit_cols",
   "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
   "dgamma", "dinvgamma", "dbeta", "dlnorm", "dexp",
-  "dlogis", "dt", "dunif", "dpc_sd", "dpc_prec", "dflat", "dhalfflat"
+  "dlogis", "dt", "dunif", "dpc_sd", "dpc_prec", "dflat", "dhalfflat",
+  "dmnorm", "ddirch"
 )
+
+.anvl_known_transforms <- c("identity", "log", "logit", "simplex", "pd")
 
 # 支援範圍：錯誤訊息列出
 anvl_coverage <- paste0(
   "control = list(backend = \"anvl\") covers the structured Laplace layer (laplace_engine = \"louis\") ",
   "and bipartite Schur-complement pure Laplace models (e.g. crossed random effects) ",
   "of jaba_ml() and of the frozen grid in jaba_elgm()/jaba_mcmc(), for models with: at most one quadrature (`sr`) ",
-  "variable, no `marginalize`, identity/log/logit transforms, outer parameters outside the Laplace blocks, ",
+  "variable, no `marginalize`, identity/log/logit/simplex/pd transforms, outer parameters outside the Laplace blocks, ",
   "and the densities normal, bernoulli(logit/cloglog), binomial(logit), poisson(log), ordered_logit (GRM), ",
   "partial_credit (dpcm_cols, dtppcm_cols), categorical_logit (dcatlogit_cols), gamma, invgamma, beta, ",
-  "lognormal, exponential, logistic, student_t, uniform, pc_sd, pc_prec, flat and half_flat. ",
+  "lognormal, exponential, logistic, student_t, uniform, pc_sd, pc_prec, flat, half_flat, dmnorm and ddirch. ",
   "Not covered: control$laplace_is, options(jaba.louis_shared)")
 
 anvl_stop <- function(why) {
@@ -140,6 +143,103 @@ anvl_i32 <- function(x) anvl::nv_array(as.integer(x), dtype = "i32")
 anvl_s64 <- function(x) anvl::nv_scalar(x, dtype = "f64")
 anvl_dt <- function(expr) anvl::with_default_dtypes(c(float = "f64"), expr)
 
+# 共用值空間變換（identity / log / logit / simplex / pd），對齊 jaba.ir/R/transform.R
+.anvl_apply_tr <- function(th, spec, dm = NULL) {
+  kind <- spec$kind %||% "identity"
+  switch(kind,
+    identity = th,
+    log = exp(th),
+    logit = 1 / (1 + exp(-th)),
+    simplex = {
+      blocks <- spec$info$blocks
+      n_tot <- if (!is.null(dm)) prod(dm) else sum(vapply(blocks, length, integer(1)))
+      out <- anvl::nv_fill(0, n_tot)
+      off <- 0L
+      for (pos in blocks) {
+        n_th <- length(pos) - 1L
+        sub_th <- anvl::nv_subset(th, anvl_i32(off + seq_len(n_th)))
+        e <- anvl::nv_concatenate(exp(sub_th), anvl_f64(1))
+        s <- e / anvl::nv_sum(e)
+        out <- anvl::nv_subset_assign(out, anvl_i32(pos), value = s)
+        off <- off + n_th
+      }
+      if (!is.null(dm) && length(dm) > 1L) anvl::nv_reshape(out, dm) else out
+    },
+    pd = {
+      blocks <- spec$info$blocks
+      n_tot <- if (!is.null(dm)) prod(dm) else sum(vapply(blocks, \(bi) length(bi$pos), integer(1)))
+      out <- anvl::nv_fill(0, n_tot)
+      off <- 0L
+      for (bi in blocks) {
+        n_th <- length(bi$lt)
+        lt <- anvl::nv_subset(th, anvl_i32(off + seq_len(n_th)))
+        dg_i32 <- anvl_i32(bi$dg)
+        lt_val <- anvl::nv_subset_assign(lt, dg_i32, value = exp(anvl::nv_subset(lt, dg_i32)))
+        low_flat <- anvl::nv_subset_assign(anvl::nv_fill(0, bi$p * bi$p), anvl_i32(bi$lt), value = lt_val)
+        low <- anvl::nv_reshape(low_flat, c(bi$p, bi$p))
+        mat <- anvl::nv_matmul(low, anvl::nv_transpose(low))
+        out <- anvl::nv_subset_assign(out, anvl_i32(bi$pos), value = anvl::nv_reshape(mat, bi$p * bi$p))
+        off <- off + n_th
+      }
+      if (!is.null(dm) && length(dm) > 1L) anvl::nv_reshape(out, dm) else out
+    }
+  )
+}
+
+.anvl_tr_jac <- function(th, spec) {
+  kind <- spec$kind %||% "identity"
+  switch(kind,
+    identity = NULL,
+    log = anvl::nv_sum(th),
+    logit = {
+      zm <- anvl::nv_ifelse(th > 0, -th, th)
+      anvl::nv_sum(zm - 2 * log1p(exp(zm)))
+    },
+    simplex = {
+      blocks <- spec$info$blocks
+      terms <- vector("list", length(blocks))
+      off <- 0L
+      for (i in seq_along(blocks)) {
+        n_th <- length(blocks[[i]]) - 1L
+        sub_th <- anvl::nv_subset(th, anvl_i32(off + seq_len(n_th)))
+        e <- anvl::nv_concatenate(exp(sub_th), anvl_f64(1))
+        s <- e / anvl::nv_sum(e)
+        terms[[i]] <- anvl::nv_sum(log(s))
+        off <- off + n_th
+      }
+      Reduce(`+`, terms)
+    },
+    pd = {
+      blocks <- spec$info$blocks
+      terms <- vector("list", length(blocks))
+      off <- 0L
+      for (i in seq_along(blocks)) {
+        bi <- blocks[[i]]
+        n_th <- length(bi$lt)
+        lt <- anvl::nv_subset(th, anvl_i32(off + seq_len(n_th)))
+        log_diag <- anvl::nv_subset(lt, anvl_i32(bi$dg))
+        w <- anvl_f64(bi$p - seq_len(bi$p) + 2)
+        terms[[i]] <- anvl_s64(bi$p * log(2)) + anvl::nv_sum(w * log_diag)
+        off <- off + n_th
+      }
+      Reduce(`+`, terms)
+    }
+  )
+}
+
+.anvl_eval_fixed <- function(ph, prep) {
+  lapply(stats::setNames(prep$fixed, prep$fixed), \(nm) {
+    .anvl_apply_tr(ph[[nm]], prep$fixed_tr_info[[nm]], prep$fixed_dim[[nm]])
+  })
+}
+
+.anvl_jac_ph <- function(ph, prep) {
+  if (!prep$bayes) return(anvl_s64(0))
+  terms <- lapply(prep$fixed, \(nm) .anvl_tr_jac(ph[[nm]], prep$fixed_tr_info[[nm]]))
+  terms <- Filter(Negate(is.null), terms)
+  if (length(terms) == 0L) anvl_s64(0) else Reduce(`+`, terms)
+}
+
 # ---- 轉譯（純 R）：model 與 louis_plan() 的結果 → 每一行的密度式、取值位置 ----
 anvl_prepare <- function(model, plan) {
   lay <- model$layers
@@ -148,7 +248,7 @@ anvl_prepare <- function(model, plan) {
   if (length(lay$marginalize) > 0) anvl_stop("the model marginalizes a discrete variable")
   tr <- ir$layer$transform
   kinds <- vapply(tr, \(x) x$kind, character(1))
-  bad_tr <- !kinds %in% c("identity", "log", "logit")
+  bad_tr <- !kinds %in% .anvl_known_transforms
   if (any(bad_tr)) {
     anvl_stop(paste0("the transforms ", paste(unique(kinds[bad_tr]), collapse = ", "), " are used (",
       paste(names(kinds)[bad_tr], collapse = ", "), ")"))
@@ -277,9 +377,15 @@ anvl_prepare <- function(model, plan) {
   if (length(sites$psi) == 0) anvl_stop("no row reads a Laplace variable")
   ent_line <- vapply(sites$psi, \(x) x$line, integer(1))
   slot <- stats::ave(seq_along(ent_line), ent_line, FUN = seq_along)
-  fixed_tr <- stats::setNames(vapply(fixed, \(v) tr[[v]]$kind %||% "identity", character(1)), fixed)
+  fixed_tr_info <- lapply(stats::setNames(fixed, fixed), \(v) tr[[v]] %||% list(kind = "identity"))
+  fixed_tr <- stats::setNames(vapply(fixed, \(v) fixed_tr_info[[v]]$kind, character(1)), fixed)
+  fixed_dim <- lapply(stats::setNames(fixed, fixed), dims_of)
+  fixed_val_len <- stats::setNames(vapply(fixed, \(v) {
+    if (fixed_tr[[v]] %in% c("simplex", "pd")) as.integer(prod(fixed_dim[[v]])) else as.integer(plan$len[[v]])
+  }, integer(1)), fixed)
   list(ue = ue, lines = lines, sites = sites, ent_line = ent_line, slot = slot, n_unit = n_unit, k = plan$k,
-    fixed = fixed, fixed_len = plan$len[fixed], fixed_tr = fixed_tr, bayes = isTRUE(model$bayes))
+    fixed = fixed, fixed_len = plan$len[fixed], fixed_val_len = fixed_val_len,
+    fixed_tr = fixed_tr, fixed_tr_info = fixed_tr_info, fixed_dim = fixed_dim, bayes = isTRUE(model$bayes))
 }
 
 # ---- 密度（anvl 或 R 的值；unit 行的列是 [n_t, n]，glob 行是 [n]） ----
@@ -449,7 +555,23 @@ anvl_make_env <- function(prep, st) {
       log(lam / 2) - 1.5 * log(x) - lam / sqrt(x)
     },
     dflat = function(x) 0 * rw(x),
-    dhalfflat = function(x) 0 * rw(x)
+    dhalfflat = function(x) 0 * rw(x),
+    dmnorm = function(x, mean, cov) {
+      x <- if (is.numeric(x)) f64(x) else x
+      mean <- if (is.numeric(mean)) f64(mean) else mean
+      cov <- if (is.numeric(cov)) f64(cov) else cov
+      p <- dim(cov)[1L]
+      dx <- anvl::nv_reshape(x - mean, c(p, 1L))
+      L <- anvl::nv_chol(cov, lower = TRUE)
+      log_det <- 2 * anvl::nv_sum(log(anvl::nv_extract_diag(L)))
+      quad <- anvl::nv_sum(dx * anvl::nv_solve(cov, dx))
+      -0.5 * (p * log(2 * pi) + log_det + quad)
+    },
+    ddirch = function(x, alpha) {
+      x <- if (is.numeric(x)) f64(x) else x
+      alpha <- if (is.numeric(alpha)) f64(alpha) else alpha
+      lgamma(anvl::nv_sum(alpha)) - anvl::nv_sum(lgamma(alpha)) + anvl::nv_sum((alpha - 1) * log(x))
+    }
   )
   for (nm in names(dist)) assign(paste0(".d_", nm), dist[[nm]], envir = env)
   assign("ilogit", function(x) 1 / (1 + exp(-x)), envir = env)
@@ -459,7 +581,8 @@ anvl_make_env <- function(prep, st) {
   assign(".node_get", function(id) st$nodes[[id]], envir = env)
   assign(".phi_get", function(id) {
     s <- prep$sites$phi[[id]]
-    anvl::nv_subset(anvl::nv_reshape(st$ph[[s$var]], prep$fixed_len[[s$var]]), anvl_i32(s$pos))
+    vlen <- if (!is.null(prep$fixed_val_len)) prep$fixed_val_len[[s$var]] else prep$fixed_len[[s$var]]
+    anvl::nv_subset(anvl::nv_reshape(st$ph[[s$var]], vlen), anvl_i32(s$pos))
   }, envir = env)
   env
 }
@@ -507,14 +630,7 @@ anvl_core <- function(prep, n_t) {
   }))
 
   eval_lines <- function(G, ph, cs) {
-    ph_val <- lapply(stats::setNames(prep$fixed, prep$fixed), \(nm) {
-      th <- ph[[nm]]
-      switch(prep$fixed_tr[[nm]],
-        identity = th,
-        log = exp(th),
-        logit = 1 / (1 + exp(-th))
-      )
-    })
+    ph_val <- .anvl_eval_fixed(ph, prep)
     st$G <- G
     st$ph <- ph_val
     st$nodes <- cs$nodes
@@ -558,22 +674,7 @@ anvl_core <- function(prep, n_t) {
     w_tn <- exp(a_tn - bt(m))
     w_tn / bt(anvl::nv_sum(w_tn, axes = 1L, drop = FALSE))
   }
-  jac_ph <- function(ph) {
-    if (!prep$bayes) return(anvl_s64(0))
-    terms <- lapply(prep$fixed, \(nm) {
-      th <- ph[[nm]]
-      switch(prep$fixed_tr[[nm]],
-        identity = NULL,
-        log = anvl::nv_sum(th),
-        logit = {
-          zm <- anvl::nv_ifelse(th > 0, -th, th)
-          anvl::nv_sum(zm - 2 * log1p(exp(zm)))
-        }
-      )
-    })
-    terms <- Filter(Negate(is.null), terms)
-    if (length(terms) == 0L) anvl_s64(0) else Reduce(`+`, terms)
-  }
+  jac_ph <- function(ph) .anvl_jac_ph(ph, prep)
   obj_j <- function(psi, ph, cs) {
     dens <- eval_lines(gather_all(psi), ph, cs)
     ll <- ll_tn(dens)
@@ -734,7 +835,7 @@ anvl_schur_prepare <- function(model) {
   }
   tr <- ir$layer$transform
   kinds <- vapply(tr, \(x) x$kind, character(1))
-  bad_tr <- !kinds %in% c("identity", "log", "logit")
+  bad_tr <- !kinds %in% .anvl_known_transforms
   if (any(bad_tr)) {
     anvl_stop(paste0("the transforms ", paste(unique(kinds[bad_tr]), collapse = ", "), " are used"))
   }
@@ -770,7 +871,12 @@ anvl_schur_prepare <- function(model) {
   fixed <- unique(par_names)
   fixed_len <- stats::setNames(vapply(fixed, \(v) sum(par_names == v), integer(1)), fixed)
   fixed_pos <- lapply(stats::setNames(fixed, fixed), pars_pos)
-  fixed_tr <- stats::setNames(vapply(fixed, \(v) tr[[v]]$kind %||% "identity", character(1)), fixed)
+  fixed_tr_info <- lapply(stats::setNames(fixed, fixed), \(v) tr[[v]] %||% list(kind = "identity"))
+  fixed_tr <- stats::setNames(vapply(fixed, \(v) fixed_tr_info[[v]]$kind, character(1)), fixed)
+  fixed_dim <- lapply(stats::setNames(fixed, fixed), dims_of)
+  fixed_val_len <- stats::setNames(vapply(fixed, \(v) {
+    if (fixed_tr[[v]] %in% c("simplex", "pd")) as.integer(prod(fixed_dim[[v]])) else as.integer(fixed_len[[v]])
+  }, integer(1)), fixed)
 
   fe <- environment(model$f)
   stmts <- as.list(body(model$f))[-1L]
@@ -879,7 +985,8 @@ anvl_schur_prepare <- function(model) {
   slot <- stats::ave(seq_along(ent_line), ent_line, FUN = seq_along)
   list(ue = fe, lines = lines, sites = sites, ent_line = ent_line, slot = slot,
     u1_name = u1_name, u2_name = u2_name, P = P, I = I,
-    fixed = fixed, fixed_len = fixed_len, fixed_tr = fixed_tr,
+    fixed = fixed, fixed_len = fixed_len, fixed_val_len = fixed_val_len,
+    fixed_tr = fixed_tr, fixed_tr_info = fixed_tr_info, fixed_dim = fixed_dim,
     par_names = par_names, bayes = isTRUE(model$bayes))
 }
 
@@ -926,14 +1033,7 @@ anvl_schur_core <- function(prep) {
   eye_I <- if (I > 0L) anvl_f64(diag(I)) else NULL
 
   eval_lines <- function(G, ph) {
-    ph_val <- lapply(stats::setNames(prep$fixed, prep$fixed), \(nm) {
-      th <- ph[[nm]]
-      switch(prep$fixed_tr[[nm]],
-        identity = th,
-        log = exp(th),
-        logit = 1 / (1 + exp(-th))
-      )
-    })
+    ph_val <- .anvl_eval_fixed(ph, prep)
     st$G <- G
     st$ph <- ph_val
     st$mode <- "glob"
@@ -949,22 +1049,7 @@ anvl_schur_core <- function(prep) {
     })
   }
 
-  jac_ph <- function(ph) {
-    if (!prep$bayes) return(anvl_s64(0))
-    terms <- lapply(prep$fixed, \(nm) {
-      th <- ph[[nm]]
-      switch(prep$fixed_tr[[nm]],
-        identity = NULL,
-        log = anvl::nv_sum(th),
-        logit = {
-          zm <- anvl::nv_ifelse(th > 0, -th, th)
-          anvl::nv_sum(zm - 2 * log1p(exp(zm)))
-        }
-      )
-    })
-    terms <- Filter(Negate(is.null), terms)
-    if (length(terms) == 0L) anvl_s64(0) else Reduce(`+`, terms)
-  }
+  jac_ph <- function(ph) .anvl_jac_ph(ph, prep)
 
   total_G <- function(G, ph) Reduce(`+`, lapply(eval_lines(G, ph), anvl::nv_sum))
   obj_f <- function(u1, u2, ph) -total_G(gather_all(u1, u2), ph) - jac_ph(ph)

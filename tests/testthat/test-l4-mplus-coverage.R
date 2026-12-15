@@ -247,3 +247,59 @@ test_that("M12 RI-CLPM (Random-Intercept Cross-Lagged Panel Model) recovers cros
   expect_lt(abs(v$cl_xy - cl_xy_t), 0.15)
   expect_lt(abs(v$cl_yx - cl_yx_t), 0.15)
 })
+
+test_that("jaba_fit_indices computes SRMR and MLR Yuan-Bentler scaled indices", {
+  set.seed(1215)
+  N <- 150L; J <- 4L
+  eta <- rnorm(N)
+  lam_t <- c(1.0, 0.85, 0.75, 0.65)
+  y_mat <- outer(eta, lam_t) + matrix(rnorm(N * J, 0, 0.6), N, J)
+  p_id <- rep(seq_len(N), each = J)
+  j_id <- rep(seq_len(J), times = N)
+  y_vec <- as.vector(t(y_mat))
+  m_cfa <- jaba_model({
+    lam ~ lognormal(0, 1, dim = J)
+    mu ~ normal(0, 5, dim = J)
+    sd_e ~ half_normal(3, dim = J)
+    f ~ normal(0, 1, dim = N) |> laplace()
+    y ~ normal(mu[j_id] + lam[j_id] * f[p_id], sd_e[j_id])
+  })
+  fit <- jaba(m_cfa, data = list(N = N, J = J, p_id = p_id, j_id = j_id, y = y_vec), method = "ml")
+  expect_equal(fit$convergence, 0L)
+  v <- jaba_values(fit)
+  S_obs <- cov(y_mat) * (N - 1) / N
+  S_hat <- tcrossprod(v$lam) + diag(v$sd_e^2)
+
+  # Saturated sigma_hat -> SRMR == 0
+  fi_sat <- jaba_fit_indices(fit, y = y_mat, sigma_hat = S_obs)
+  expect_true(is.finite(fi_sat[["SRMR"]]))
+  expect_lt(fi_sat[["SRMR"]], 1e-12)
+
+  # Model-implied sigma_hat -> small positive SRMR; MLR scaling c = 1.25
+  fi_mlr <- jaba_fit_indices(fit, y = y_mat, sigma_hat = S_hat, scaling = c(1.25, 1.10))
+  expect_true(is.finite(fi_mlr[["SRMR"]]) && fi_mlr[["SRMR"]] >= 0 && fi_mlr[["SRMR"]] < 0.1)
+  expect_equal(fi_mlr[["chisq_MLR"]], fi_mlr[["chisq"]] / 1.25, tolerance = 1e-10)
+  expect_true(all(is.finite(fi_mlr[c("pvalue_MLR", "CFI_MLR", "TLI_MLR", "RMSEA_MLR", "RMSEA_MLR_lower", "RMSEA_MLR_upper")])))
+})
+
+test_that("anvl translator accepts simplex and pd transforms plus dmnorm/ddirch densities", {
+  expect_true(all(c("simplex", "pd") %in% .anvl_known_transforms))
+  expect_true(all(c("dmnorm", "ddirch") %in% .anvl_known_densities))
+
+  # Pure Laplace model with a simplex hyperparameter (dirichlet prior)
+  set.seed(1215)
+  N <- 25L
+  y <- rpois(N, lambda = 3)
+  m_simp <- jaba_model({
+    w ~ dirichlet(c(2, 2))
+    mu ~ normal(0, 2)
+    sd_u ~ half_normal(2)
+    u ~ normal(mu + w[1], sd_u, dim = N) |> laplace()
+    y ~ poisson(log = u)
+  })
+  bm <- jaba(m_simp, data = list(N = N, y = y))
+  prep <- anvl_schur_prepare(bm)
+  expect_equal(prep$fixed_tr[["w"]], "simplex")
+  expect_equal(prep$fixed_val_len[["w"]], 2L)
+  expect_equal(prep$I, 0L)
+})
