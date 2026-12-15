@@ -302,4 +302,47 @@ test_that("anvl translator accepts simplex and pd transforms plus dmnorm/ddirch 
   expect_equal(prep$fixed_tr[["w"]], "simplex")
   expect_equal(prep$fixed_val_len[["w"]], 2L)
   expect_equal(prep$I, 0L)
+  expect_true(all(c("dbern_3pl", "dnegbin", "dnegbin_log", "dzipois", "dzipois_logit", "dzinb") %in% .anvl_known_densities))
+})
+
+test_that("jaba_sandwich and automatic MLR / TYPE=COMPLEX fit indices work on CFA", {
+  set.seed(20261215)
+  G <- 30L; m <- 6L; N <- G * m; J <- 4L
+  grp <- rep(seq_len(G), each = m)
+  # Clustered factor scores -> positive ICC inflates cluster-robust SEs and MLR scaling
+  f_cl <- rnorm(G, 0, 0.8)[grp] + rnorm(N, 0, 0.6)
+  lam_t <- c(1.0, 0.9, 0.8, 0.7)
+  y_mat <- outer(f_cl, lam_t) + matrix(rnorm(N * J, 0, 0.5), N, J)
+  p_id <- rep(seq_len(N), each = J)
+  j_id <- rep(seq_len(J), times = N)
+  y_vec <- as.vector(t(y_mat))
+
+  m_cfa <- jaba_model({
+    lam ~ lognormal(0, 1, dim = J)
+    mu ~ normal(0, 5, dim = J)
+    sd_e ~ half_normal(3, dim = J)
+    f ~ normal(0, 1, dim = N) |> laplace()
+    y ~ normal(mu[j_id] + lam[j_id] * f[p_id], sd_e[j_id])
+  })
+  fit <- jaba(m_cfa, data = list(N = N, J = J, p_id = p_id, j_id = j_id, y = y_vec), method = "ml")
+  expect_equal(fit$convergence, 0L)
+
+  sw_ind <- jaba_sandwich(fit)
+  sw_cl <- jaba_sandwich(fit, cluster = grp)
+  expect_s3_class(sw_ind, "jaba_sandwich")
+  expect_equal(sw_ind$n_units, N)
+  expect_equal(sw_cl$n_clusters, G)
+  expect_true(all(is.finite(sw_ind$se)) && all(sw_ind$se > 0))
+  expect_true(all(is.finite(sw_cl$se)) && all(sw_cl$se > 0))
+  # Cluster-robust scaling should exceed independent scaling under positive ICC
+  expect_gt(sw_cl$scaling, sw_ind$scaling)
+
+  # Automatic MLR & TYPE = COMPLEX in jaba_fit_indices()
+  fi_mlr <- jaba_fit_indices(fit, y = y_mat, robust = TRUE)
+  fi_cpx <- jaba_fit_indices(fit, y = y_mat, cluster = grp)
+  expect_true(all(is.finite(fi_mlr[c("scaling", "chisq_MLR", "pvalue_MLR", "CFI_MLR", "TLI_MLR", "RMSEA_MLR")])))
+  expect_true(all(is.finite(fi_cpx[c("scaling", "chisq_MLR", "pvalue_MLR", "CFI_MLR", "TLI_MLR", "RMSEA_MLR")])))
+  expect_gt(fi_mlr[["scaling"]], 0.5)
+  expect_lt(fi_mlr[["scaling"]], 2.0)
+  expect_gt(fi_cpx[["scaling"]], 0.5)
 })

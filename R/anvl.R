@@ -17,9 +17,10 @@
 # 原型與核對：lab-log E72（A1），E74（接進套件）。
 
 .anvl_known_densities <- c(
-  "dnorm", "dbern_logit", "dbin_logit", "dbern_cloglog",
-  "dpois", "dpois_log", "dordlogit_cols",
-  "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
+  "dnorm", "dbern_logit", "dbin_logit", "dbern_cloglog", "dbern_3pl",
+  "dpois", "dpois_log", "dnegbin", "dnegbin_log",
+  "dzipois", "dzipois_logit", "dzinb",
+  "dordlogit_cols", "dtppcm_cols", "dpcm_cols", "dcatlogit_cols",
   "dgamma", "dinvgamma", "dbeta", "dlnorm", "dexp",
   "dlogis", "dt", "dunif", "dpc_sd", "dpc_prec", "dflat", "dhalfflat",
   "dmnorm", "ddirch"
@@ -32,10 +33,10 @@ anvl_coverage <- paste0(
   "control = list(backend = \"anvl\") covers the structured Laplace layer (laplace_engine = \"louis\") ",
   "and bipartite Schur-complement pure Laplace models (e.g. crossed random effects) ",
   "of jaba_ml() and of the frozen grid in jaba_elgm()/jaba_mcmc(), for models with: at most one quadrature (`sr`) ",
-  "variable, no `marginalize`, identity/log/logit/simplex/pd transforms, outer parameters outside the Laplace blocks, ",
-  "and the densities normal, bernoulli(logit/cloglog), binomial(logit), poisson(log), ordered_logit (GRM), ",
-  "partial_credit (dpcm_cols, dtppcm_cols), categorical_logit (dcatlogit_cols), gamma, invgamma, beta, ",
-  "lognormal, exponential, logistic, student_t, uniform, pc_sd, pc_prec, flat, half_flat, dmnorm and ddirch. ",
+  "variable, no `marginalize`, all jaba.ir transforms (identity/log/logit/simplex/pd), outer parameters outside the Laplace blocks, ",
+  "and 30 densities including normal, bernoulli(logit/cloglog/3pl), binomial(logit), poisson(log), negbin(log), ",
+  "zipois(logit), zinb, ordered_logit (GRM), partial_credit (dpcm_cols, dtppcm_cols), categorical_logit (dcatlogit_cols), ",
+  "gamma, invgamma, beta, lognormal, exponential, logistic, student_t, uniform, pc_sd, pc_prec, flat, half_flat, dmnorm and ddirch. ",
   "Not covered: control$laplace_is, options(jaba.louis_shared)")
 
 anvl_stop <- function(why) {
@@ -431,6 +432,12 @@ anvl_make_env <- function(prep, st) {
     zm <- anvl::nv_ifelse(pos, -z, z)
     anvl::nv_ifelse(pos, z, z * 0) + log1p(exp(zm))
   }
+  # 溢位安全 log(exp(a) + exp(b))（不用 max，保留前向微分規則）
+  lse2 <- function(a, b) {
+    hi <- anvl::nv_ifelse(a > b, a, b)
+    lo <- anvl::nv_ifelse(a > b, b, a)
+    hi + log1p(exp(lo - hi))
+  }
   dist <- list(
     dnorm = function(x, mean, sd) {
       x <- rw(x)
@@ -457,6 +464,62 @@ anvl_make_env <- function(prep, st) {
       # log(1 - exp(-ee)) = log(-expm1(-ee))；用 log1p(-exp(-ee) + 1e-300) 防數值下溢
       log_p <- log(1 - exp(-ee) + 1e-300)
       rw(x) * log_p - (1 - rw(x)) * ee
+    },
+    dbern_3pl = function(x, eta, g) {
+      eta <- rw(eta)
+      xr <- rw(x)
+      gv <- rw(g)
+      log_g <- log(gv + 1e-300)
+      log_1mg <- log(1 - gv + 1e-300)
+      log_p1 <- lse2(log_g, log_1mg - softplus(-eta))
+      log_p0 <- log_1mg - softplus(eta)
+      xr * log_p1 + (1 - xr) * log_p0
+    },
+    dnegbin = function(x, prob, size) {
+      if (!is.numeric(x)) anvl_stop("dnegbin() x must be constant data for backend = \"anvl\"")
+      xr <- rw(x)
+      pr <- rw(prob)
+      sz <- rw(size)
+      lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
+    },
+    dnegbin_log = function(x, log_mu, size) {
+      if (!is.numeric(x)) anvl_stop("dnegbin_log() x must be constant data for backend = \"anvl\"")
+      xr <- rw(x)
+      lm <- rw(log_mu)
+      sz <- rw(size)
+      log_s <- log(sz)
+      lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log_s + xr * lm - (xr + sz) * lse2(log_s, lm)
+    },
+    dzipois = function(x, lambda, zi) {
+      if (!is.numeric(x)) anvl_stop("dzipois() x must be constant data for backend = \"anvl\"")
+      zero <- rw(as.numeric(x == 0))
+      xr <- rw(x)
+      lam <- rw(lambda)
+      zv <- rw(zi)
+      log_pois <- xr * log(lam + 1e-300) - lam - rw(lgamma(x + 1))
+      zero * lse2(log(zv + 1e-300), log(1 - zv + 1e-300) - lam) + (1 - zero) * (log(1 - zv + 1e-300) + log_pois)
+    },
+    dzipois_logit = function(x, log_lambda, logit_zi) {
+      if (!is.numeric(x)) anvl_stop("dzipois_logit() x must be constant data for backend = \"anvl\"")
+      zero <- rw(as.numeric(x == 0))
+      xr <- rw(x)
+      ll <- rw(log_lambda)
+      lz <- rw(logit_zi)
+      log_zi <- -softplus(-lz)
+      log_1mzi <- -softplus(lz)
+      log_pois <- xr * ll - exp(ll) - rw(lgamma(x + 1))
+      zero * lse2(log_zi, log_1mzi - exp(ll)) + (1 - zero) * (log_1mzi + log_pois)
+    },
+    dzinb = function(x, prob, size, zi) {
+      if (!is.numeric(x)) anvl_stop("dzinb() x must be constant data for backend = \"anvl\"")
+      zero <- rw(as.numeric(x == 0))
+      xr <- rw(x)
+      pr <- rw(prob)
+      sz <- rw(size)
+      zv <- rw(zi)
+      log_nb <- lgamma(xr + sz) - lgamma(sz) - rw(lgamma(x + 1)) + sz * log(pr + 1e-300) + xr * log(1 - pr + 1e-300)
+      log_nb0 <- sz * log(pr + 1e-300)
+      zero * lse2(log(zv + 1e-300), log(1 - zv + 1e-300) + log_nb0) + (1 - zero) * (log(1 - zv + 1e-300) + log_nb)
     },
     dpois = function(x, lambda) {
       if (!is.numeric(x)) anvl_stop("dpois() x must be constant data for backend = \"anvl\"")

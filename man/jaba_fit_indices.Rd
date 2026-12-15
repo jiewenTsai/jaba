@@ -4,7 +4,8 @@
 \alias{jaba_fit_indices}
 \title{Fit indices of an ML fit}
 \usage{
-jaba_fit_indices(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL, scaling = NULL)
+jaba_fit_indices(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL, scaling = NULL,
+  robust = FALSE, cluster = NULL, weights = NULL, q = NULL)
 }
 \arguments{
 \item{fit}{A \code{jaba_fit} from a model built with \code{bayes = FALSE}.}
@@ -24,6 +25,17 @@ conditions on, one row per unit, without \code{NA}.}
 \item{scaling}{Optional Yuan--Bentler / Mplus MLR scaling correction factor
 (length 1: \eqn{c_m}; length 2: \code{c(c_m, c_b)} for model and baseline) to compute
 \code{chisq_MLR}, \code{pvalue_MLR}, \code{CFI_MLR}, \code{TLI_MLR}, and \code{RMSEA_MLR}.}
+
+\item{robust}{Logical; if \code{TRUE} (or if \code{cluster} is supplied) and \code{scaling}
+is \code{NULL}, automatically computes the Yuan--Bentler / Mplus MLR scaling factors via
+\code{\link{jaba_sandwich}} and the saturated MVN score trace.}
+
+\item{cluster}{Optional length-\code{n} cluster membership vector for Mplus
+\code{TYPE = COMPLEX} cluster-robust MLR scaling.}
+
+\item{weights}{Optional length-\code{n} sampling weights for pseudo-ML sandwich scaling.}
+
+\item{q}{Optional quadrature points passed to \code{\link{jaba_casewise}}.}
 }
 \value{
 A named numeric vector: \code{logLik}, \code{npar}, \code{AIC}, \code{BIC}, \code{aBIC}

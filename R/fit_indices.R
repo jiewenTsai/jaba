@@ -29,13 +29,25 @@
 #' @param scaling Optional positive numeric Yuan-Bentler / MLR scaling factor
 #'   (length 1, or length 2 `c(c_model, c_base)`) to compute scaled
 #'   `chisq_MLR`, `pvalue_MLR`, `CFI_MLR`, `TLI_MLR`, `RMSEA_MLR` and its 90% CI.
+#' @param robust Logical; if `TRUE` (or if `cluster` is supplied) and `scaling`
+#'   is `NULL`, automatically computes the Yuan-Bentler / Mplus MLR scaling
+#'   factors via [jaba_sandwich()] and the saturated MVN score trace.
+#' @param cluster Optional length-`n` cluster membership vector for Mplus
+#'   `TYPE = COMPLEX` cluster-robust MLR scaling.
+#' @param weights Optional length-`n` sampling weights for pseudo-ML sandwich
+#'   scaling.
+#' @param q Optional quadrature points passed to [jaba_casewise()] when
+#'   computing automatic MLR scaling.
 #' @return A named numeric vector: `logLik`, `npar`, `AIC`, `BIC`, `aBIC`
 #'   (sample-size adjusted BIC, n* = (n + 2) / 24), and with `y` also
 #'   `logLik_H1`, `chisq`, `df`, `pvalue`, `chisq_base`, `df_base`, `CFI`,
 #'   `TLI`, `RMSEA`, `RMSEA_lower`, `RMSEA_upper` (90% interval), plus `SRMR`
-#'   when `sigma_hat` is given and `*_MLR` indices when `scaling` is given.
+#'   when `sigma_hat` is given and `*_MLR` indices when `scaling` or `robust` /
+#'   `cluster` is given.
 #' @export
-jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL, scaling = NULL) {
+jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL,
+                             scaling = NULL, robust = FALSE, cluster = NULL,
+                             weights = NULL, q = NULL) {
   ll <- as.numeric(logLik(fit))
   k <- length(fit$par)
   if (!is.null(y) && all_discrete_data(fit$model)) {
@@ -61,7 +73,7 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL
   }
   if (is.null(y)) return(out)
   p <- ncol(y)
-  q <- ncol(x)
+  q_x <- ncol(x)
   sat <- mvn_saturated_fit(y, x)
   ll_h1 <- sat$ll
   ll_base <- sum(apply(y, 2, \(v) {
@@ -69,8 +81,8 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL
     s2 <- mean((v - mean(v))^2)
     sum(stats::dnorm(v, mean(v), sqrt(s2), log = TRUE))
   }))
-  # 條件動差：殘差共變異 p(p + 1)/2，截距與斜率 p(q + 1)
-  n_moments <- p * (p + 1) / 2 + p * (q + 1)
+  # 條件動差：殘差共變異 p(p + 1)/2，截距與斜率 p(q_x + 1)
+  n_moments <- p * (p + 1) / 2 + p * (q_x + 1)
   chisq <- 2 * (ll_h1 - ll)
   df <- n_moments - k
   chisq_b <- 2 * (ll_h1 - ll_base)
@@ -102,7 +114,25 @@ jaba_fit_indices <- function(fit, n = NULL, y = NULL, x = NULL, sigma_hat = NULL
     res <- c(res, SRMR = sqrt(mean(std_diff[lt]^2)))
   }
 
-  # Mplus MLR / Yuan-Bentler 縮放適配指標
+  # Mplus MLR / Yuan-Bentler 縮放適配指標（可手動給 scaling，或由 robust / cluster 自動計算）
+  if (is.null(scaling) && (isTRUE(robust) || !is.null(cluster))) {
+    if (anyNA(y)) {
+      stop("jaba_fit_indices: automatic MLR scaling currently requires complete `y`; supply `scaling` explicitly for FIML",
+        call. = FALSE)
+    }
+    sw0 <- jaba_sandwich(fit, cluster = cluster, weights = weights, q = q)
+    cl_y <- if (!is.null(cluster)) cluster[keep] else NULL
+    wt_y <- if (!is.null(weights)) weights[keep] else NULL
+    tr_sat <- mvn_saturated_trace(y, x, sat, cluster = cl_y, weights = wt_y)
+    c_m_auto <- if (df > 0) (tr_sat$tr_h1 - sw0$df_trace) / df else NA_real_
+    c_b_auto <- if (df_b > 0) (tr_sat$tr_h1 - tr_sat$tr_base) / df_b else NA_real_
+    if (is.finite(c_m_auto) && c_m_auto > 0) {
+      scaling <- if (is.finite(c_b_auto) && c_b_auto > 0) c(c_m_auto, c_b_auto) else c_m_auto
+    } else {
+      warning("jaba_fit_indices: computed Yuan-Bentler scaling factor is non-positive; skipping MLR indices",
+        call. = FALSE)
+    }
+  }
   if (!is.null(scaling)) {
     sc <- as.numeric(scaling)
     if (!length(sc) %in% c(1L, 2L) || any(!is.finite(sc)) || any(sc <= 0)) {
@@ -210,4 +240,124 @@ mvn_saturated_fit <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_ite
 
 mvn_saturated_loglik <- function(y, x = matrix(0, nrow(y), 0), tol = 1e-10, max_iter = 5000) {
   mvn_saturated_fit(y, x, tol = tol, max_iter = max_iter)$ll
+}
+
+#' Huber-White and cluster-robust sandwich covariance (Mplus MLR / TYPE = COMPLEX)
+#'
+#' Computes the sandwich covariance matrix \eqn{V_{\text{sand}} = H^{-1} B H^{-1}},
+#' robust standard errors, and the Mplus / Yuan-Bentler model scaling correction
+#' factor \eqn{c_0 = \text{tr}(H^{-1} B) / k} from unit-level scores of
+#' [jaba_casewise()]. Supplying `cluster` aggregates scores within clusters
+#' (Mplus `CLUSTER IS` / `TYPE = COMPLEX`).
+#'
+#' @param fit A `jaba_fit` from [jaba_ml()].
+#' @param cluster Optional vector of length equal to the number of units in
+#'   `fit`, giving cluster membership for cluster-robust SEs.
+#' @param weights Optional positive numeric vector of unit-level sampling
+#'   weights (length equal to the number of units).
+#' @param q Optional quadrature points passed to [jaba_casewise()].
+#' @param finite_sample Logical; if `TRUE` (default), applies the small-sample
+#'   factor `G / (G - 1)` where `G` is the number of units or clusters.
+#' @return A list of class `"jaba_sandwich"` with `vcov`, `se`, `se_model`,
+#'   `meat`, `scaling`, `df_trace`, `n_units`, and `n_clusters`.
+#' @export
+jaba_sandwich <- function(fit, cluster = NULL, weights = NULL, q = NULL, finite_sample = TRUE) {
+  if (!inherits(fit, "jaba_fit")) stop("jaba_sandwich: needs a jaba_fit from jaba_ml()", call. = FALSE)
+  cw <- jaba_casewise(fit, q = q)
+  S <- cw$scores
+  n_u <- nrow(S)
+  k <- ncol(S)
+  if (!is.null(weights)) {
+    w <- as.numeric(weights)
+    if (length(w) != n_u || any(!is.finite(w)) || any(w < 0)) {
+      stop(sprintf("jaba_sandwich: `weights` must be a non-negative numeric vector of length %d", n_u), call. = FALSE)
+    }
+    S <- S * w
+  }
+  if (!is.null(cluster)) {
+    if (length(cluster) != n_u) {
+      stop(sprintf("jaba_sandwich: `cluster` must have length %d (matching jaba_casewise units)", n_u), call. = FALSE)
+    }
+    S_g <- rowsum(S, group = cluster, reorder = FALSE)
+    G <- nrow(S_g)
+  } else {
+    S_g <- S
+    G <- n_u
+  }
+  if (G < 2L) stop("jaba_sandwich: need at least 2 units/clusters", call. = FALSE)
+  adj <- if (isTRUE(finite_sample)) G / (G - 1) else 1
+  B <- adj * crossprod(S_g)
+  H_inv <- vcov(fit)
+  V_sand <- H_inv %*% B %*% H_inv
+  V_sand <- 0.5 * (V_sand + t(V_sand))
+  dimnames(V_sand) <- dimnames(H_inv)
+  df_trace <- sum(H_inv * B)
+  structure(list(
+    vcov = V_sand,
+    se = sqrt(pmax(diag(V_sand), 0)),
+    se_model = sqrt(pmax(diag(H_inv), 0)),
+    meat = B,
+    scaling = if (k > 0L) df_trace / k else NA_real_,
+    df_trace = df_trace,
+    n_units = n_u,
+    n_clusters = G
+  ), class = "jaba_sandwich")
+}
+
+# 飽和 MVN（H1）與基準獨立常態（H_base）的 whitened score trace tr(I^{-1} B)
+mvn_saturated_trace <- function(y, x, sat, cluster = NULL, weights = NULL, finite_sample = TRUE) {
+  n <- nrow(y)
+  p <- ncol(y)
+  r <- y - sat$mu
+  # Whitened residuals Z = r %*% chol(Sigma)^{-1}, so Z^T Z / n = I_p
+  L <- chol(sat$sigma)
+  Z <- t(backsolve(L, t(r), transpose = TRUE))
+  xd <- cbind(1, x)
+  Qx <- qr.Q(qr(xd))
+  m <- ncol(Qx)
+
+  # 1. Regression / mean whitened scores: Qx[, b] * Z[, j] (n x (m * p))
+  S_reg <- matrix(0, n, m * p)
+  col_idx <- 1L
+  for (b in seq_len(m)) {
+    for (j in seq_len(p)) {
+      S_reg[, col_idx] <- Qx[, b] * Z[, j]
+      col_idx <- col_idx + 1L
+    }
+  }
+  # 2. Covariance diagonal whitened scores: (Z^2 - 1) / sqrt(2 * n)
+  S_diag <- (Z^2 - 1) / sqrt(2 * n)
+  # 3. Covariance off-diagonal whitened scores: Z_a * Z_b / sqrt(n) for a > b
+  n_off <- p * (p - 1L) / 2L
+  S_off <- if (n_off > 0L) {
+    M <- matrix(0, n, n_off)
+    c_i <- 1L
+    for (a in 2:p) {
+      for (b in seq_len(a - 1L)) {
+        M[, c_i] <- Z[, a] * Z[, b] / sqrt(n)
+        c_i <- c_i + 1L
+      }
+    }
+    M
+  } else {
+    matrix(0, n, 0L)
+  }
+  S_h1 <- cbind(S_reg, S_diag, S_off)
+
+  # Baseline independent normal scores
+  U <- scale(y, center = TRUE, scale = FALSE)
+  sd_b <- sqrt(pmax(colMeans(U^2), 1e-30))
+  U <- sweep(U, 2L, sd_b, "/")
+  S_base <- cbind(U / sqrt(n), (U^2 - 1) / sqrt(2 * n))
+
+  agg_trace <- function(M) {
+    if (!is.null(weights)) M <- M * as.numeric(weights)
+    if (!is.null(cluster)) {
+      M <- rowsum(M, group = cluster, reorder = FALSE)
+    }
+    G <- nrow(M)
+    adj <- if (isTRUE(finite_sample) && G > 1L) G / (G - 1) else 1
+    adj * sum(M^2)
+  }
+  list(tr_h1 = agg_trace(S_h1), tr_base = agg_trace(S_base))
 }
