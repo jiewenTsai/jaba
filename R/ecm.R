@@ -82,15 +82,25 @@
 #'   pass over the data per step and does not cut the number of EM
 #'   iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
 #'   with the same optimum.
+#' @param collapse Compute the E-step and the objective once per response
+#'   pattern (as mirt and TAM do). With one one-dimensional `quadrature()`
+#'   variable and one unit per person, persons whose rows are identical (same
+#'   items, responses and covariates) have the same posterior node weights, so
+#'   each pattern is evaluated once and weighted by its frequency. The fit is
+#'   the same as without collapsing (up to rounding); `eap`, `psd` and the
+#'   node weights are returned for every person. Models outside this scope,
+#'   or with no two persons alike, run without collapsing.
 #' @return A list with `values`, `objective` (the trace, one entry per
 #'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
 #'   iterations run in all), `n_accepted` (accepted extrapolations),
-#'   `converged`, and the settings.
+#'   `converged`, `n_patterns` (the number of response patterns when the fit
+#'   was collapsed, otherwise `NULL`), and the settings.
 #' @export
 cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes = NULL,
                      max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,
-                     adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1) {
+                     adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
+                     collapse = TRUE) {
   prior <- match.arg(prior)
   if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
   plan <- apply_bounds(plan, bounds, init)
@@ -109,8 +119,14 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   }
   phases <- list()
   if (adaptive) setup <- adapt(cm, setup, init)
+  # 反應組型壓縮（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
+  col <- if (isTRUE(collapse) && !adaptive) keep_seed(collapse_setup(cm, plan, setup)) else NULL
   repeat {
-    fit <- ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
+    fit <- if (is.null(col)) {
+      ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
+    } else {
+      ecm_run(col$cm, col$plan, col$setup, init, max_iter, tol, accelerate, newton, cm_steps)
+    }
     phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
       n_steps = fit$n_steps)
     if (!adaptive) break
@@ -123,6 +139,17 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   }
   fit$phases <- do.call(rbind, lapply(phases, as.data.frame))
   fit$adaptive <- adaptive
+  if (!is.null(col)) {
+    # 壓縮過的模型留在 fit$collapse（cond_se()、cond_check_ecm() 用它算目標函數）；
+    # fit$cm、fit$plan、fit$setup 換回完整的，cond_scores() 這類以人為單位的函數照常用
+    fit$collapse <- list(cm = fit$cm, plan = fit$plan, setup = fit$setup)
+    fit$n_patterns <- col$setup$n_units
+    setup$stack_cache <- new.env(parent = emptyenv())
+    setup$stack_init <- init
+    fit$cm <- cm
+    fit$plan <- plan
+    fit$setup <- setup
+  }
   fit
 }
 
@@ -176,8 +203,13 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     ecm_plain(evaluate(init), step, max_iter, tol, \(v) ecm_pack(blocks, v), jump)
   }
   final <- run$state
+  weights <- final$weights
+  if (!is.null(setup$freq)) {
+    # 壓縮過：權重除掉人數，再展開回每個人
+    weights <- (weights / setup$freq)[setup$pattern, , drop = FALSE]
+  }
   out <- list(
-    weights = final$weights,
+    weights = weights,
     values = final$values,
     objective = run$trace,
     iterations = length(run$trace) - 1,
@@ -195,14 +227,14 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     plan = plan
   )
   if (isTRUE(setup$discrete)) {
-    out$posterior <- final$weights
+    out$posterior <- weights
     colnames(out$posterior) <- setup$nodes[, 1]
   } else if (!is.null(setup$latent)) {
-    eta <- node_values(setup, nrow(final$weights))
-    out$eap <- sapply(seq_len(dim(eta)[3]), \(j) rowSums(final$weights * eta[, , j]))
-    out$psd <- sqrt(pmax(sapply(seq_len(dim(eta)[3]), \(j) rowSums(final$weights * eta[, , j]^2)) - out$eap^2, 0))
-    out$eap <- matrix(out$eap, nrow(final$weights))
-    out$psd <- matrix(out$psd, nrow(final$weights))
+    eta <- node_values(setup, nrow(weights))
+    out$eap <- sapply(seq_len(dim(eta)[3]), \(j) rowSums(weights * eta[, , j]))
+    out$psd <- sqrt(pmax(sapply(seq_len(dim(eta)[3]), \(j) rowSums(weights * eta[, , j]^2)) - out$eap^2, 0))
+    out$eap <- matrix(out$eap, nrow(weights))
+    out$psd <- matrix(out$psd, nrow(weights))
     if (ncol(out$eap) == 1) {
       out$eap <- as.vector(out$eap)
       out$psd <- as.vector(out$psd)
@@ -909,6 +941,9 @@ ecm_objective <- function(cm, setup, values) {
   top <- apply(joint, 1, max)
   log_marginal <- top + log(rowSums(exp(joint - top)))
   weights <- exp(joint - log_marginal)
+  # 反應組型壓縮（R/collapse.R）：每列是一個組型，乘上人數。
+  # CM 步的加總都是「列的量 × 節點權重」，權重乘上人數就等於對每個人加總
+  if (!is.null(setup$freq)) return(list(value = sum(setup$freq * log_marginal) + other, weights = weights * setup$freq))
   list(value = sum(log_marginal) + other, weights = weights)
 }
 
@@ -1237,6 +1272,7 @@ print.jaba_cond_ecm <- function(x, ...) {
     cat(sprintf("SQUAREM: %d ECM steps, %d of %d extrapolations accepted\n",
       x$n_steps, x$n_accepted, x$iterations - 1L))
   }
+  if (!is.null(x$n_patterns)) cat(sprintf("E-step on %d response patterns of %d persons\n", x$n_patterns, nrow(x$weights)))
   if (length(x$drifting) > 0) {
     cat(sprintf("Still moving at a steady pace: %s\n", paste(utils::head(x$drifting, 8), collapse = ", ")))
     cat("The ML estimate is probably on the boundary: use a weak prior (prior = \"map\"),\n")

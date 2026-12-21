@@ -17,7 +17,8 @@ cond_ecm(
   max_phases = 6,
   bounds = NULL,
   newton = TRUE,
-  cm_steps = 1
+  cm_steps = 1,
+  collapse = TRUE
 )
 }
 \arguments{
@@ -69,13 +70,23 @@ step and keeps EM monotone; iterating it to the CM optimum costs a full
 pass over the data per step and does not cut the number of EM
 iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
 with the same optimum.}
+
+\item{collapse}{Compute the E-step and the objective once per response
+pattern (as mirt and TAM do). With one one-dimensional `quadrature()`
+variable and one unit per person, persons whose rows are identical (same
+items, responses and covariates) have the same posterior node weights, so
+each pattern is evaluated once and weighted by its frequency. The fit is
+the same as without collapsing (up to rounding); `eap`, `psd` and the
+node weights are returned for every person. Models outside this scope,
+or with no two persons alike, run without collapsing.}
 }
 \value{
 A list with `values`, `objective` (the trace, one entry per
   iteration), `eap` and `psd` of the quadrature variable, `iterations`
   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
   iterations run in all), `n_accepted` (accepted extrapolations),
-  `converged`, and the settings.
+  `converged`, `n_patterns` (the number of response patterns when the fit
+  was collapsed, otherwise `NULL`), and the settings.
 }
 \description{
 If the model marks one variable with `|> quadrature()`, that variable is

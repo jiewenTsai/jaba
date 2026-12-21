@@ -305,8 +305,8 @@ batch_mcse <- function(x, n_batches = 50) {
 #' @return A list with `monotone`, `gradient`, `optim_gain` and `optim_diff`.
 #' @export
 cond_check_ecm <- function(fit) {
-  cm <- fit$cm
-  setup <- fit$setup
+  cm <- fit$collapse$cm %||% fit$cm
+  setup <- fit$collapse$setup %||% fit$setup
   blocks <- fit$plan[setup$params]
   pack <- function(values) ecm_pack(blocks, values)
   unpack <- function(u) ecm_unpack(blocks, u, fit$values)
