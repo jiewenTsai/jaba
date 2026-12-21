@@ -32,8 +32,9 @@
 cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   method <- match.arg(method)
   if (!inherits(fit, "jaba_cond_ecm")) stop("jaba.cond: cond_se() needs a cond_ecm() fit", call. = FALSE)
-  cm <- fit$cm
-  setup <- fit$setup
+  # 壓縮過的 fit 用組型算目標函數（值相同，快很多）
+  cm <- fit$collapse$cm %||% fit$cm
+  setup <- fit$collapse$setup %||% fit$setup
   blocks <- fit$plan[setup$params]
   if (method == "xpd" && fit$prior != "ml") stop("jaba.cond: method = \"xpd\" needs prior = \"ml\"", call. = FALSE)
   if (method == "xpd" && is.null(setup$latent) && !isTRUE(setup$joint)) {
@@ -81,7 +82,8 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
       (g(v0 + e) - g(v0 - e)) / (2 * h)
     }, numeric(length(g(v0))))
     S <- matrix(S, ncol = p)
-    info <- crossprod(S)
+    # 壓縮過：每列是一個組型，外積乘上人數
+    info <- if (is.null(setup$freq)) crossprod(S) else crossprod(S, S * setup$freq)
   }
   # 目標函數完全不依賴的元素（例如被 mk = 1 遮掉的負荷）：資訊為 0，不可識別，標準誤 NA
   if (any(!is.finite(info))) {
