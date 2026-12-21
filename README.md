@@ -270,3 +270,8 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 - **Stroud 7**：`cond_ecm(n_nodes = "stroud7")` 給 3 到 6 維的 multi_normal，3 維 27 點。不做適應時偏粗，不是預設。
 - **多維 GRM**：multi_normal 的非共軛子宣告（次序反應）在 Gibbs 改用逐單位 MH。
 - **探索式 CDM**：二元、加法主效果的 SSVS 版（見 `tests/testthat/test-ecdm.R`）。
+- **廣義 EM**：沒有封閉解的 CM 步（次序與名義題目的參數）預設只走一步牛頓（`cond_ecm(cm_steps = 1)`）。PCM、GPCM、GRM、TPPCM 快 7 到 13 倍，收斂到同一個解。
+- **觀測資料檢查**：`cond_model()` 擋下超出定義域的觀測值（bernoulli 的 2、poisson 的負數或小數、NA）。截斷常數在兩尾不再下溢。
+- **記憶體保護**：ECM 建格點前估計主要陣列大小，超過實體記憶體一半就報錯。`options(jaba.cond.memory_limit_gb = )` 可改，`Inf` 關掉。
+- **Gibbs 的單位 MH**：逐位置提議時沿用目前的目標，抽樣不變，GRM、PCM、TPPCM 每次掃描快約 20%。`cond_gibbs(adapt_joint = TRUE)` 改成整個單位一起提議（適應式 Metropolis），NRM 的 ESS／秒約兩倍，其他模型沒有好處，所以預設關。
+- **多變量常態抽樣**：`mvn_draw` 改用 libjaba 的 `rmvn_prec`，一次呼叫抽所有單位，抽樣和舊版相同，CFA 的 Gibbs 快 4.6 倍。
