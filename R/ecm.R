@@ -38,6 +38,14 @@
 #' steps; otherwise the two plain steps are kept. So the objective trace still
 #' never decreases. SQUAREM needs no derivatives.
 #'
+#' Before the quadrature grid is built, the main arrays are sized at 8 bytes
+#' per number: the unit-by-node weights, the unit-by-node-by-dimension node
+#' array, and the row-by-node log likelihood of the largest child. If the sum
+#' exceeds half of the physical memory (macOS `hw.memsize`, Linux `MemTotal`),
+#' `cond_ecm()` stops with a message instead of exhausting memory.
+#' `options(jaba.cond.memory_limit_gb = )` sets another limit in GB; `Inf`
+#' turns the check off.
+#'
 #' @param cm A `jaba_cond` object.
 #' @param plan A plan from [cond_plan()].
 #' @param prior `"map"` keeps the priors of the blocks, `"ml"` drops them
@@ -340,6 +348,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
       stop(sprintf("jaba.cond: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", enumerated),
         call. = FALSE)
     }
+    ecm_memory_check(cm, length(cm$values[[enumerated]]), length(lb$levels), 1, child_decls(lb))
     setup$latent <- enumerated
     setup$discrete <- TRUE
     setup$prior_varies <- TRUE
@@ -366,8 +375,12 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
       sr <- stroud7(D)
       grid <- sr$nodes
       logw <- log(sr$weights)
+      ecm_memory_check(cm, lb$n_units, nrow(grid), D, child_decls(lb))
     } else {
-      gh <- gauss_hermite(n_nodes %||% c(21, 9, 5)[min(D, 3)])
+      # 乘積格點建之前先檢查記憶體（n^D 列的格點本身就可能很大）
+      n_gh <- n_nodes %||% c(21, 9, 5)[min(D, 3)]
+      ecm_memory_check(cm, lb$n_units, n_gh^D, D, child_decls(lb))
+      gh <- gauss_hermite(n_gh)
       grid <- as.matrix(expand.grid(rep(list(gh$nodes), D)))
       logw <- rowSums(log(as.matrix(expand.grid(rep(list(gh$weights), D)))))
     }
@@ -414,6 +427,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
       stop(sprintf("jaba.cond v0.1: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
         call. = FALSE)
     }
+    ecm_memory_check(cm, length(cm$values[[latent]]), n_nodes %||% 21, 1, child_decls(lb))
     gh <- gauss_hermite(n_nodes %||% 21)
     setup$latent <- latent
     setup$nodes <- matrix(a$mean[1] + a$sd[1] * gh$nodes)
@@ -438,6 +452,9 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
   }
   setup
 }
+
+# 區塊子宣告的編號
+child_decls <- function(lb) vapply(lb$children, `[[`, integer(1), "decl")
 
 # 標準多變量常態的 Stroud 7 次求積（3 到 6 維），移植自 lumos::lumos_stroud7()
 stroud7 <- function(d) {
@@ -573,6 +590,8 @@ joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
     axes[[p$cols[j]]] <- if (p$discrete) p$levels else gh$nodes
     wax[[p$cols[j]]] <- if (p$discrete) rep(1, length(p$levels)) else gh$weights
   }
+  # 乘積格點建之前先檢查記憶體
+  ecm_memory_check(cm, n_units, prod(as.numeric(lengths(axes))), D, kids)
   setup$grid_z <- as.matrix(expand.grid(axes))
   setup$logw <- rowSums(log(as.matrix(expand.grid(wax))))
   setup$nodes <- setup$grid_z

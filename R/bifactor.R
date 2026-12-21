@@ -53,6 +53,8 @@ bifactor_setup <- function(cm, plan, bf, setup, n_nodes) {
   gh <- gauss_hermite(n_nodes %||% 21)
   Q <- length(gh$nodes)
   n_units <- length(bf$person)
+  # 權重與節點陣列是 單位 × Q^2
+  ecm_memory_check(cm, n_units, Q^2, 2, bf$decls)
   ag <- decl_args(cm, plan[[bf$gen]]$prior_decl, cm$values)
   as <- decl_args(cm, plan[[bf$spec]]$prior_decl, cm$values)
   # 節點順序同 expand.grid(g, s)：節點 k = q + (r - 1) Q

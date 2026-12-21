@@ -316,13 +316,29 @@ mvn_conditional <- function(cm, b, values, aug, with_prior = TRUE, part_fun = NU
 
 mvn_draw <- function(cm, b, values, aug) {
   part <- mvn_conditional(cm, b, values, aug)
-  x <- t(vapply(seq_len(b$n_units), \(i) {
-    L <- chol(part$Q[, , i])
-    mu <- backsolve(L, forwardsolve(t(L), part$num[i, ]))
-    mu + backsolve(L, stats::rnorm(b$dim))
-  }, numeric(b$dim)))
+  x <- mvn_draw_units(part$Q, part$num)
   values[[b$var]][as.vector(b$unit_elems)] <- as.vector(matrix(x, b$n_units))
   values
+}
+
+# 每個單位抽 N(Q_i^-1 num_i, Q_i^-1)，回傳單位 × D。
+# 一般情形一次交給 C++（libjaba 的 rmvn_prec，R 的亂數），形狀不對時退回 R 版
+mvn_draw_units <- function(Q, num) {
+  dq <- dim(Q)
+  ok <- length(dq) == 3 && dq[1] == dq[2] && dq[1] >= 1 && dq[3] >= 1 && is.matrix(num) &&
+    all(dim(num) == dq[c(3, 1)]) && all(is.finite(Q)) && all(is.finite(num))
+  if (!ok) return(mvn_draw_units_r(Q, num))
+  .mvn_draw_prec(dbl(Q), dbl(num))
+}
+
+# R 版：同一個演算法、同樣的亂數順序（每個單位 D 個 rnorm()）
+mvn_draw_units_r <- function(Q, num) {
+  D <- ncol(num)
+  t(vapply(seq_len(nrow(num)), \(i) {
+    L <- chol(Q[, , i])
+    mu <- backsolve(L, forwardsolve(t(L), num[i, ]))
+    mu + backsolve(L, stats::rnorm(D))
+  }, numeric(D)))
 }
 
 # 共變數矩陣：Σ (x - m)(x - m)' 與個數
