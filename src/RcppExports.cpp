@@ -100,6 +100,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// mvn_draw_prec
+arma::mat mvn_draw_prec(const arma::cube& Q, const arma::mat& num);
+RcppExport SEXP _jaba_cond_mvn_draw_prec(SEXP QSEXP, SEXP numSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::cube& >::type Q(QSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type num(numSEXP);
+    rcpp_result_gen = Rcpp::wrap(mvn_draw_prec(Q, num));
+    return rcpp_result_gen;
+END_RCPP
+}
 // pg_normal_nodes
 Rcpp::List pg_normal_nodes(const arma::mat& c0, const arma::mat& c1, const arma::vec& x, const arma::mat& W, const arma::mat& y, const arma::mat& size);
 RcppExport SEXP _jaba_cond_pg_normal_nodes(SEXP c0SEXP, SEXP c1SEXP, SEXP xSEXP, SEXP WSEXP, SEXP ySEXP, SEXP sizeSEXP) {
@@ -224,6 +236,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_draw_invgamma", (DL_FUNC) &_jaba_cond_draw_invgamma, 2},
     {"_jaba_cond_draw_aug_stream", (DL_FUNC) &_jaba_cond_draw_aug_stream, 5},
     {"_jaba_cond_draw_invgauss", (DL_FUNC) &_jaba_cond_draw_invgauss, 2},
+    {"_jaba_cond_mvn_draw_prec", (DL_FUNC) &_jaba_cond_mvn_draw_prec, 2},
     {"_jaba_cond_pg_normal_nodes", (DL_FUNC) &_jaba_cond_pg_normal_nodes, 6},
     {"_jaba_cond_logit_loglik_nodes", (DL_FUNC) &_jaba_cond_logit_loglik_nodes, 3},
     {"_jaba_cond_ordinal_loglik_nodes", (DL_FUNC) &_jaba_cond_ordinal_loglik_nodes, 5},

@@ -29,6 +29,10 @@
     .Call(`_jaba_cond_draw_invgauss`, mean, shape)
 }
 
+.mvn_draw_prec <- function(Q, num) {
+    .Call(`_jaba_cond_mvn_draw_prec`, Q, num)
+}
+
 .pg_normal_nodes <- function(c0, c1, x, W, y, size) {
     .Call(`_jaba_cond_pg_normal_nodes`, c0, c1, x, W, y, size)
 }
