@@ -1,0 +1,1450 @@
+# ECM：用和 Gibbs 同一份計畫，求邊際最大概似（或事後眾數） ------------------------
+
+#' ECM with Gauss–Hermite quadrature
+#'
+#' If the model marks one variable with `|> quadrature()`, that variable is
+#' integrated out with Gauss–Hermite quadrature (Bock and Aitkin, 1981) and
+#' the other blocks maximize the marginal likelihood (`prior = "ml"`) or the
+#' marginal posterior (`prior = "map"`). Without a quadrature variable every
+#' block is maximized jointly (a posterior mode under `"map"`).
+#'
+#' Each iteration computes the node weights of every person once (E-step),
+#' then updates the blocks in plan order (CM steps):
+#'
+#' * a `"normal"` block maximizes a quadratic lower bound of the expected
+#'   complete-data log likelihood. For a logit child the bound comes from the
+#'   Pólya–Gamma mean `E[omega] = n tanh(eta / 2) / (2 eta)` at the current
+#'   value, which touches the logistic log likelihood there (an MM step). For a
+#'   probit child it is the EM step with the Albert–Chib latent mean. A normal
+#'   child gives the exact quadratic. The maximizer is clamped to the prior's
+#'   truncation bounds.
+#' * a `"gamma"` block (a precision with a gamma prior) is set to the exact
+#'   maximizer of the expected objective, `(shape - 1) / rate` under `"map"` or
+#'   `shape / rate` under `"ml"`, with the residuals averaged over the nodes. An
+#'   `"invgamma"` block (a variance) is set to `rate / (shape + 1)` or
+#'   `rate / shape`.
+#' * an `"mh"` block takes a few elementwise Newton steps on the expected
+#'   objective, each kept only if it increases the objective.
+#'
+#' So every CM step increases the expected objective, and the marginal
+#' objective never decreases (generalized EM). [cond_check_ecm()] tests this.
+#'
+#' With `accelerate = TRUE` the iterations are wrapped in SQUAREM (Varadhan and
+#' Roland, 2008). One ECM iteration is a map F. From x it takes two plain steps,
+#' F(x) and F(F(x)), and extrapolates along their differences on the
+#' unconstrained scale of each block (log or logit of the prior support), so
+#' the extrapolated point never leaves the support. The extrapolated step is
+#' kept only if the objective after it is at least that of the two plain
+#' steps; otherwise the two plain steps are kept. So the objective trace still
+#' never decreases. SQUAREM needs no derivatives.
+#'
+#' @param cm A `jaba_cond` object.
+#' @param plan A plan from [cond_plan()].
+#' @param prior `"map"` keeps the priors of the blocks, `"ml"` drops them
+#'   (truncation bounds are kept).
+#' @param n_nodes Number of Gauss–Hermite nodes per dimension (default 21 for
+#'   one dimension, 9 for two, 5 for more; a `multi_normal()` variable uses
+#'   the product grid).
+#' @param max_iter Maximum number of iterations.
+#' @param tol Stop when the objective changes by less than `tol`.
+#' @param init Starting values.
+#' @param accelerate Use SQUAREM.
+#' @param adaptive Adaptive Gauss–Hermite quadrature for a `multi_normal() |>
+#'   quadrature()` variable: each person's grid is centred at the conditional
+#'   mode with the curvature there, and the fit is rerun until the parameters
+#'   stop moving. `NULL` (default) turns it on when the covariance is estimated.
+#' @param max_phases Maximum number of adaptive phases.
+#' @param bounds Optional box constraints for the CM steps: a named list,
+#'   `list(guess = c(-9.21, 9.21))`, in the scale of the variable. ML
+#'   estimates on the boundary of the parameter space (a probability going to
+#'   0, its logit to -Inf) make EM converge sublinearly; a bound stops such an
+#'   element at the bound (GDINA keeps probabilities in [1e-4, 1 - 1e-4],
+#'   that is logits in +-9.21) and lets the others converge. `fit$at_bounds`
+#'   lists the elements that end on a bound.
+#' @param newton When elements keep drifting toward the boundary (ML with a
+#'   probability going to 0 or 1), take ECME-style steps on the observed-data
+#'   objective itself: a Newton direction in the drifting elements, then a
+#'   line search that doubles the step while the objective rises. EM only
+#'   creeps along such a direction; the line search walks down the
+#'   exponential tail in a few evaluations. Checked every 25 iterations.
+#' @param cm_steps Newton steps per CM step for a block without a closed-form
+#'   update (ordinal and nominal items, discriminations, cutpoints). One step
+#'   that raises the expected complete-data objective is a generalized EM
+#'   step and keeps EM monotone; iterating it to the CM optimum costs a full
+#'   pass over the data per step and does not cut the number of EM
+#'   iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
+#'   with the same optimum.
+#' @return A list with `values`, `objective` (the trace, one entry per
+#'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
+#'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
+#'   iterations run in all), `n_accepted` (accepted extrapolations),
+#'   `converged`, and the settings.
+#' @export
+cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes = NULL,
+                     max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,
+                     adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1) {
+  prior <- match.arg(prior)
+  if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
+  plan <- apply_bounds(plan, bounds, init)
+  setup <- keep_seed(ecm_setup(cm, plan, prior, n_nodes))
+  adaptive <- adaptive %||% (isTRUE(setup$prior_varies) && !is.null(setup$grid_z) && length(setup$disc_cols) == 0)
+  if (adaptive && length(setup$disc_cols) > 0) {
+    stop("jaba.cond: adaptive quadrature is not available when a discrete variable is enumerated with it", call. = FALSE)
+  }
+  if (adaptive && !is.null(setup$bifactor)) {
+    stop("jaba.cond: adaptive quadrature is not available for the bifactor reduction (it needs one grid shared by a person's groups)",
+      call. = FALSE)
+  }
+  adapt <- if (isTRUE(setup$joint)) adapt_setup_numeric else adapt_setup
+  if (adaptive && is.null(setup$grid_z)) {
+    stop("jaba.cond: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
+  }
+  phases <- list()
+  if (adaptive) setup <- adapt(cm, setup, init)
+  repeat {
+    fit <- ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
+    phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
+      n_steps = fit$n_steps)
+    if (!adaptive) break
+    # 適應式積分：每個人的格點移到目前的事後平均與共變數，再跑一個階段。
+    # 每個階段內單調；參數不再變動（或到 max_phases）就停
+    change <- max(abs(ecm_pack(plan[setup$params], fit$values) - ecm_pack(plan[setup$params], init)))
+    if (change < 1e-5 || length(phases) >= max_phases) break
+    setup <- adapt(cm, setup, fit$values)
+    init <- fit$values
+  }
+  fit$phases <- do.call(rbind, lapply(phases, as.data.frame))
+  fit$adaptive <- adaptive
+  fit
+}
+
+# 一個階段的 ECM（固定的節點）
+ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = TRUE, cm_steps = 1) {
+  prior <- if (setup$use_prior) "map" else "ml"
+  # 積分變數在所有節點上的值只由格點決定，整個 ECM 階段共用（一次求值所有節點）
+  if (!is.null(setup$latent) || isTRUE(setup$joint)) {
+    # 整欄堆疊（列 × 節點）要用時才建（stacked_of()），全走仿射快速路徑的模型不配置
+    setup$stack_cache <- new.env(parent = emptyenv())
+    setup$stack_init <- init
+  }
+  blocks <- plan[setup$params]
+  # 一個狀態：值、目標函數、節點權重（下一次 E 步直接用）
+  evaluate <- function(values) {
+    o <- ecm_objective(cm, setup, values)
+    list(values = values, objective = o$value, weights = o$weights)
+  }
+  # 一輪 ECM：用狀態裡的權重做 E 步，依計畫順序跑 CM 步
+  step <- function(state) {
+    values <- state$values
+    for (b in blocks) {
+      values <- switch(b$update,
+        normal = cm_normal(cm, setup, b, values, state$weights),
+        lasso = cm_lasso(cm, setup, b, values, state$weights),
+        gamma = ,
+        invgamma = cm_gamma(cm, setup, b, values, state$weights),
+        dirichlet = cm_dirichlet(cm, setup, b, values, state$weights),
+        mvnormal = cm_mvnormal(cm, setup, b, values, state$weights),
+        invwishart = ,
+        wishart = cm_mat(cm, setup, b, values, state$weights),
+        beta = cm_beta(cm, setup, b, values, state$weights),
+        cm_newton(cm, setup, b, values, state$weights, n_steps = cm_steps)
+      )
+      values <- enforce_fixed(cm, values)
+    }
+    evaluate(values)
+  }
+  toward_boundary <- character()
+  jump <- function(state, history) {
+    j <- jump_to_bounds(blocks, state, history, evaluate)
+    if (is.null(j) && newton) {
+      j <- newton_on_drift(blocks, state, history, evaluate)
+      if (!is.null(j)) toward_boundary <<- union(toward_boundary, drifting_elements(blocks, history))
+    }
+    j
+  }
+  run <- if (accelerate) {
+    ecm_squarem(evaluate(init), step, evaluate, blocks, max_iter, tol, jump)
+  } else {
+    ecm_plain(evaluate(init), step, max_iter, tol, \(v) ecm_pack(blocks, v), jump)
+  }
+  final <- run$state
+  out <- list(
+    weights = final$weights,
+    values = final$values,
+    objective = run$trace,
+    iterations = length(run$trace) - 1,
+    n_steps = run$n_steps,
+    n_accepted = run$n_accepted,
+    converged = run$converged,
+    drifting = if (run$converged) character() else drifting_elements(blocks, run$history),
+    at_bounds = elements_at_bounds(blocks, final$values),
+    toward_boundary = toward_boundary,
+    history = run$history,
+    accelerate = accelerate,
+    prior = prior,
+    setup = setup,
+    cm = cm,
+    plan = plan
+  )
+  if (isTRUE(setup$discrete)) {
+    out$posterior <- final$weights
+    colnames(out$posterior) <- setup$nodes[, 1]
+  } else if (!is.null(setup$latent)) {
+    eta <- node_values(setup, nrow(final$weights))
+    out$eap <- sapply(seq_len(dim(eta)[3]), \(j) rowSums(final$weights * eta[, , j]))
+    out$psd <- sqrt(pmax(sapply(seq_len(dim(eta)[3]), \(j) rowSums(final$weights * eta[, , j]^2)) - out$eap^2, 0))
+    out$eap <- matrix(out$eap, nrow(final$weights))
+    out$psd <- matrix(out$psd, nrow(final$weights))
+    if (ncol(out$eap) == 1) {
+      out$eap <- as.vector(out$eap)
+      out$psd <- as.vector(out$psd)
+    }
+  }
+  structure(out, class = "jaba_cond_ecm")
+}
+
+ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL) {
+  trace <- state$objective
+  converged <- FALSE
+  history <- list()
+  for (it in seq_len(max_iter)) {
+    new <- step(state)
+    trace <- c(trace, new$objective)
+    history <- c(utils::tail(history, 20), list(pack(new$values)))
+    if (!is.null(jump) && it %% 25 == 0) {
+      j <- jump(new, history)
+      if (!is.null(j)) {
+        new <- j
+        trace[length(trace)] <- new$objective
+        history <- list()
+      }
+    }
+    done <- abs(new$objective - state$objective) < tol
+    state <- new
+    if (done) {
+      converged <- TRUE
+      break
+    }
+  }
+  list(state = state, trace = trace, n_steps = length(trace) - 1, n_accepted = 0L, converged = converged,
+    history = history)
+}
+
+# SQUAREM（Varadhan 與 Roland，2008，S3 步長），照 birtRcpp 的 em_squarem() 改寫：
+# s0 是 x，s1 是 F(x)。每一輪先算 s2 = F(F(x))，在無界尺度上外插出 xa，
+# 再跑一步 F(xa)。F(xa) 的目標函數不低於 s2 才採用，否則保留兩步普通的 ECM。
+# 軌跡記的是 s1 的目標函數，所以不會下降。
+ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) {
+  s1 <- step(s0)
+  trace <- c(s0$objective, s1$objective)
+  n_steps <- 1L
+  n_accepted <- 0L
+  converged <- FALSE
+  history <- list()
+  for (it in seq_len(max_iter)) {
+    s2 <- step(s1)
+    n_steps <- n_steps + 1L
+    new_s0 <- s1
+    new_s1 <- s2
+    u0 <- ecm_pack(blocks, s0$values)
+    u1 <- ecm_pack(blocks, s1$values)
+    u2 <- ecm_pack(blocks, s2$values)
+    # 落在支撐邊界上的元素（無界尺度是 ±Inf）不外插，直接用 s2 的值
+    ok <- is.finite(u0) & is.finite(u1) & is.finite(u2)
+    d1 <- (u1 - u0)[ok]
+    d2 <- (u2 - 2 * u1 + u0)[ok]
+    if (any(ok) && sum(d2^2) > 0) {
+      alpha <- min(-sqrt(sum(d1^2) / sum(d2^2)), -1)
+      ua <- u2
+      ua[ok] <- u0[ok] - 2 * alpha * d1 + alpha^2 * d2
+      sa <- tryCatch({
+        xa <- evaluate(ecm_unpack(blocks, ua, s0$values))
+        list(x = xa, fx = step(xa))
+      }, error = function(e) NULL)
+      if (!is.null(sa)) n_steps <- n_steps + 1L
+      if (!is.null(sa) && is.finite(sa$fx$objective) && sa$fx$objective >= s2$objective) {
+        new_s0 <- sa$x
+        new_s1 <- sa$fx
+        n_accepted <- n_accepted + 1L
+      }
+    }
+    trace <- c(trace, new_s1$objective)
+    history <- c(utils::tail(history, 20), list(ecm_pack(blocks, new_s1$values)))
+    if (!is.null(jump) && it %% 25 == 0) {
+      j <- jump(new_s1, history)
+      if (!is.null(j)) {
+        new_s0 <- j
+        new_s1 <- step(j)
+        n_steps <- n_steps + 1L
+        trace[length(trace)] <- new_s1$objective
+        history <- list()
+      }
+    }
+    done <- abs(new_s1$objective - s1$objective) < tol
+    s0 <- new_s0
+    s1 <- new_s1
+    if (done) {
+      converged <- TRUE
+      break
+    }
+  }
+  list(state = s1, trace = trace, n_steps = n_steps, n_accepted = n_accepted, converged = converged,
+    history = history)
+}
+
+# 區塊的值和無界尺度向量之間的轉換（SQUAREM 與 cond_check_ecm() 共用）
+ecm_pack <- function(blocks, values) {
+  unlist(lapply(blocks, \(b) block_to_free(b, values[[b$var]])), use.names = FALSE)
+}
+
+ecm_unpack <- function(blocks, u, values) {
+  pos <- 0
+  for (b in blocks) {
+    n <- block_n_free(b)
+    values[[b$var]][] <- block_from_free(b, u[pos + seq_len(n)])
+    pos <- pos + n
+  }
+  values
+}
+
+# ---- 設定：積分變數、節點、目標函數包含哪些宣告 ---------------------------------
+
+ecm_setup <- function(cm, plan, prior, n_nodes) {
+  latent <- cm$latent$quadrature
+  enumerated <- cm$latent$sum
+  stoch <- which(vapply(cm$ir$decls, \(d) d$type == "stoch", logical(1)))
+  setup <- list(latent = NULL, params = cm$est_vars, latent_decls = integer(), weighted_decls = integer(),
+    discrete = FALSE)
+  # 好幾個變數一起積分（SEM 的 eta1、eta2），或一維常態的先驗依參數而定：聯合積分，通用的適應式格點
+  # 好幾個積分變數、enumerate() 與 quadrature() 混用、屬性矩陣（聯合離散區塊）走聯合積分
+  joint_vars <- c(latent, enumerated)
+  bf <- if (length(latent) == 2 && length(enumerated) == 0) bifactor_shape(cm, plan, latent) else NULL
+  if (!is.null(bf)) {
+    setup <- bifactor_setup(cm, plan, bf, setup, n_nodes)
+    stoch <- setdiff(stoch, bf$priors)
+    latent <- character()
+  }
+  if (length(joint_vars) > 1 && is.null(bf) ||
+    any(vapply(enumerated, \(v) plan[[v]]$update == "discrete_joint", logical(1))) ||
+    (length(latent) == 1 && plan[[latent]]$update == "normal" && !constant_normal_prior(cm, plan[[latent]]))) {
+    setup <- joint_latent_setup(cm, plan, joint_vars, setup, n_nodes)
+    stoch <- setdiff(stoch, vapply(setup$prior_list, `[[`, integer(1), "decl"))
+    latent <- character()
+    enumerated <- character()
+  }
+  if (length(enumerated) == 1) {
+    # 列舉積分（|> enumerate()）：節點是離散變數的每個值，節點的先驗權重是它的先驗
+    # （依參數而定，每次算目標函數時重算）
+    lb <- plan[[enumerated]]
+    if (lb$update != "discrete") {
+      stop(sprintf("jaba.cond: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", enumerated),
+        call. = FALSE)
+    }
+    setup$latent <- enumerated
+    setup$discrete <- TRUE
+    setup$prior_varies <- TRUE
+    setup$nodes <- matrix(lb$levels)
+    setup$latent_prior <- lb$prior_decl
+    setup$latent_children <- lb$children
+    setup$latent_decls <- vapply(lb$children, `[[`, integer(1), "decl")
+    setup$weighted_decls <- c(setup$latent_decls, lb$prior_decl)
+    setup$latent_prior_elem <- cm$elem_of_row[[lb$prior_decl]]
+    setup$params <- setdiff(cm$est_vars, enumerated)
+    stoch <- setdiff(stoch, lb$prior_decl)
+  }
+  if (length(latent) == 1 && plan[[latent]]$update == "mvnormal") {
+    # 多變量常態：先驗平均與共變數要是常數，節點是乘積 Gauss–Hermite 格點 m + A z（A A' = 共變數）
+    lb <- plan[[latent]]
+    pr <- mvn_prior(cm, lb$prior_decl, cm$values)
+    # 平均與共變數的式子有沒有讀到估計的變數（jitter_values() 不擾動矩陣，所以直接看式子）
+    prior_args <- jaba.ir::ir_dist_args(cm$ir$decls[[lb$prior_decl]])
+    reads_param <- any(unlist(lapply(prior_args, all.vars)) %in% cm$est_vars)
+    constant <- !reads_param && pr$shared && nrow(unique(pr$mean)) == 1
+    D <- lb$dim
+    if (identical(n_nodes, "stroud7")) {
+      # Stroud 7 次球徑求積（lumos_stroud7() 的同一個公式）：3 維 27 點，乘積格點 5^3 = 125 點
+      sr <- stroud7(D)
+      grid <- sr$nodes
+      logw <- log(sr$weights)
+    } else {
+      gh <- gauss_hermite(n_nodes %||% c(21, 9, 5)[min(D, 3)])
+      grid <- as.matrix(expand.grid(rep(list(gh$nodes), D)))
+      logw <- rowSums(log(as.matrix(expand.grid(rep(list(gh$weights), D)))))
+    }
+    # 格點放在起始值的先驗上：中心是平均的平均，A A' 是第一個人的共變數
+    m0 <- colMeans(pr$mean)
+    cov0 <- solve(pr$prec[[1]])
+    A <- t(chol(cov0))
+    setup$latent <- latent
+    setup$nodes <- sweep(grid %*% t(A), 2, m0, "+")
+    setup$log_prior_nodes <- logw
+    setup$grid_z <- grid
+    setup$logw <- logw
+    setup$latent_prior <- lb$prior_decl
+    setup$latent_prior_elem <- seq_len(lb$n_units)
+    if (!constant) {
+      # 先驗依參數而定（例如 Phi 要估）：格點固定，節點的先驗權重改成目前參數下的多變量常態密度
+      # 除以格點的基準密度 N(m0, cov0)。這樣邊際目標仍是同一個積分的數值近似，
+      # Phi 的 M 步（節點權重下的二階動差）就是精確的，ECM 保持單調
+      setup$prior_varies <- TRUE
+      setup$latent_prior <- lb$prior_decl
+      setup$latent_prior_elem <- seq_len(lb$n_units)
+      P0 <- solve(cov0)
+      z <- sweep(setup$nodes, 2, m0)
+      log_base <- 0.5 * as.numeric(determinant(P0)$modulus) - D / 2 * log(2 * pi) - 0.5 * rowSums((z %*% P0) * z)
+      setup$log_prior_nodes <- logw - log_base
+    }
+    setup$n_units <- lb$n_units
+    setup$unit_elems <- lb$unit_elems
+    setup$latent_children <- lb$children
+    setup$latent_decls <- vapply(lb$children, `[[`, integer(1), "decl")
+    setup$weighted_decls <- c(setup$latent_decls, lb$prior_decl)
+    setup$latent_block <- lb
+    setup$params <- setdiff(cm$est_vars, latent)
+    stoch <- setdiff(stoch, lb$prior_decl)
+  } else if (length(latent) == 1) {
+    lb <- plan[[latent]]
+    a <- decl_args(cm, lb$prior_decl, cm$values)
+    a_jit <- decl_args(cm, lb$prior_decl, jitter_values(cm, cm$values))
+    constant <- length(unique(a$mean)) == 1 && length(unique(a$sd)) == 1 &&
+      identical(a$mean, a_jit$mean) && identical(a$sd, a_jit$sd)
+    # 積分只要先驗是常態；條件分配是不是常態（PG 可以抽）不重要，次序反應的 theta 在 Gibbs 是 MH 區塊
+    normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist == "dnorm" && !cm$ir$decls[[lb$prior_decl]]$truncated
+    if (!normal_prior || !constant) {
+      stop(sprintf("jaba.cond v0.1: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
+        call. = FALSE)
+    }
+    gh <- gauss_hermite(n_nodes %||% 21)
+    setup$latent <- latent
+    setup$nodes <- matrix(a$mean[1] + a$sd[1] * gh$nodes)
+    setup$log_prior_nodes <- log(gh$weights)
+    setup$latent_children <- lb$children
+    setup$latent_decls <- vapply(lb$children, `[[`, integer(1), "decl")
+    setup$weighted_decls <- setup$latent_decls
+    setup$params <- setdiff(cm$est_vars, latent)
+    stoch <- setdiff(stoch, lb$prior_decl)
+  }
+  other <- setdiff(stoch, setup$latent_decls)
+  if (prior == "ml") {
+    targets <- vapply(cm$ir$decls[other], `[[`, character(1), "target")
+    other <- other[!targets %in% cm$est_vars]
+  }
+  setup$other_decls <- other
+  setup$use_prior <- prior == "map"
+  discrete_params <- Filter(\(v) plan[[v]]$update %in% c("discrete", "discrete_joint"), setup$params)
+  if (length(discrete_params) > 0) {
+    stop(sprintf("jaba.cond: ECM needs the discrete variable `%s` integrated out with |> enumerate()", discrete_params[1]),
+      call. = FALSE)
+  }
+  setup
+}
+
+# 標準多變量常態的 Stroud 7 次求積（3 到 6 維），移植自 lumos::lumos_stroud7()
+stroud7 <- function(d) {
+  d <- as.integer(d)
+  if (is.na(d) || !(d %in% 3:6)) {
+    stop("jaba.cond: n_nodes = \"stroud7\" needs a 3- to 6-dimensional quadrature variable", call. = FALSE)
+  }
+  parts <- function(tt) c(1 - (d - 1) * (tt - 1)^2 / (2 * tt^2) - 1 / tt^2, 3 - (d - 1) * (tt - 1) / tt - 1 / tt, 16 - 2 * d)
+  f <- function(tt) {
+    p <- parts(tt)
+    p[2]^2 - p[1] * p[3]
+  }
+  grid <- seq(1.0001, 50, length.out = 5000)
+  fv <- vapply(grid, f, numeric(1))
+  i <- which(diff(sign(fv)) != 0)[1]
+  tt <- stats::uniroot(f, grid[c(i, i + 1)], tol = 1e-15)$root
+  p <- parts(tt)
+  rr <- p[3] / p[2]
+  ss <- 2 * tt / (tt - 1)
+  w1 <- p[1] / rr / 2
+  w2 <- 1 / (2 * ss^3)
+  w3 <- 1 / tt^3 / 2^d
+  w0 <- 1 - 2 * d * w1 - 2 * d * (d - 1) * w2 - 2^d * w3
+  ax <- do.call(rbind, lapply(seq_len(d), \(ii) {
+    e <- matrix(0, 2, d)
+    e[, ii] <- c(-1, 1) * sqrt(rr)
+    e
+  }))
+  pr <- do.call(rbind, lapply(utils::combn(d, 2, simplify = FALSE), \(ij) {
+    e <- matrix(0, 4, d)
+    e[, ij] <- as.matrix(expand.grid(c(-1, 1), c(-1, 1))) * sqrt(ss)
+    e
+  }))
+  cube <- as.matrix(expand.grid(rep(list(c(-1, 1)), d))) * sqrt(tt)
+  list(nodes = unname(rbind(numeric(d), ax, pr, unname(cube))),
+    weights = c(w0, rep(w1, nrow(ax)), rep(w2, nrow(pr)), rep(w3, nrow(cube))))
+}
+
+# 標準常態的 Gauss–Hermite 節點與權重（Golub–Welsch：Hermite 多項式的 Jacobi 矩陣）
+# 一維常態先驗的平均與標準差是不是常數（擾動其他變數後也不變）
+constant_normal_prior <- function(cm, lb) {
+  a <- decl_args(cm, lb$prior_decl, cm$values)
+  a_jit <- decl_args(cm, lb$prior_decl, jitter_values(cm, cm$values))
+  length(unique(a$mean)) == 1 && length(unique(a$sd)) == 1 && identical(a$mean, a_jit$mean) &&
+    identical(a$sd, a_jit$sd)
+}
+
+# ---- 聯合積分：同一組單位（人）上的好幾個變數 ----------------------------------------
+
+# 每個積分變數的元素對到單位：一維常態的第 i 個元素是第 i 個人，多變量常態用區塊的 unit_elems。
+# 每個讀到積分變數的宣告，每一列對到一個人（讀好幾個積分變數時要是同一個人）。
+# 先驗宣告（含讀到其他積分變數的，例如 eta2 ~ normal(beta * eta1, ...)）放進 prior_list，
+# 每個節點的先驗權重是它們的對數密度總和，隨參數變動
+joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
+  parts <- list()
+  col <- 0
+  n_units <- NULL
+  unit_of <- list()
+  discrete_vars <- cm$latent$sum
+  for (v in latent) {
+    lb <- plan[[v]]
+    is_disc <- v %in% discrete_vars
+    if (is_disc && !lb$update %in% c("discrete", "discrete_joint")) {
+      stop(sprintf("jaba.cond: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", v),
+        call. = FALSE)
+    }
+    normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist %in% c("dnorm", "dmnorm") && !cm$ir$decls[[lb$prior_decl]]$truncated
+    if (!is_disc && (!(lb$update %in% c("normal", "mvnormal") || (lb$update == "mh" && normal_prior)) ||
+      length(lb$mvn_children) > 0)) {
+      stop(sprintf("jaba.cond: `%s` is marked quadrature() but is not a normal or multi_normal variable", v),
+        call. = FALSE)
+    }
+    if (lb$update == "normal" && cm$ir$decls[[lb$prior_decl]]$truncated) {
+      stop(sprintf("jaba.cond: quadrature() needs an untruncated prior for `%s`", v), call. = FALSE)
+    }
+    ue <- if (lb$update %in% c("mvnormal", "discrete_joint")) lb$unit_elems else matrix(seq_len(lb$n_elem))
+    if (!is.null(n_units) && nrow(ue) != n_units) {
+      stop("jaba.cond: variables integrated together need the same number of units (persons)", call. = FALSE)
+    }
+    n_units <- nrow(ue)
+    u <- integer(length(cm$values[[v]]))
+    u[as.vector(ue)] <- rep(seq_len(n_units), ncol(ue))
+    unit_of[[v]] <- u
+    parts[[v]] <- list(var = v, cols = col + seq_len(ncol(ue)), unit_elems = ue, discrete = is_disc,
+      levels = lb$levels, block = lb)
+    col <- col + ncol(ue)
+  }
+  # 每個宣告每一列的人
+  row_unit <- list()
+  put <- function(k, units) {
+    key <- as.character(k)
+    old <- row_unit[[key]] %||% rep(NA_integer_, cm$ir$decls[[k]]$n_rows)
+    clash <- !is.na(old) & !is.na(units) & old != units
+    if (any(clash)) {
+      stop(sprintf("jaba.cond: a row of `%s` reads different persons of the integrated variables", cm$ir$decls[[k]]$target),
+        call. = FALSE)
+    }
+    old[is.na(old)] <- units[is.na(old)]
+    row_unit[[key]] <<- old
+  }
+  priors <- integer()
+  for (v in latent) {
+    lb <- plan[[v]]
+    priors <- c(priors, lb$prior_decl)
+    put(lb$prior_decl, if (lb$update == "mvnormal") seq_len(n_units) else unit_of[[v]][cm$elem_of_row[[lb$prior_decl]]])
+    for (ch in lb$children) {
+      if (isTRUE(ch$dynamic)) stop("jaba.cond: integrated variables cannot be read through a class index", call. = FALSE)
+      e <- if (lb$update %in% c("mvnormal", "discrete_joint")) ch$unit else unit_of[[v]][ch$elem]
+      put(ch$decl, e)
+    }
+  }
+  kids <- setdiff(as.integer(names(row_unit)), priors)
+  D <- col
+  disc_cols <- unlist(lapply(Filter(\(p) p$discrete, parts), `[[`, "cols"))
+  cont_cols <- setdiff(seq_len(D), disc_cols)
+  if (identical(n_nodes, "stroud7")) {
+    stop("jaba.cond: n_nodes = \"stroud7\" is available for one multi_normal() |> quadrature() variable", call. = FALSE)
+  }
+  gh <- gauss_hermite(n_nodes %||% c(21, 9, 5)[min(max(length(cont_cols), 1), 3)])
+  setup$joint <- TRUE
+  setup$latent <- latent
+  setup$parts <- parts
+  setup$n_units <- n_units
+  setup$row_unit <- row_unit
+  setup$prior_list <- lapply(priors, \(k) list(decl = k, unit = row_unit[[as.character(k)]]))
+  setup$latent_children <- lapply(kids, \(k) list(decl = k, elem = row_unit[[as.character(k)]]))
+  setup$latent_decls <- kids
+  setup$weighted_decls <- c(kids, priors)
+  # 格點：連續的維度是標準 Gauss–Hermite z，離散的維度是各個值。連續部分的權重是 GH 權重
+  axes <- vector("list", D)
+  wax <- vector("list", D)
+  for (p in parts) for (j in seq_along(p$cols)) {
+    axes[[p$cols[j]]] <- if (p$discrete) p$levels else gh$nodes
+    wax[[p$cols[j]]] <- if (p$discrete) rep(1, length(p$levels)) else gh$weights
+  }
+  setup$grid_z <- as.matrix(expand.grid(axes))
+  setup$logw <- rowSums(log(as.matrix(expand.grid(wax))))
+  setup$nodes <- setup$grid_z
+  setup$disc_cols <- disc_cols
+  setup$cont_cols <- cont_cols
+  setup$prior_varies <- TRUE
+  setup$params <- setdiff(cm$est_vars, latent)
+  fixed_joint_nodes(cm, setup)
+}
+
+# 不做適應時的固定節點：連續部分放在起始值的先驗上（一維常態：平均與標準差的平均，
+# 多變量常態：第一個人的平均與共變數），節點先驗權重 = GH 權重 − 基準密度（先驗宣告另外加）
+fixed_joint_nodes <- function(cm, setup) {
+  X <- setup$grid_z
+  log_base <- numeric(nrow(X))
+  for (p in setup$parts) {
+    if (p$discrete) next
+    lb <- p$block
+    Z <- X[, p$cols, drop = FALSE]
+    if (lb$update == "mvnormal") {
+      pr <- mvn_prior(cm, lb$prior_decl, cm$values)
+      m0 <- pr$mean[1, ]
+      A <- t(chol(solve(pr$prec[[1]])))
+    } else {
+      a <- decl_args(cm, lb$prior_decl, cm$values)
+      m0 <- mean(a$mean)
+      A <- matrix(mean(a$sd))
+    }
+    X[, p$cols] <- sweep(Z %*% t(A), 2, m0, "+")
+    log_base <- log_base - sum(log(diag(A))) - ncol(Z) / 2 * log(2 * pi) - 0.5 * rowSums(Z^2)
+  }
+  n <- setup$n_units
+  setup$node_array <- array(rep(X, each = n), c(n, nrow(X), ncol(X)))
+  setup$log_prior_nodes <- setup$logw - log_base
+  setup
+}
+
+# 每個人的對數聯合密度（子宣告加先驗宣告，依人加總）
+unit_logjoint <- function(cm, setup, values) {
+  n <- setup$n_units
+  out <- numeric(n)
+  for (ch in c(setup$latent_children, lapply(setup$prior_list, \(p) list(decl = p$decl, elem = p$unit)))) {
+    rows <- !is.na(ch$elem)
+    out <- out + sum_by(decl_loglik(cm, ch$decl, values)[rows], ch$elem[rows], n)
+  }
+  out
+}
+
+# 聯合積分變數的值（人 × 維度）
+get_joint <- function(setup, values) {
+  X <- matrix(0, setup$n_units, length(unlist(lapply(setup$parts, `[[`, "cols"))))
+  for (p in setup$parts) X[, p$cols] <- matrix(values[[p$var]][as.vector(p$unit_elems)], setup$n_units)
+  X
+}
+
+set_joint <- function(setup, values, X) {
+  for (p in setup$parts) values[[p$var]][as.vector(p$unit_elems)] <- as.vector(X[, p$cols, drop = FALSE])
+  values
+}
+
+# 通用的適應式積分：每個人的條件眾數用數值牛頓法（梯度與 Hessian 用中央差分，所有人一起算），
+# 曲率取眾數的負 Hessian。和 adapt_setup() 一樣把格點放成 mu_i + A_i z
+adapt_setup_numeric <- function(cm, setup, values, max_newton = 50, h = 1e-3) {
+  X <- get_joint(setup, values)
+  n <- nrow(X)
+  D <- ncol(X)
+  f <- function(X) unit_logjoint(cm, setup, set_joint(setup, values, X))
+  derivs <- function(X) {
+    f0 <- f(X)
+    g <- matrix(0, n, D)
+    H <- array(0, c(n, D, D))
+    fp <- fm <- matrix(0, n, D)
+    for (j in seq_len(D)) {
+      E <- matrix(0, n, D)
+      E[, j] <- h
+      fp[, j] <- f(X + E)
+      fm[, j] <- f(X - E)
+      g[, j] <- (fp[, j] - fm[, j]) / (2 * h)
+      H[, j, j] <- (fp[, j] - 2 * f0 + fm[, j]) / h^2
+    }
+    for (j in seq_len(D)) for (k in seq_len(D)) {
+      if (k <= j) next
+      E <- matrix(0, n, D)
+      E[, j] <- h
+      E[, k] <- h
+      F <- matrix(0, n, D)
+      F[, j] <- h
+      F[, k] <- -h
+      H[, j, k] <- H[, k, j] <- (f(X + E) - f(X + F) - f(X - F) + f(X - E)) / (4 * h^2)
+    }
+    list(f = f0, g = g, H = H)
+  }
+  neg_hess <- function(H, i) {
+    M <- -matrix(H[i, , ], D)
+    M <- (M + t(M)) / 2
+    ev <- eigen(M, symmetric = TRUE)
+    ev$vectors %*% diag(pmax(ev$values, 1e-6), D) %*% t(ev$vectors)
+  }
+  for (it in seq_len(max_newton)) {
+    d <- derivs(X)
+    step <- t(vapply(seq_len(n), \(i) solve(neg_hess(d$H, i), d$g[i, ]), numeric(D)))
+    step <- matrix(step, n)
+    # 每個人各自做步長減半，只接受不下降的步
+    todo <- rep(TRUE, n)
+    for (halving in 1:30) {
+      Xn <- X
+      Xn[todo, ] <- X[todo, ] + step[todo, ]
+      fn <- f(Xn)
+      ok <- todo & is.finite(fn) & fn >= d$f - 1e-12
+      X[ok, ] <- Xn[ok, ]
+      todo <- todo & !ok
+      if (!any(todo)) break
+      step[todo, ] <- step[todo, ] / 2
+    }
+    if (max(abs(step)) < 1e-8) break
+  }
+  d <- derivs(X)
+  Z <- setup$grid_z
+  Q <- nrow(Z)
+  arr <- array(0, c(n, Q, D))
+  log_base <- matrix(0, n, Q)
+  for (i in seq_len(n)) {
+    A <- t(chol(solve(neg_hess(d$H, i))))
+    arr[i, , ] <- sweep(Z %*% t(A), 2, X[i, ], "+")
+    log_base[i, ] <- -sum(log(diag(A))) - D / 2 * log(2 * pi) - 0.5 * rowSums(Z^2)
+  }
+  setup$node_array <- arr
+  setup$log_prior_nodes <- sweep(-log_base, 2, setup$logw, "+")
+  setup
+}
+
+gauss_hermite <- function(n) {
+  off <- sqrt(seq_len(n - 1))
+  jacobi <- matrix(0, n, n)
+  jacobi[cbind(1:(n - 1), 2:n)] <- off
+  jacobi[cbind(2:n, 1:(n - 1))] <- off
+  eig <- eigen(jacobi, symmetric = TRUE)
+  ord <- order(eig$values)
+  list(nodes = eig$values[ord], weights = eig$vectors[1, ord]^2)
+}
+
+# 每個人在每個節點的對數概似（積分變數各元素 × 節點）
+node_loglik <- function(cm, setup, values) {
+  n <- latent_n(setup, values)
+  if (affine_available(setup)) {
+    # 仿射快速路徑（R/affine.R），不適用的子宣告逐一退回整欄求值或逐節點迴圈
+    out <- matrix(0, n, nrow(setup$nodes))
+    for (ch in setup$latent_children) {
+      ll <- affine_loglik(cm, setup, ch$decl, values, ch$elem)
+      if (is.null(ll)) ll <- child_loglik_nodes(cm, setup, ch, values, n)
+      out <- out + ll
+    }
+    return(out)
+  }
+  if (!is.null(stacked_of(setup))) {
+    out <- matrix(0, n, nrow(setup$nodes))
+    for (ch in setup$latent_children) {
+      ll <- decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
+      if (is.null(ll)) {
+        out <- NULL
+        break
+      }
+      rows <- !is.na(ch$elem)
+      out <- out + sum_by_nodes(ll[rows, , drop = FALSE], ch$elem[rows], n)
+    }
+    if (!is.null(out)) return(out)
+  }
+  out <- matrix(0, n, nrow(setup$nodes))
+  for (q in seq_len(nrow(setup$nodes))) {
+    values <- set_node(setup, values, q)
+    for (ch in setup$latent_children) {
+      rows <- !is.na(ch$elem)
+      ll <- decl_loglik(cm, ch$decl, values)[rows]
+      out[, q] <- out[, q] + sum_by(ll, ch$elem[rows], n)
+    }
+  }
+  out
+}
+
+# 一個子宣告的單位 × 節點對數概似（整欄求值，不行時逐節點）
+child_loglik_nodes <- function(cm, setup, ch, values, n) {
+  rows <- !is.na(ch$elem)
+  if (!is.null(stacked_of(setup))) {
+    ll <- decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
+    if (!is.null(ll)) return(sum_by_nodes(ll[rows, , drop = FALSE], ch$elem[rows], n))
+  }
+  out <- matrix(0, n, nrow(setup$nodes))
+  for (q in seq_len(nrow(setup$nodes))) {
+    vq <- set_node(setup, values, q)
+    out[, q] <- sum_by(decl_loglik(cm, ch$decl, vq)[rows], ch$elem[rows], n)
+  }
+  out
+}
+
+# 積分變數設成第 q 個節點（每個元素或每個單位都設成同一個節點）。setup$nodes 是節點 × 維度
+set_node <- function(setup, values, q) {
+  if (isTRUE(setup$joint)) return(set_joint(setup, values, matrix(setup$node_array[, q, ], setup$n_units)))
+  if (!is.null(setup$node_array)) {
+    values[[setup$latent]][as.vector(setup$unit_elems)] <- as.vector(setup$node_array[, q, ])
+  } else if (is.null(setup$unit_elems)) {
+    values[[setup$latent]][] <- setup$nodes[q, 1]
+  } else {
+    values[[setup$latent]][as.vector(setup$unit_elems)] <- rep(setup$nodes[q, ], each = setup$n_units)
+  }
+  values
+}
+
+# 每個人在每個節點的積分變數值（人 × 節點 × 維度）
+node_values <- function(setup, n) {
+  if (!is.null(setup$node_array)) return(setup$node_array)
+  array(rep(setup$nodes, each = n), c(n, nrow(setup$nodes), ncol(setup$nodes)))
+}
+
+# 適應式積分（Pinheiro 與 Bates 1995 的作法）：每個人的格點改成 mu_i + A_i z，
+# mu_i 是目前參數下積分變數的條件眾數，A_i A_i' 是那裡負 Hessian 的反矩陣。
+# 眾數用多變量常態區塊的條件分配迭代（logit 用 Pólya–Gamma 期望，是單調的 MM 步），
+# 曲率用真正的 Hessian（logit：size p (1 - p)）。節點的先驗權重改成先驗密度除以 N(mu_i, S_i)
+adapt_setup <- function(cm, setup, values, max_newton = 100) {
+  lb <- setup$latent_block
+  U <- lb$unit_elems
+  D <- lb$dim
+  n <- lb$n_units
+  decl_names <- vapply(lb$children, \(ch) as.character(ch$decl), "")
+  solve_units <- function(part) t(vapply(seq_len(n), \(i) solve(part$Q[, , i], part$num[i, ]), numeric(D)))
+  for (it in seq_len(max_newton)) {
+    aug <- stats::setNames(lapply(lb$children, \(ch) expected_aug(cm, ch$decl, values)), decl_names)
+    x <- matrix(solve_units(mvn_conditional(cm, lb, values, aug, with_prior = TRUE)), n)
+    change <- max(abs(x - matrix(values[[lb$var]][as.vector(U)], n)))
+    values[[lb$var]][as.vector(U)] <- as.vector(x)
+    if (change < 1e-8) break
+  }
+  curv <- stats::setNames(lapply(lb$children, \(ch) {
+    fam <- cm$families[[ch$decl]]
+    if (fam$type != "logit") return(expected_aug(cm, ch$decl, values))
+    p <- stats::plogis(eval_decl(cm, ch$decl, fam$eta, values))
+    eval_decl(cm, ch$decl, fam$size, values) * p * (1 - p)
+  }), decl_names)
+  part <- mvn_conditional(cm, lb, values, curv, with_prior = TRUE)
+  Z <- setup$grid_z
+  Q <- nrow(Z)
+  arr <- array(0, c(n, Q, D))
+  log_base <- matrix(0, n, Q)
+  for (i in seq_len(n)) {
+    A <- t(chol(solve(part$Q[, , i])))
+    arr[i, , ] <- sweep(Z %*% t(A), 2, x[i, ], "+")
+    # N(mu_i, S_i) 在 mu_i + A z 的對數密度：-log|A| - D/2 log(2 pi) - z'z / 2
+    log_base[i, ] <- -sum(log(diag(A))) - D / 2 * log(2 * pi) - 0.5 * rowSums(Z^2)
+  }
+  setup$node_array <- arr
+  setup$log_prior_nodes <- sweep(-log_base, 2, setup$logw, "+")
+  setup$prior_varies <- TRUE
+  setup
+}
+
+# 積分變數每個單位的事後平均（單位 × 維度）
+latent_posterior_mean <- function(setup, weights) {
+  eta <- node_values(setup, nrow(weights))
+  matrix(vapply(seq_len(dim(eta)[3]), \(j) rowSums(weights * eta[, , j]), numeric(nrow(weights))), nrow(weights))
+}
+
+latent_n <- function(setup, values) setup$n_units %||% length(values[[setup$latent]])
+
+# 離散積分變數每個元素在每個值的對數先驗（元素 × 值）
+latent_log_prior <- function(cm, setup, values) {
+  if (isTRUE(setup$joint)) {
+    if (!is.null(stacked_of(setup))) {
+      out <- matrix(0, setup$n_units, nrow(setup$grid_z))
+      for (p in setup$prior_list) {
+        ll <- decl_loglik_nodes(cm, setup, p$decl, values, stacked_of(setup))
+        if (is.null(ll)) {
+          out <- NULL
+          break
+        }
+        rows <- !is.na(p$unit)
+        out <- out + sum_by_nodes(ll[rows, , drop = FALSE], p$unit[rows], setup$n_units)
+      }
+      if (!is.null(out)) return(out)
+    }
+    out <- matrix(0, setup$n_units, nrow(setup$grid_z))
+    for (q in seq_len(ncol(out))) {
+      vq <- set_node(setup, values, q)
+      for (p in setup$prior_list) {
+        rows <- !is.na(p$unit)
+        out[, q] <- out[, q] + sum_by(decl_loglik(cm, p$decl, vq)[rows], p$unit[rows], setup$n_units)
+      }
+    }
+    return(out)
+  }
+  k <- setup$latent_prior
+  e <- setup$latent_prior_elem
+  out <- matrix(0, latent_n(setup, values), nrow(setup$nodes))
+  for (q in seq_len(nrow(setup$nodes))) {
+    values <- set_node(setup, values, q)
+    out[e, q] <- decl_loglik(cm, k, values)
+  }
+  out
+}
+
+# 邊際目標函數與節點權重
+ecm_objective <- function(cm, setup, values) {
+  other <- sum(vapply(setup$other_decls, \(k) sum(decl_loglik(cm, k, values)), numeric(1)))
+  # ordered()：不遞增的切點在參數空間外
+  for (v in names(cm$ordered)) {
+    other <- other + sum(order_penalty(cm, list(var = v, n_elem = length(values[[v]])), values[[v]]))
+  }
+  if (is.null(setup$latent)) return(list(value = other, weights = NULL))
+  joint <- node_loglik(cm, setup, values)
+  if (!is.null(setup$bifactor)) return(bifactor_reduce(setup, joint, other))
+  if (isTRUE(setup$prior_varies)) joint <- joint + latent_log_prior(cm, setup, values)
+  if (is.matrix(setup$log_prior_nodes)) {
+    joint <- joint + setup$log_prior_nodes
+  } else if (!is.null(setup$log_prior_nodes)) {
+    joint <- sweep(joint, 2, setup$log_prior_nodes, "+")
+  }
+  top <- apply(joint, 1, max)
+  log_marginal <- top + log(rowSums(exp(joint - top)))
+  weights <- exp(joint - log_marginal)
+  list(value = sum(log_marginal) + other, weights = weights)
+}
+
+# ---- CM 步：常態區塊 ------------------------------------------------------------
+
+pg_mean <- function(size, eta) {
+  out <- size * tanh(eta / 2) / (2 * eta)
+  small <- abs(eta) < 1e-6
+  if (any(small)) out[small] <- (size / 4 + 0 * eta)[small]
+  out
+}
+
+probit_latent_mean <- function(y, eta) {
+  ratio_pos <- exp(stats::dnorm(eta, log = TRUE) - stats::pnorm(eta, log.p = TRUE))
+  ratio_neg <- exp(stats::dnorm(eta, log = TRUE) - stats::pnorm(-eta, log.p = TRUE))
+  ifelse(y > 0.5, eta + ratio_pos, eta - ratio_neg)
+}
+
+# 擴充變數在目前值的期望值（logit：PG 平均，probit：截斷常態平均）
+expected_aug <- function(cm, k, values) {
+  fam <- cm$families[[k]]
+  eta <- eval_decl(cm, k, fam$eta, values)
+  if (fam$type == "logit") return(pg_mean(eval_decl(cm, k, fam$size, values), eta))
+  if (fam$type == "probit") return(probit_latent_mean(decl_target(cm, k, values), eta))
+  NULL
+}
+
+# 子宣告每一列讀的積分變數元素（離散積分變數的先驗宣告：每列定義的元素）
+latent_elem <- function(setup, k) {
+  if (isTRUE(setup$joint)) return(setup$row_unit[[as.character(k)]])
+  if (isTRUE(setup$prior_varies) && k == setup$latent_prior) return(setup$latent_prior_elem)
+  ch <- Filter(\(c) c$decl == k, setup$latent_children)
+  ch[[1]]$elem
+}
+
+expected_prior_normal_part <- function(cm, setup, b, values, weights) {
+  k <- b$prior_decl
+  e <- cm$elem_of_row[[k]]
+  rows <- latent_elem(setup, k)
+  if (anyNA(rows)) stop(sprintf("jaba.cond: every row of the prior of `%s` must read the enumerated variable", b$var), call. = FALSE)
+  prec <- numeric(b$n_elem)
+  num <- numeric(b$n_elem)
+  for (q in seq_len(nrow(setup$nodes))) {
+    a <- decl_args(cm, k, set_node(setup, values, q))
+    w <- weights[rows, q]
+    prec <- prec + sum_by(w / a$sd^2, e, b$n_elem)
+    num <- num + sum_by(w * a$mean / a$sd^2, e, b$n_elem)
+  }
+  list(prec = prec, num = num)
+}
+
+# 貝氏 lasso 的 CM 步（MAP）：子宣告給出期望目標的二次下界 -prec x^2 / 2 + num x（PG 與 probit 是 EM 的
+# 下界，常態是精確的），加上 Laplace 先驗 -|x - mu| / s，逐元素的精確最大值是軟門檻
+# x = mu + S(num / prec - mu, 1 / (s prec))。下界在目前值相切，所以目標不會下降。ML 時不用先驗，同 cm_normal()
+cm_lasso <- function(cm, setup, b, values, weights) {
+  if (!setup$use_prior) return(cm_normal(cm, setup, b, values, weights, with_prior = FALSE))
+  part <- cm_normal(cm, setup, b, values, weights, with_prior = FALSE, part_only = TRUE)
+  la <- laplace_args(cm, b, values)
+  z <- part$num / part$prec - la$mu
+  x <- la$mu + sign(z) * pmax(abs(z) - 1 / (la$s * part$prec), 0)
+  x <- ifelse(is.finite(x) & part$prec > 0, x, values[[b$var]])
+  values[[b$var]][] <- x
+  values
+}
+
+cm_normal <- function(cm, setup, b, values, weights, with_prior = setup$use_prior, part_only = FALSE) {
+  part <- if (b$prior_decl %in% setup$weighted_decls) {
+    # 先驗讀到積分變數（EMVS：lam ~ normal(0, sqrt(gam v1 + (1 - gam) v0))，gam 列舉）：先驗是模型的一部分，
+    # ML 也要算，而且對節點取期望，精確度是 E[1 / sd^2]
+    expected_prior_normal_part(cm, setup, b, values, weights)
+  } else if (with_prior) {
+    prior_normal_part(cm, b, values)
+  } else {
+    list(prec = numeric(b$n_elem), num = numeric(b$n_elem))
+  }
+  for (child in b$children) {
+    on_latent <- child$decl %in% setup$weighted_decls
+    if (on_latent) {
+      p <- child_normal_part_affine(cm, setup, b, child, values, weights)
+      if (!is.null(p)) {
+        part$prec <- part$prec + p$prec
+        part$num <- part$num + p$num
+        next
+      }
+    }
+    if (on_latent && !is.null(stacked_of(setup)) && !isTRUE(child$dynamic)) {
+      p <- child_normal_part_nodes(cm, setup, b, child, values, weights)
+      if (!is.null(p)) {
+        part$prec <- part$prec + p$prec
+        part$num <- part$num + p$num
+        next
+      }
+    }
+    n_q <- if (on_latent) nrow(setup$nodes) else 1
+    for (q in seq_len(n_q)) {
+      values_q <- values
+      w <- 1
+      if (on_latent) {
+        values_q <- set_node(setup, values_q, q)
+        w <- weights[latent_elem(setup, child$decl), q]
+      }
+      aug <- expected_aug(cm, child$decl, values_q)
+      p <- child_normal_part(cm, b, child, values_q, aug, weight = w)
+      part$prec <- part$prec + p$prec
+      part$num <- part$num + p$num
+    }
+  }
+  # multi_normal 子宣告（平均讀到這個區塊）：平均在積分變數上是線性的，期望貢獻只要事後平均
+  part <- add_mvn_mean_parts(cm, b, values, part, part_fun = \(child) {
+    z <- if (child$decl %in% setup$weighted_decls) latent_posterior_mean(setup, weights) else NULL
+    if (is.null(z)) mvn_mean_part(cm, b, child, values) else mvn_mean_part(cm, b, child, values, z = z)
+  })
+  if (part_only) return(part)
+  if (!is.null(part$Q)) {
+    x <- tryCatch(solve(part$Q, part$num), error = function(e) values[[b$var]])
+    values[[b$var]][] <- x
+    return(values)
+  }
+  x <- part$num / part$prec
+  x <- pmin(pmax(x, b$support[1]), b$support[2])
+  # 資料沒有提供資訊的元素（例如 a = 0 時的 b）保留原值，目標函數不會因此下降
+  x <- ifelse(is.finite(x) & part$prec > 0, x, values[[b$var]])
+  values[[b$var]][] <- x
+  values
+}
+
+# ---- CM 步：精確度區塊（Gamma 共軛，期望目標的精確最大值）-------------------------
+
+# 期望目標在 x 上是 (shape - 1) log x - rate x（map）或 shape log x - rate x（ml），
+# 子宣告的 shape、rate 用節點權重取期望。眾數是 (shape - 1) / rate 或 shape / rate
+cm_gamma <- function(cm, setup, b, values, weights) {
+  part <- if (setup$use_prior) prior_gamma_part(cm, b, values) else list(shape = numeric(b$n_elem), rate = numeric(b$n_elem))
+  for (child in b$children) {
+    on_latent <- child$decl %in% setup$weighted_decls
+    n_q <- if (on_latent) nrow(setup$nodes) else 1
+    for (q in seq_len(n_q)) {
+      values_q <- values
+      w <- 1
+      if (on_latent) {
+        values_q <- set_node(setup, values_q, q)
+        w <- weights[latent_elem(setup, child$decl), q]
+      }
+      p <- child_gamma_part(cm, b, child, values_q, weight = w)
+      part$shape <- part$shape + p$shape
+      part$rate <- part$rate + p$rate
+    }
+  }
+  # gamma：x 的期望目標是 (shape - 1) log x - rate x（ml 時 shape log x - rate x）
+  # invgamma：-(shape + 1) log x - rate / x（ml 時 -shape log x - rate / x）
+  prior_term <- if (setup$use_prior) 1 else 0
+  x <- if (b$update == "gamma") (part$shape - prior_term) / part$rate else part$rate / (part$shape + prior_term)
+  # 眾數不在 (0, Inf) 內（資料太少）時保留原值，目標函數不會因此下降
+  x <- ifelse(is.finite(x) & x > 0, x, values[[b$var]])
+  values[[b$var]][] <- x
+  values
+}
+
+# ---- CM 步：Dirichlet 與 Beta 區塊（期望目標的精確最大值）-------------------------
+
+# 子宣告的期望部分：積分變數的子宣告（含離散積分變數的先驗）在每個節點算一次，乘上節點權重
+expected_parts <- function(cm, setup, b, values, weights, part_fun) {
+  total <- NULL
+  for (child in b$children) {
+    on_latent <- child$decl %in% setup$weighted_decls
+    n_q <- if (on_latent) nrow(setup$nodes) else 1
+    for (q in seq_len(n_q)) {
+      values_q <- values
+      w <- 1
+      if (on_latent) {
+        values_q <- set_node(setup, values_q, q)
+        w <- weights[latent_elem(setup, child$decl), q]
+      }
+      p <- part_fun(cm, b, child, values_q, weight = w)
+      total <- if (is.null(total)) p else Map(`+`, total, p)
+    }
+  }
+  total
+}
+
+# Dirichlet：期望目標是 Σ (alpha_k - 1 + n_k) log w_k（ml 時 Σ n_k log w_k），眾數 w_k ∝ 分子
+cm_dirichlet <- function(cm, setup, b, values, weights) {
+  counts <- expected_parts(cm, setup, b, values, weights, \(cm, b, child, values, weight) {
+    list(n = child_dirichlet_part(cm, b, child, values, weight))
+  })$n
+  num <- counts + if (setup$use_prior) ddirch_alpha(cm, b$prior_decl, values) - 1 else 0
+  num <- pmax(num, 0)
+  if (sum(num) > 0) values[[b$var]][] <- num / sum(num)
+  values
+}
+
+# Beta：期望目標是 (a - 1 + s) log p + (b - 1 + f) log(1 - p)（ml 時不含先驗），眾數是 (a - 1 + s) / (a + b - 2 + s + f)
+cm_beta <- function(cm, setup, b, values, weights) {
+  part <- expected_parts(cm, setup, b, values, weights, child_beta_part)
+  if (setup$use_prior) {
+    pr <- prior_beta_part(cm, b, values)
+    part$a <- part$a + pr$a - 1
+    part$b <- part$b + pr$b - 1
+  }
+  x <- part$a / (part$a + part$b)
+  x <- ifelse(is.finite(x), pmin(pmax(x, 0), 1), values[[b$var]])
+  values[[b$var]][] <- x
+  values
+}
+
+# ---- CM 步：多變量常態與共變數矩陣 ------------------------------------------------
+
+# 多變量常態參數（沒有積分時的事後眾數）：和 cm_normal() 同樣的二次下界，每個單位解 Q x = b
+cm_mvnormal <- function(cm, setup, b, values, weights) {
+  parts <- function(child) {
+    on_latent <- child$decl %in% setup$weighted_decls
+    n_q <- if (on_latent) nrow(setup$nodes) else 1
+    total <- NULL
+    for (q in seq_len(n_q)) {
+      values_q <- values
+      w <- 1
+      if (on_latent) {
+        values_q <- set_node(setup, values_q, q)
+        w <- weights[latent_elem(setup, child$decl), q]
+      }
+      p <- child_mvn_part(cm, b, child, values_q, expected_aug(cm, child$decl, values_q), weight = w)
+      total <- if (is.null(total)) p else list(Q = total$Q + p$Q, num = total$num + p$num)
+    }
+    total
+  }
+  part <- mvn_conditional(cm, b, values, NULL, with_prior = setup$use_prior, part_fun = parts)
+  x <- t(vapply(seq_len(b$n_units), \(i) {
+    out <- tryCatch(solve(part$Q[, , i], part$num[i, ]), error = function(e) rep(NA_real_, b$dim))
+    if (any(!is.finite(out))) values[[b$var]][b$unit_elems[i, ]] else out
+  }, numeric(b$dim)))
+  values[[b$var]][as.vector(b$unit_elems)] <- as.vector(matrix(x, b$n_units))
+  values
+}
+
+# 共變數矩陣的眾數。逆 Wishart：scale / (df + p + 1)（ml：S / n）。
+# Wishart（精確度）：(df - p - 1) scale（ml：n S^-1）
+# 積分變數的先驗宣告是子宣告時（ECM 估 Phi），S 與 n 用節點權重取期望
+cm_mat <- function(cm, setup, b, values, weights) {
+  part <- expected_parts(cm, setup, b, values, weights, child_mat_part)
+  S <- part$S
+  n <- part$n
+  a <- mat_prior(cm, b$prior_decl, values)
+  p <- b$dim
+  x <- if (b$update == "invwishart") {
+    if (setup$use_prior) (a$scale + S) / (a$df + n + p + 1) else S / n
+  } else {
+    if (setup$use_prior) (a$df + n - p - 1) * solve(solve(a$scale) + S) else n * solve(S)
+  }
+  ok <- all(is.finite(x)) && all(eigen(x, symmetric = TRUE, only.values = TRUE)$values > 0)
+  if (ok) values[[b$var]][] <- x
+  values
+}
+
+# ---- CM 步：其他區塊（逐元素牛頓法，只接受上升的步） -------------------------------
+
+# 區塊每個元素的期望目標（積分變數的子宣告用節點權重平均）
+expected_block_target <- function(cm, setup, b, values, weights) {
+  out <- order_penalty(cm, b, values[[b$var]])
+  if (setup$use_prior) {
+    e <- cm$elem_of_row[[b$prior_decl]]
+    out[e] <- out[e] + decl_loglik(cm, b$prior_decl, values)
+  }
+  for (child in b$children) {
+    if (child$decl %in% setup$weighted_decls && !isTRUE(child$dynamic)) {
+      ch <- child_at(cm, child, values)
+      rows <- !is.na(ch$elem)
+      wl <- affine_loglik(cm, setup, child$decl, values, latent_elem(setup, child$decl), W = weights)
+      if (!is.null(wl)) {
+        out <- out + sum_by(wl[rows], ch$elem[rows], b$n_elem)
+        next
+      }
+    }
+    if (child$decl %in% setup$weighted_decls) {
+      for (q in seq_len(nrow(setup$nodes))) {
+        values_q <- values
+        values_q <- set_node(setup, values_q, q)
+        ch <- child_at(cm, child, values_q)
+        rows <- !is.na(ch$elem)
+        le <- latent_elem(setup, child$decl)[rows]
+        ll <- decl_loglik(cm, child$decl, values_q)[rows]
+        out <- out + sum_by(weights[le, q] * ll, ch$elem[rows], b$n_elem)
+      }
+    } else {
+      ch <- child_at(cm, child, values)
+      rows <- !is.na(ch$elem)
+      ll <- decl_loglik(cm, child$decl, values)[rows]
+      out <- out + sum_by(ll, ch$elem[rows], b$n_elem)
+    }
+  }
+  out
+}
+
+cm_newton <- function(cm, setup, b, values, weights, n_steps = 10, h = 1e-4) {
+  if (!is.null(b$unit)) return(cm_newton_unit(cm, setup, b, values, weights, min(n_steps, 3), h))
+  f <- function(u) {
+    values[[b$var]][] <- from_free(u, b$support)
+    expected_block_target(cm, setup, b, values, weights)
+  }
+  u <- to_free(values[[b$var]], b$support)
+  f0 <- f(u)
+  for (s in seq_len(n_steps)) {
+    f_plus <- f(u + h)
+    f_minus <- f(u - h)
+    grad <- (f_plus - f_minus) / (2 * h)
+    hess <- (f_plus - 2 * f0 + f_minus) / h^2
+    step <- ifelse(hess < 0, -grad / hess, 0.1 * sign(grad)) * (b$free %||% 1)
+    step[!is.finite(step)] <- 0
+    for (halving in 1:20) {
+      f_new <- f(u + step)
+      better <- is.finite(f_new) & f_new >= f0
+      u[better] <- u[better] + step[better]
+      f0[better] <- f_new[better]
+      step[better] <- 0
+      if (all(step == 0)) break
+      step <- step / 2
+    }
+  }
+  values[[b$var]][] <- from_free(u, b$support)
+  values
+}
+
+#' @export
+print.jaba_cond_ecm <- function(x, ...) {
+  cat(sprintf("jaba.cond ECM (%s): %d iterations, converged = %s, objective = %.6f\n",
+    x$prior, x$iterations, x$converged, utils::tail(x$objective, 1)))
+  if (isTRUE(x$accelerate)) {
+    cat(sprintf("SQUAREM: %d ECM steps, %d of %d extrapolations accepted\n",
+      x$n_steps, x$n_accepted, x$iterations - 1L))
+  }
+  if (length(x$drifting) > 0) {
+    cat(sprintf("Still moving at a steady pace: %s\n", paste(utils::head(x$drifting, 8), collapse = ", ")))
+    cat("The ML estimate is probably on the boundary: use a weak prior (prior = \"map\"),\n")
+    cat("or bound it (bounds = list(<variable> = c(lower, upper))) so the other parameters converge.\n")
+  }
+  if (length(x$at_bounds) > 0) {
+    cat(sprintf("On a bound: %s\n", paste(utils::head(x$at_bounds, 8), collapse = ", ")))
+  }
+  tb <- setdiff(x$toward_boundary, x$at_bounds)
+  if (length(tb) > 0) {
+    cat(sprintf("Moved toward the boundary by line search (ML at infinity): %s\n", paste(utils::head(tb, 8), collapse = ", ")))
+  }
+  invisible(x)
+}
+
+
+# 沒收斂時，最後 20 次迭代在無界尺度上一直往同一方向移動、而且步伐沒有等比縮小的元素。
+# 線性收斂時步伐會等比縮小。步伐幾乎不縮小，通常是 ML 解落在邊界（例如某題的猜測機率趨近 0），
+# EM 在邊界附近是次線性收斂，加一個弱先驗（prior = "map"）就會離開邊界
+drifting_elements <- function(blocks, history) {
+  if (length(history) < 21) return(character())
+  U <- do.call(cbind, history)
+  steps <- U[, -1, drop = FALSE] - U[, -ncol(U), drop = FALSE]
+  monotone <- apply(steps, 1, \(x) all(x > 0) || all(x < 0))
+  first <- abs(rowSums(steps[, 1:10, drop = FALSE]))
+  last <- abs(rowSums(steps[, 11:20, drop = FALSE]))
+  total <- first + last
+  keep <- monotone & last >= 0.8 * first & total >= 0.1 * max(total) & total > 1e-6 & is.finite(total)
+  nm <- unlist(lapply(blocks, \(b) elem_names(b$var, block_n_free(b))))
+  unname(nm[keep][order(-total[keep])])
+}
+
+
+# bounds：使用者給的盒狀限制，和區塊原本的支撐取交集（CM 步本來就依支撐夾值）
+apply_bounds <- function(plan, bounds, values) {
+  if (is.null(bounds)) return(plan)
+  for (v in names(bounds)) {
+    b <- plan[[v]]
+    if (is.null(b)) stop(sprintf("jaba.cond: bounds names `%s`, which is not an estimated variable", v), call. = FALSE)
+    if (!b$update %in% c("normal", "mh")) {
+      stop(sprintf("jaba.cond: bounds are available for normal and MH blocks; `%s` is a %s block", v, b$update),
+        call. = FALSE)
+    }
+    r <- bounds[[v]]
+    if (length(r) != 2 || !(r[1] < r[2])) stop(sprintf("jaba.cond: bounds$%s must be c(lower, upper)", v), call. = FALSE)
+    x <- values[[v]]
+    if (any(x <= r[1] | x >= r[2])) {
+      stop(sprintf("jaba.cond: starting values of `%s` must lie strictly inside its bounds", v), call. = FALSE)
+    }
+    b$support <- c(max(b$support[1], r[1]), min(b$support[2], r[2]))
+    b$bounded <- TRUE
+    plan[[v]] <- b
+  }
+  plan
+}
+
+elements_at_bounds <- function(blocks, values) {
+  out <- character()
+  for (b in blocks) {
+    if (!isTRUE(b$bounded)) next
+    x <- values[[b$var]]
+    hit <- abs(x - b$support[1]) < 1e-10 | abs(x - b$support[2]) < 1e-10
+    out <- c(out, elem_names(b$var, length(x))[hit])
+  }
+  out
+}
+
+
+# 有範圍的區塊裡一直往邊界漂移的元素，直接設到漂移方向那一側的範圍（外插到極限）。
+# 只有目標函數沒有下降時才接受，所以仍是 GEM，單調性不變
+jump_to_bounds <- function(blocks, state, history, evaluate) {
+  if (!any(vapply(blocks, \(b) isTRUE(b$bounded), logical(1)))) return(NULL)
+  drift <- drifting_elements(blocks, history)
+  if (length(drift) == 0) return(NULL)
+  U <- do.call(cbind, history)
+  direction <- sign(U[, ncol(U)] - U[, ncol(U) - 1])
+  values <- state$values
+  pos <- 0
+  moved <- FALSE
+  for (b in blocks) {
+    n <- block_n_free(b)
+    if (isTRUE(b$bounded)) {
+      nm <- elem_names(b$var, n)
+      hit <- which(nm %in% drift)
+      for (e in hit) {
+        values[[b$var]][e] <- if (direction[pos + e] < 0) b$support[1] else b$support[2]
+        moved <- TRUE
+      }
+    }
+    pos <- pos + n
+  }
+  if (!moved) return(NULL)
+  new <- evaluate(values)
+  if (is.finite(new$objective) && new$objective >= state$objective) new else NULL
+}
+
+
+# ECME 式的步驟：EM 在漂移方向上只會慢慢爬（似然差距約以 1/k 縮小）。
+# 在漂移元素構成的子空間，對觀察資料目標函數本身取牛頓方向（數值梯度與 Hessian），
+# 再沿這個方向做步長加倍的線搜尋：指數尾巴上每加倍一次差距就縮小一截，幾次求值就走完。
+# 只接受目標函數上升的結果，所以仍是 GEM，單調性不變。
+newton_on_drift <- function(blocks, state, history, evaluate, h = 1e-2, max_double = 12) {
+  drift <- drifting_elements(blocks, history)
+  if (length(drift) == 0) return(NULL)
+  nm <- unlist(lapply(blocks, \(b) elem_names(b$var, block_n_free(b))))
+  u0 <- ecm_pack(blocks, state$values)
+  idx <- match(drift, nm)
+  idx <- idx[is.finite(u0[idx])]
+  k <- length(idx)
+  if (k == 0) return(NULL)
+  f <- function(x) {
+    u <- u0
+    u[idx] <- x
+    s <- evaluate(ecm_unpack(blocks, u, state$values))
+    if (!is.finite(s$objective)) s$objective <- -Inf
+    s
+  }
+  x0 <- u0[idx]
+  f0 <- state$objective
+  E <- diag(h, k)
+  fp <- vapply(seq_len(k), \(j) f(x0 + E[, j])$objective, numeric(1))
+  fm <- vapply(seq_len(k), \(j) f(x0 - E[, j])$objective, numeric(1))
+  if (!all(is.finite(c(fp, fm)))) return(NULL)
+  g <- (fp - fm) / (2 * h)
+  H <- diag((fp - 2 * f0 + fm) / h^2, k)
+  for (i in seq_len(k - 1)) for (j in (i + 1):k) {
+    H[i, j] <- H[j, i] <- (f(x0 + E[, i] + E[, j])$objective - f(x0 + E[, i] - E[, j])$objective -
+      f(x0 - E[, i] + E[, j])$objective + f(x0 - E[, i] - E[, j])$objective) / (4 * h^2)
+  }
+  ev <- eigen(-(H + t(H)) / 2, symmetric = TRUE)
+  # 負定才用牛頓方向；曲率太小或不對的方向用梯度方向補上，再以曲率尺度化
+  lam <- pmax(ev$values, 1e-8 * max(abs(ev$values), 1e-8))
+  d <- drop(ev$vectors %*% (crossprod(ev$vectors, g) / lam))
+  if (!all(is.finite(d)) || sum(d * g) <= 0) d <- g
+  best <- NULL
+  best_f <- f0
+  step <- 1
+  for (r in seq_len(max_double)) {
+    s <- f(x0 + step * d)
+    if (s$objective > best_f) {
+      best <- s
+      best_f <- s$objective
+      step <- step * 2
+    } else {
+      break
+    }
+  }
+  if (is.null(best)) {
+    step <- 0.5
+    for (r in 1:10) {
+      s <- f(x0 + step * d)
+      if (s$objective > f0) return(s)
+      step <- step / 2
+    }
+  }
+  best
+}
+
+
+# 單位區塊的期望目標（每個單位一個值）。有一次求值所有節點的路徑時用它
+expected_unit_target <- function(cm, setup, b, values, weights) {
+  out <- order_penalty(cm, b, values[[b$var]])
+  if (setup$use_prior) {
+    out <- out + sum_by(decl_loglik(cm, b$prior_decl, values), b$unit[cm$elem_of_row[[b$prior_decl]]], b$n_unit)
+  }
+  for (ch in b$children) {
+    rows <- !is.na(ch$unit_row)
+    if (ch$decl %in% setup$weighted_decls) {
+      le <- latent_elem(setup, ch$decl)[rows]
+      wl <- affine_loglik(cm, setup, ch$decl, values, latent_elem(setup, ch$decl), W = weights)
+      if (!is.null(wl)) {
+        out <- out + sum_by(wl[rows], ch$unit_row[rows], b$n_unit)
+        next
+      }
+      ll <- if (!is.null(stacked_of(setup))) decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
+      if (!is.null(ll)) {
+        out <- out + sum_by(rowSums(weights[le, , drop = FALSE] * ll[rows, , drop = FALSE]), ch$unit_row[rows], b$n_unit)
+      } else {
+        for (q in seq_len(nrow(setup$nodes))) {
+          values_q <- set_node(setup, values, q)
+          ll <- decl_loglik(cm, ch$decl, values_q)[rows]
+          out <- out + sum_by(weights[le, q] * ll, ch$unit_row[rows], b$n_unit)
+        }
+      }
+    } else {
+      out <- out + sum_by(decl_loglik(cm, ch$decl, values)[rows], ch$unit_row[rows], b$n_unit)
+    }
+  }
+  out
+}
+
+# 單位區塊的 CM 步：逐座標（每個單位的第 h 個元素）一維牛頓，只接受上升
+cm_newton_unit <- function(cm, setup, b, values, weights, n_steps, h) {
+  u <- to_free(values[[b$var]], b$support)
+  f <- function(u) {
+    values[[b$var]][] <- from_free(u, b$support)
+    expected_unit_target(cm, setup, b, values, weights)
+  }
+  f0 <- f(u)
+  for (s in seq_len(n_steps)) {
+    for (p in seq_len(max(b$pos))) {
+      sel <- b$pos == p & (b$free %||% TRUE)
+      if (!any(sel)) next
+      e <- which(sel)
+      un <- b$unit[e]
+      d <- numeric(length(u))
+      d[e] <- h
+      f_plus <- f(u + d)[un]
+      f_minus <- f(u - d)[un]
+      grad <- (f_plus - f_minus) / (2 * h)
+      hess <- (f_plus - 2 * f0[un] + f_minus) / h^2
+      step <- numeric(length(u))
+      step[e] <- ifelse(hess < 0, -grad / hess, 0.1 * sign(grad))
+      step[!is.finite(step)] <- 0
+      for (halving in 1:20) {
+        f_new <- f(u + step)
+        better <- is.finite(f_new) & f_new >= f0
+        moved <- sel & better[b$unit]
+        u[moved] <- u[moved] + step[moved]
+        upd <- better & tabulate(b$unit[sel & step != 0], b$n_unit) > 0
+        f0[upd] <- f_new[upd]
+        step[moved] <- 0
+        if (all(step == 0)) break
+        step <- step / 2
+      }
+    }
+  }
+  values[[b$var]][] <- from_free(u, b$support)
+  values
+}

@@ -1,0 +1,123 @@
+// 區塊抽樣：每個函數從一個全條件分配抽一整塊，逐元素獨立。
+// 設計和 birtRcpp 的 src/blocks_r.cpp 相同，全部用 R 的亂數，所以 set.seed() 可以重現。
+// 抽樣器本身在 libjaba（header-only，LinkingTo），這裡只是逐元素的迴圈。
+// [[Rcpp::depends(RcppArmadillo)]]
+#include <RcppArmadillo.h>
+#include <libjaba.hpp>
+#include <libjaba/backend_r.hpp>
+
+using B = libjaba::RBackend;
+
+// N(num / prec, 1 / prec)，逐元素
+// [[Rcpp::export(.draw_gauss)]]
+arma::vec draw_gauss(const arma::vec& prec, const arma::vec& num) {
+  if (prec.n_elem != num.n_elem) Rcpp::stop("prec and num must have the same length");
+  arma::vec x(prec.n_elem);
+  for (arma::uword j = 0; j < x.n_elem; ++j) {
+    x(j) = num(j) / prec(j) + R::norm_rand() / std::sqrt(prec(j));
+  }
+  return x;
+}
+
+// N(num / prec, 1 / prec) 截斷在 (lower, upper)，逐元素
+// [[Rcpp::export(.draw_tgauss)]]
+arma::vec draw_tgauss(const arma::vec& prec, const arma::vec& num,
+                      const arma::vec& lower, const arma::vec& upper) {
+  arma::vec x(prec.n_elem);
+  for (arma::uword j = 0; j < x.n_elem; ++j) {
+    x(j) = libjaba::rtnorm<B>(num(j) / prec(j), 1.0 / std::sqrt(prec(j)), lower(j), upper(j));
+  }
+  return x;
+}
+
+// PG(n, z)：n 是正整數時，等於 n 個 PG(1, z) 的和
+// [[Rcpp::export(.draw_pg)]]
+arma::vec draw_pg(const arma::vec& n, const arma::vec& z) {
+  arma::vec w(z.n_elem, arma::fill::zeros);
+  for (arma::uword r = 0; r < z.n_elem; ++r) {
+    for (int h = 0; h < static_cast<int>(n(r)); ++h) w(r) += libjaba::rpg1<B>(z(r));
+  }
+  return w;
+}
+
+// Albert 與 Chib（1993）的潛在常態反應：z ~ N(eta, 1)，y = 1 時截在 (0, Inf)，y = 0 時截在 (-Inf, 0)
+// [[Rcpp::export(.draw_probit_z)]]
+arma::vec draw_probit_z(const arma::vec& y, const arma::vec& eta) {
+  arma::vec z(y.n_elem);
+  for (arma::uword r = 0; r < y.n_elem; ++r) {
+    if (y(r) > 0.5) {
+      z(r) = libjaba::rtnorm<B>(eta(r), 1.0, 0.0, R_PosInf);
+    } else {
+      z(r) = libjaba::rtnorm<B>(eta(r), 1.0, R_NegInf, 0.0);
+    }
+  }
+  return z;
+}
+
+// 反 Gamma(shape, scale)，逐元素
+// [[Rcpp::export(.draw_invgamma)]]
+arma::vec draw_invgamma(const arma::vec& shape, const arma::vec& scale) {
+  arma::vec x(shape.n_elem);
+  for (arma::uword j = 0; j < x.n_elem; ++j) x(j) = libjaba::rinvgamma<B>(shape(j), scale(j));
+  return x;
+}
+
+// ---- 平行抽樣（批次亂數流）------------------------------------------------------------
+// 列分成固定大小的批（4096 列），第 c 批用 (種子, c) 的 xoshiro256++ 亂數流，由某一個執行緒從頭
+// 抽到尾。結果只由種子決定，和執行緒數無關；和 R 亂數的 .draw_pg() 抽到的值不同。
+#include <RcppParallel.h>
+#include <libjaba/backend_stream.hpp>
+using SB = libjaba::StreamBackend<libjaba::PureMath>;  // worker 不碰 R
+
+static const std::size_t stream_chunk = 4096;
+
+struct StreamAug : public RcppParallel::Worker {
+  int what;  // 0：PG(size, eta)；1：probit 截斷常態
+  const arma::vec &a, &eta;
+  std::uint64_t seed;
+  arma::vec& out;
+  StreamAug(int what_, const arma::vec& a_, const arma::vec& eta_, std::uint64_t seed_, arma::vec& out_)
+      : what(what_), a(a_), eta(eta_), seed(seed_), out(out_) {}
+  void operator()(std::size_t begin, std::size_t end) {
+    for (std::size_t c = begin; c < end; ++c) {
+      SB::seed(seed, c);
+      const std::size_t r0 = c * stream_chunk, r1 = std::min<std::size_t>(r0 + stream_chunk, eta.n_elem);
+      for (std::size_t r = r0; r < r1; ++r) {
+        if (what == 0) {
+          double w = 0;
+          for (int h = 0; h < static_cast<int>(a(r)); ++h) w += libjaba::rpg1<SB>(eta(r));
+          out(r) = w;
+        } else {
+          out(r) = a(r) > 0.5 ? libjaba::rtnorm<SB>(eta(r), 1.0, 0.0, R_PosInf)
+                              : libjaba::rtnorm<SB>(eta(r), 1.0, R_NegInf, 0.0);
+        }
+      }
+    }
+  }
+};
+
+// [[Rcpp::export(.draw_aug_stream)]]
+arma::vec draw_aug_stream(int what, const arma::vec& a, const arma::vec& eta, double s1, double s2) {
+  for (arma::uword r = 0; r < eta.n_elem; ++r) {
+    if (!std::isfinite(eta(r))) {
+      Rcpp::stop(what == 0 ? "non-finite linear predictor in the Polya-Gamma step: a parameter diverged (e.g. a "
+                             "discrimination, a variance going to 0 or a person value running off); check the data "
+                             "(items without variation, extreme times) or simplify the model"
+                           : "non-finite linear predictor in the probit step: a parameter diverged");
+    }
+  }
+  const std::uint64_t seed = ((std::uint64_t) s1 << 31) ^ (std::uint64_t) s2;
+  arma::vec out(eta.n_elem);
+  StreamAug w(what, a, eta, seed, out);
+  const std::size_t n_chunks = (eta.n_elem + stream_chunk - 1) / stream_chunk;
+  RcppParallel::parallelFor(0, n_chunks, w, 1);
+  return out;
+}
+
+// 逆高斯(mean, shape)，逐元素（貝氏 lasso 的 1 / tau2）
+// [[Rcpp::export(.draw_invgauss)]]
+arma::vec draw_invgauss(const arma::vec& mean, const arma::vec& shape) {
+  arma::vec x(mean.n_elem);
+  for (arma::uword j = 0; j < x.n_elem; ++j) x(j) = libjaba::rinvgauss<B>(mean(j), shape(j));
+  return x;
+}

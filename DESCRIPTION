@@ -1,0 +1,22 @@
+Package: jaba.cond
+Title: Conditional Updates (Gibbs and ECM) Planned from the jaba.ir Graph
+Version: 0.2.0
+Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre"))
+Description: Reads the intermediate representation of a 'jaba.ir' model and
+    plans how each block of parameters is updated: exact normal draws through
+    Polya-Gamma (logit) or Albert-Chib (probit) augmentation, normal
+    likelihoods, and random-walk Metropolis-Hastings for the rest. The same
+    plan drives a Gibbs sampler and an ECM algorithm with Gauss-Hermite
+    quadrature for marginal maximum likelihood. Generic checks (constant
+    difference, Geweke, ECM monotonicity and gradient) test any planned model.
+    The C++ samplers and distribution kernels come from the header-only
+    'libjaba' (ported from 'birtRcpp').
+License: GPL (>= 3)
+Encoding: UTF-8
+Depends: R (>= 4.4.0)
+Imports: jaba.ir (>= 0.4.2), Rcpp, RcppParallel, stats, utils
+LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.3.0)
+Suggests: testthat (>= 3.0.0), pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
+Remotes: jiewenTsai/jaba.ir, jiewenTsai/birtRcpp, jiewenTsai/libjaba
+Config/testthat/edition: 3
+RoxygenNote: 7.3.2
