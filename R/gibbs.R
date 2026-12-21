@@ -36,18 +36,36 @@
 #'   [cond_threads()]). Both are reproducible with `set.seed()`; `"stream"`
 #'   gives the same draws whatever the number of threads, but not the same
 #'   draws as `"r"`.
+#' @param adapt_joint Adaptive Metropolis for blocks whose units have several
+#'   elements (the steps or cutpoints of an item, a two-dimensional
+#'   person). During the second quarter of burn-in the sampler records each
+#'   unit's elements on the unconstrained scale. From the middle of burn-in on
+#'   it proposes all elements of a unit together from a normal with that
+#'   unit's sample covariance (Haario, Saksman & Tamminen, 2001), and tunes one
+#'   scale per unit toward an acceptance rate of 0.234 until burn-in ends.
+#'   After burn-in the proposal is fixed, so the kept draws come from a fixed
+#'   MH kernel that leaves the posterior invariant. A joint move costs two
+#'   evaluations of the unit targets, against two per element. Off by
+#'   default: on PCM, GPCM, GRM and TPPCM (N = 1000, J = 8) it halves the
+#'   time per sweep but lowers the effective sample size per element about
+#'   as much, because the covariance is learned along the chain, where the
+#'   person values move too, while each step targets the conditional given
+#'   them. On NRM it doubles the effective sample size per second.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
-                       init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("r", "stream")) {
+                       init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("r", "stream"),
+                       adapt_joint = FALSE) {
   rng <- match.arg(rng)
   old <- options(jaba.cond.rng = rng)
   on.exit(options(old), add = TRUE)
   state <- gibbs_state(cm, plan, init)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(init[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
+  state$n_burn <- if (adapt_joint) n_burn else 0
   for (it in seq_len(n_burn + n_iter)) {
+    state$it <- it
     state <- gibbs_sweep(cm, plan, state)
     if (it <= n_burn && it %% 50 == 0) state <- adapt_steps(state)
     if (it > n_burn) draws[it - n_burn, ] <- unlist(state$values[monitor], use.names = FALSE)
@@ -70,7 +88,7 @@ gibbs_state <- function(cm, plan, values) {
   steps <- lapply(n, \(k) rep(0.5, k))
   zeros <- lapply(n, \(k) numeric(k))
   list(values = values, step = steps, accepted = zeros, tries = zeros,
-    batch_accepted = zeros, batch_tries = zeros)
+    batch_accepted = zeros, batch_tries = zeros, am = list())
 }
 
 #' @rdname cond_gibbs
@@ -393,9 +411,13 @@ adapt_steps <- function(state) {
 }
 
 
-# 單位區塊的 MH：每次只提議每個單位的第 h 個元素，依單位的目標比接受
+# 單位區塊的 MH：每次只提議每個單位的第 h 個元素，依單位的目標比接受。
+# 單位的目標只看自己的元素，所以拒絕的單位沿用舊目標、接受的單位換成新目標，
+# 下一個位置不必重算目前的目標。燒入期中段以後改成整個單位一起提議（mh_unit_joint()）
 mh_unit_step <- function(cm, b, state) {
   v <- b$var
+  if (!is.null(state$am[[v]]$groups)) return(mh_unit_joint(cm, b, state))
+  cur <- NULL
   for (h in seq_len(max(b$pos))) {
     sel <- b$pos == h & (b$free %||% TRUE)
     if (!any(sel)) next
@@ -406,9 +428,12 @@ mh_unit_step <- function(cm, b, state) {
     values_new <- values
     values_new[[v]][] <- from_free(u_new, b$support)
     jac <- sum_by(log_jacobian(u_new[sel], b$support) - log_jacobian(u[sel], b$support), b$unit[sel], b$n_unit)
-    log_ratio <- unit_logtarget(cm, b, values_new) - unit_logtarget(cm, b, values) + jac
+    if (is.null(cur)) cur <- unit_logtarget(cm, b, values)
+    new_t <- unit_logtarget(cm, b, values_new)
+    log_ratio <- new_t - cur + jac
     accept_unit <- log(stats::runif(b$n_unit)) < log_ratio
     accept_unit[is.na(accept_unit)] <- FALSE
+    cur[accept_unit] <- new_t[accept_unit]
     accept <- sel & accept_unit[b$unit]
     values[[v]][accept] <- values_new[[v]][accept]
     state$values <- values
@@ -417,5 +442,92 @@ mh_unit_step <- function(cm, b, state) {
     state$batch_accepted[[v]] <- state$batch_accepted[[v]] + accept
     state$batch_tries[[v]] <- state$batch_tries[[v]] + sel
   }
+  am_collect(b, state)
+}
+
+# ---- 適應式 Metropolis（Haario et al., 2001）-----------------------------------------------
+# 燒入期第二個四分之一記錄無界尺度上的值；到燒入期一半時估每個單位的共變異數。
+# 單位依元素個數 d 分組，提議 z = scale * L e 對整組向量化（L 是共變異數的 Cholesky）
+
+am_collect <- function(b, state) {
+  n_burn <- state$n_burn %||% 0
+  it <- state$it %||% 0
+  if (max(b$pos) < 2 || n_burn < 200 || it > n_burn %/% 2) return(state)
+  v <- b$var
+  if (it > n_burn %/% 4) {
+    u <- as.vector(to_free(state$values[[v]], b$support))
+    state$am[[v]]$samples <- rbind(state$am[[v]]$samples, u, deparse.level = 0)
+  }
+  if (it == n_burn %/% 2) state$am[[v]] <- am_setup(b, state$am[[v]]$samples)
+  state
+}
+
+am_setup <- function(b, X) {
+  free <- b$free %||% rep(TRUE, b$n_elem)
+  Xc <- sweep(X, 2, colMeans(X))
+  n_s <- nrow(X)
+  # 每個單位的自由元素，依位置排
+  idx <- split(which(free), b$unit[free])
+  idx <- lapply(idx, \(i) i[order(b$pos[i])])
+  units <- as.integer(names(idx))
+  d <- lengths(idx)
+  groups <- lapply(sort(unique(d)), \(dd) {
+    sel <- which(d == dd)
+    I <- matrix(unlist(idx[sel]), ncol = dd, byrow = TRUE)
+    L <- array(0, c(length(sel), dd, dd))
+    for (j in seq_along(sel)) {
+      C <- crossprod(Xc[, I[j, ], drop = FALSE]) / (n_s - 1)
+      C <- C + diag(pmax(diag(C), 1e-8) * 1e-3 + 1e-10, dd)
+      R <- tryCatch(chol(C), error = function(e) diag(sqrt(diag(C)), dd))
+      L[j, , ] <- t(R)
+    }
+    list(units = units[sel], idx = I, L = L, d = dd, scale = rep(2.38 / sqrt(dd), length(sel)),
+      acc = numeric(length(sel)), tries = 0)
+  })
+  list(groups = groups)
+}
+
+mh_unit_joint <- function(cm, b, state) {
+  v <- b$var
+  am <- state$am[[v]]
+  values <- state$values
+  u <- to_free(values[[v]], b$support)
+  u_new <- u
+  sel <- logical(length(u))
+  for (g in am$groups) {
+    e <- matrix(stats::rnorm(length(g$units) * g$d), ncol = g$d)
+    for (r in seq_len(g$d)) {
+      z <- numeric(length(g$units))
+      for (cc in seq_len(r)) z <- z + g$L[, r, cc] * e[, cc]
+      u_new[g$idx[, r]] <- u[g$idx[, r]] + g$scale * z
+      sel[g$idx[, r]] <- TRUE
+    }
+  }
+  values_new <- values
+  values_new[[v]][] <- from_free(u_new, b$support)
+  jac <- sum_by(log_jacobian(u_new[sel], b$support) - log_jacobian(u[sel], b$support), b$unit[sel], b$n_unit)
+  log_ratio <- unit_logtarget(cm, b, values_new) - unit_logtarget(cm, b, values) + jac
+  accept_unit <- log(stats::runif(b$n_unit)) < log_ratio
+  accept_unit[is.na(accept_unit)] <- FALSE
+  accept <- sel & accept_unit[b$unit]
+  values[[v]][accept] <- values_new[[v]][accept]
+  state$values <- values
+  state$accepted[[v]] <- state$accepted[[v]] + accept
+  state$tries[[v]] <- state$tries[[v]] + sel
+  # 燒入期剩下的部分：每 50 次掃描依各單位的接受率調 scale（目標 0.234），燒入期後固定
+  adapting <- (state$it %||% Inf) <= (state$n_burn %||% 0)
+  for (k in seq_along(am$groups)) {
+    g <- am$groups[[k]]
+    if (!adapting) break
+    g$acc <- g$acc + accept_unit[g$units]
+    g$tries <- g$tries + 1
+    if (g$tries >= 50) {
+      g$scale <- g$scale * exp(g$acc / g$tries - 0.234)
+      g$acc[] <- 0
+      g$tries <- 0
+    }
+    am$groups[[k]] <- g
+  }
+  state$am[[v]] <- am
   state
 }

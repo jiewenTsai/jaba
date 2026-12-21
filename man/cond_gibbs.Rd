@@ -12,7 +12,8 @@ cond_gibbs(
   n_burn = 1000,
   init = cm$values,
   monitor = setdiff(cm$est_vars, cm$cml$excluded),
-  rng = c("r", "stream")
+  rng = c("r", "stream"),
+  adapt_joint = FALSE
 )
 
 gibbs_sweep(cm, plan, state)
@@ -37,6 +38,22 @@ R's generator, and draws the batches on several threads (see
 [cond_threads()]). Both are reproducible with `set.seed()`; `"stream"`
 gives the same draws whatever the number of threads, but not the same
 draws as `"r"`.}
+
+\item{adapt_joint}{Adaptive Metropolis for blocks whose units have several
+elements (the steps or cutpoints of an item, a two-dimensional
+person). During the second quarter of burn-in the sampler records each
+unit's elements on the unconstrained scale. From the middle of burn-in on
+it proposes all elements of a unit together from a normal with that
+unit's sample covariance (Haario, Saksman & Tamminen, 2001), and tunes one
+scale per unit toward an acceptance rate of 0.234 until burn-in ends.
+After burn-in the proposal is fixed, so the kept draws come from a fixed
+MH kernel that leaves the posterior invariant. A joint move costs two
+evaluations of the unit targets, against two per element. Off by
+default: on PCM, GPCM, GRM and TPPCM (N = 1000, J = 8) it halves the
+time per sweep but lowers the effective sample size per element about
+as much, because the covariance is learned along the chain, where the
+person values move too, while each step targets the conditional given
+them. On NRM it doubles the effective sample size per second.}
 
 \item{state}{A sampler state (internal).}
 }
