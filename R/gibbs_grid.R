@@ -31,7 +31,7 @@ block_log_jacobian <- function(b, u) {
 
 grid_updates <- c("mh", "normal", "lasso", "gamma", "invgamma", "beta")
 
-gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE) {
+gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = 200) {
   if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
   t0 <- proc.time()[[3]]
   start <- ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, NULL, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
@@ -73,6 +73,10 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   m1 <- m2 <- 0
   step <- 1
   accepted <- batch <- 0
+  # 留一部分自由尺度的抽樣值與它們的邊際後驗，給 cond_check_grid() 在較細的格點上重新加權
+  keep <- unique(round(seq(1, max(n_iter, 1), length.out = min(n_iter, 200))))
+  free_u <- matrix(NA_real_, length(keep), m$p)
+  free_lp <- numeric(length(keep))
   for (it in seq_len(n_burn + n_iter)) {
     rho <- sqrt(1 - step^2)
     new_u <- lap$mode + rho * (u - lap$mode) + step * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
@@ -95,8 +99,14 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       draws[it - n_burn, ] <- unlist(values[monitor], use.names = FALSE)
       m1 <- m1 + mom$m1
       m2 <- m2 + mom$m2
+      at <- match(it - n_burn, keep)
+      if (!is.na(at)) {
+        free_u[at, ] <- u
+        free_lp[at] <- cur$value
+      }
     }
   }
+  proposal <- if (n_weights > 0) proposal_weights(m, lap, n_weights)
   if (stale(cur)) {
     warning("jaba.cond: the posterior of the quadrature variable has moved away from the grid set at the start; the draws may be inaccurate", call. = FALSE)
   }
@@ -112,7 +122,71 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   list(draws = draws, accept = accepted / max(n_iter, 1), step = step, values = values, plan = plan,
     eap = eap, psd = psd, n_patterns = if (!is.null(start$collapse)) setup$n_units,
     n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
-      sampling = proc.time()[[3]] - t2))
+      sampling = proc.time()[[3]] - t2), proposal = proposal,
+    grid = list(n_nodes = n_nodes, dims = ncol(setup$nodes), cm = cm, plan = plan, u = free_u, lp = free_lp, index = keep,
+      params = setup$params))
+}
+
+# 提議分配 N(m, S) 的品質與邊際概似。從 N(m, S) 獨立抽 n 個點，w = 目標 / 提議：
+#   有效樣本比例 = (sum w)^2 / (n sum w^2)，1 表示後驗就是這個常態
+#   log 邊際概似 = log mean(w)，目標含先驗與轉換的 Jacobian，所以是自由尺度上的積分
+# 抽樣結束後才抽，前面的抽樣值不受影響
+proposal_weights <- function(m, lap, n) {
+  lw <- vapply(seq_len(n), \(i) {
+    z <- stats::rnorm(m$p)
+    v <- m$lp(lap$mode + as.numeric(crossprod(lap$R, z)))$value
+    if (is.finite(v)) v + 0.5 * sum(z^2) else -Inf
+  }, numeric(1))
+  top <- max(lw)
+  w <- exp(lw - top)
+  log_norm <- 0.5 * m$p * log(2 * pi) + sum(log(diag(lap$R)))
+  list(n = n, ess = sum(w)^2 / (n * sum(w^2)), log_evidence = top + log(mean(w)) + log_norm,
+    mcse = stats::sd(w) / (mean(w) * sqrt(n)))
+}
+
+#' Check the quadrature grid of a marginal sampler
+#'
+#' Evaluates the marginal posterior again on a finer grid at some of the draws
+#' of `cond_gibbs(collapse = TRUE)` and reweights them. If the grid was fine
+#' enough, the weights are nearly equal and the posterior means do not move.
+#'
+#' @param fit The result of `cond_gibbs(collapse = TRUE)`.
+#' @param n_nodes Number of nodes per dimension of the finer grid. The default
+#'   is two times the number the fit used, plus one.
+#' @return A list with `n_nodes` (coarse and fine), `n_draws`, `ess` (the
+#'   effective share of the reweighted draws; 1 means the two grids agree),
+#'   `sd_log_weight`, and `shift`: for every monitored element, the
+#'   reweighted mean minus the mean of the same draws, in posterior standard
+#'   deviations. `max_shift` is its largest absolute value.
+#' @export
+cond_check_grid <- function(fit, n_nodes = NULL) {
+  g <- fit$grid
+  if (is.null(g) || is.null(fit$start)) stop("jaba.cond: cond_check_grid() needs the result of cond_gibbs(collapse = TRUE)", call. = FALSE)
+  coarse <- if (is.numeric(g$n_nodes)) g$n_nodes else round(fit$n_nodes^(1 / g$dims))
+  if (is.null(n_nodes)) {
+    if (!is.numeric(coarse) || abs(coarse^g$dims - fit$n_nodes) > 0.5) {
+      stop("jaba.cond: the grid of this fit is not a regular one; give `n_nodes` for the finer grid", call. = FALSE)
+    }
+    n_nodes <- 2 * coarse + 1
+  }
+  fine <- suppressWarnings(ecm_fit(g$cm, g$plan, "map", n_nodes, 1, 1e-6, fit$start$values, FALSE, fit$start$adaptive, 1, NULL,
+    FALSE, 1, TRUE))
+  ccm <- fine$collapse$cm %||% fine$cm
+  cplan <- fine$collapse$plan %||% fine$plan
+  setup <- fine$collapse$setup %||% fine$setup
+  setup$stack_cache <- new.env(parent = emptyenv())
+  setup$stack_init <- fit$start$values
+  m <- marginal_frame(ccm, setup, cplan[g$params], fit$start$values)
+  if (m$p != ncol(g$u)) stop("jaba.cond: the finer grid changed the free parameters; cannot compare", call. = FALSE)
+  lp_fine <- vapply(seq_len(nrow(g$u)), \(i) m$lp(g$u[i, ])$value, numeric(1))
+  r <- lp_fine - g$lp
+  ok <- is.finite(r)
+  w <- numeric(length(r))
+  w[ok] <- exp(r[ok] - max(r[ok]))
+  x <- fit$draws[g$index, , drop = FALSE]
+  shift <- (colSums(w * x) / sum(w) - colMeans(x)) / pmax(apply(fit$draws, 2, stats::sd), 1e-12)
+  list(n_nodes = c(coarse = coarse, fine = n_nodes), n_draws = length(r), ess = sum(w)^2 / (length(w) * sum(w^2)),
+    sd_log_weight = stats::sd(r[ok]), shift = shift, max_shift = max(abs(shift)))
 }
 
 # 自由尺度上的邊際後驗與它的梯度。u 是所有參數區塊接起來的自由向量，固定的元素不動

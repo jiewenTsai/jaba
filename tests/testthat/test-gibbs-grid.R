@@ -112,3 +112,50 @@ test_that("the merged sampler and the sampler with one theta per person agree", 
   agree(model_pcm, sim_poly(N = 800, J = 5, K = 3, type = "pcm"), setdiff(cond_model(model_pcm, sim_poly(N = 50, J = 5, K = 3, type = "pcm"))$est_vars, "theta"))
   agree(model_2pl, sim_2pl(N = 500, J = 5, seed = 3), c("a", "b"))
 })
+
+test_that("the proposal weights give the log marginal likelihood (against a direct integral)", {
+  # 一題兩類：斜率與一個步驟，兩個自由參數，可以直接在平面上積分
+  d <- sim_poly(N = 300, J = 1, K = 2, type = "pcm")
+  cm <- cond_model(model_pcm, d)
+  set.seed(4)
+  g <- cond_gibbs(cm, n_iter = 100, n_burn = 100, collapse = TRUE, n_weights = 3000)
+  expect_named(g$proposal, c("n", "ess", "log_evidence", "mcse"))
+  expect_true(g$proposal$ess > 0 && g$proposal$ess <= 1)
+  fit <- g$start
+  setup <- fit$collapse$setup %||% fit$setup
+  setup$stack_cache <- new.env(parent = emptyenv())
+  setup$stack_init <- fit$values
+  m <- marginal_frame(fit$collapse$cm %||% fit$cm, setup, (fit$collapse$plan %||% fit$plan)[setup$params], fit$values)
+  expect_equal(m$p, 2)
+  lap <- marginal_laplace(m)
+  z <- seq(-8, 8, length.out = 81)
+  grid <- as.matrix(expand.grid(z, z))
+  lw <- apply(grid, 1, \(zz) m$lp(lap$mode + as.numeric(crossprod(lap$R, zz)))$value)
+  lw[!is.finite(lw)] <- -Inf
+  direct <- max(lw) + log(sum(exp(lw - max(lw))) * (z[2] - z[1])^2) + sum(log(diag(lap$R)))
+  expect_lt(abs(g$proposal$log_evidence - direct), max(4 * g$proposal$mcse, 0.02))
+  # n_weights = 0 不算，也不動抽樣值
+  set.seed(4)
+  g0 <- cond_gibbs(cm, n_iter = 100, n_burn = 100, collapse = TRUE, n_weights = 0)
+  expect_null(g0$proposal)
+  expect_identical(g0$draws, g$draws)
+})
+
+test_that("cond_check_grid() sees a grid that is too coarse and passes the default one", {
+  d <- sim_2pl(N = 2000, J = 8)
+  cm <- cond_model(model_2pl, d)
+  set.seed(2)
+  coarse <- cond_gibbs(cm, n_iter = 300, n_burn = 200, collapse = TRUE, n_nodes = 5, n_weights = 0)
+  set.seed(2)
+  fine <- cond_gibbs(cm, n_iter = 300, n_burn = 200, collapse = TRUE, n_weights = 0)
+  ck5 <- cond_check_grid(coarse, n_nodes = 41)
+  ck21 <- cond_check_grid(fine)
+  expect_equal(unname(ck21$n_nodes), c(21, 43))
+  expect_equal(ck5$n_draws, 200)
+  expect_length(ck5$shift, ncol(coarse$draws))
+  expect_gt(ck21$ess, 0.999)
+  expect_lt(ck21$max_shift, 0.01)
+  expect_lt(ck5$ess, 0.95)
+  expect_gt(ck5$sd_log_weight, 20 * ck21$sd_log_weight)
+  expect_error(cond_check_grid(cond_gibbs(cm, n_iter = 5, n_burn = 5)), "collapse = TRUE")
+})

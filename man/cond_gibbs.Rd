@@ -16,7 +16,8 @@ cond_gibbs(
   mh = c("newton", "rw"),
   moves = TRUE,
   collapse = FALSE,
-  n_nodes = NULL
+  n_nodes = NULL,
+  n_weights = 200
 )
 
 gibbs_sweep(cm, plan, state)
@@ -77,10 +78,18 @@ marginal likelihood, which depends on the number of classes, not of
 persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
 name parameters. The result also has `eap` and `psd` of the quadrature
 variable for every person (averaged over the draws), `accept` (one
-number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit).}
+number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit),
+and `proposal` (see `n_weights`). [cond_check_grid()] checks the grid.}
 
 \item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,
 as in [cond_ecm()].}
+
+\item{n_weights}{With `collapse = TRUE`: after sampling, this many points
+are drawn from the normal approximation and weighted by the posterior.
+`proposal$ess` is their effective share (1 when the posterior is that
+normal), `proposal$log_evidence` the log marginal likelihood of the model
+on this grid, and `proposal$mcse` its relative Monte Carlo error. `0`
+skips this.}
 
 \item{state}{A sampler state (internal).}
 }

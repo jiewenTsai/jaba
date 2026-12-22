@@ -69,16 +69,25 @@
 #'   persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
 #'   name parameters. The result also has `eap` and `psd` of the quadrature
 #'   variable for every person (averaged over the draws), `accept` (one
-#'   number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit).
+#'   number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit),
+#'   and `proposal` (see `n_weights`). [cond_check_grid()] checks the grid.
 #' @param n_nodes With `collapse = TRUE`: the number of nodes per dimension,
 #'   as in [cond_ecm()].
+#' @param n_weights With `collapse = TRUE`: after sampling, this many points
+#'   are drawn from the normal approximation and weighted by the posterior.
+#'   `proposal$ess` is their effective share (1 when the posterior is that
+#'   normal), `proposal$log_evidence` the log marginal likelihood of the model
+#'   on this grid, and `proposal$mcse` its relative Monte Carlo error. `0`
+#'   skips this.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
-                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL) {
-  if (isTRUE(collapse)) return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor, n_nodes))
+                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = 200) {
+  if (isTRUE(collapse)) {
+    return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor, n_nodes, n_weights = n_weights))
+  }
   gibbs_run(cm, plan, n_iter, n_burn, init, monitor, match.arg(rng), match.arg(mh), moves)
 }
 
