@@ -96,3 +96,47 @@ test_that("Bayesian CML: Gibbs draws reproduce the posterior mean from a grid", 
   expect_true(all(abs(mean_mc - mean_grid) < 0.1 * sd_mc))
   expect_true(all(fit$draws[, 1] == 0))
 })
+
+test_that("the CML score and information equal numerical derivatives", {
+  set.seed(3)
+  J <- 5
+  L <- 3
+  D <- matrix(stats::rnorm(J * L, 0, 1.2), J)
+  pats <- list(0:4, c(0L, 2L, 3L), c(1L, 4L), 3L)
+  cn <- lapply(pats, \(p) as.numeric(stats::rpois(length(p) * L + 1, 8)))
+  m <- matrix(as.numeric(stats::rpois(J * L, 30)), J)
+  r <- .cml_score(D, m, pats, cn, TRUE)
+  f <- function(D) .cml_loglik(D, m, pats, cn)
+  bump <- function(k, h) replace(D, k, D[k] + h)
+  expect_close(r$value, f(D), 1e-9)
+  expect_close(as.vector(r$grad), vapply(1:15, \(k) (f(bump(k, 1e-5)) - f(bump(k, -1e-5))) / 2e-5, numeric(1)), 1e-6)
+  g <- function(D) as.vector(.cml_score(D, m, pats, cn, FALSE)$grad)
+  expect_close(r$info, -vapply(1:15, \(k) (g(bump(k, 1e-5)) - g(bump(k, -1e-5))) / 2e-5, numeric(15)), 1e-6)
+})
+
+test_that("Newton and the log-scale fallback give the same CML fit, also for transformed parameters", {
+  d <- sim_poly(N = 300, J = 4, type = "pcm")
+  d$fixd <- matrix(NA, d$J, d$L)
+  d$fixd[1, 1] <- 0
+  rsm <- jaba.ir::jaba_model({
+    b ~ normal(0, 2, dim = J)
+    w ~ gamma(2, 2)
+    theta ~ normal(0, 1, dim = N)
+    y ~ partial_credit(eta = theta[person], steps = b[item] + w * k0, observed = TRUE)
+  })
+  d2 <- d
+  d2$k0 <- seq_len(d$L) - 1
+  for (case in list(list(model_pcm_cml, d, "map"), list(model_pcm_cml, d, "ml"), list(rsm, d2, "map"))) {
+    cm <- cond_model(case[[1]], case[[2]], cml = "theta")
+    a <- cond_ecm(cm, prior = case[[3]])
+    expect_equal(a$method, "newton")
+    b <- local({
+      testthat::local_mocked_bindings(cml_newton = function(...) NULL, .package = "jaba.cond")
+      cond_ecm(cm, prior = case[[3]])
+    })
+    expect_true(a$converged)
+    expect_close(a$objective, b$objective, 1e-6)
+    expect_close(unlist(a$values[cm$cml$item_vars]), unlist(b$values[cm$cml$item_vars]), 1e-4)
+    expect_close(unlist(a$se), unlist(b$se), 1e-3)
+  }
+})

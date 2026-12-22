@@ -100,6 +100,21 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// cml_score
+Rcpp::List cml_score(const Rcpp::NumericMatrix& delta, const Rcpp::NumericMatrix& m, const Rcpp::List& patterns, const Rcpp::List& counts, bool hess);
+RcppExport SEXP _jaba_cond_cml_score(SEXP deltaSEXP, SEXP mSEXP, SEXP patternsSEXP, SEXP countsSEXP, SEXP hessSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::NumericMatrix& >::type delta(deltaSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericMatrix& >::type m(mSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type patterns(patternsSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type counts(countsSEXP);
+    Rcpp::traits::input_parameter< bool >::type hess(hessSEXP);
+    rcpp_result_gen = Rcpp::wrap(cml_score(delta, m, patterns, counts, hess));
+    return rcpp_result_gen;
+END_RCPP
+}
 // expr_eval
 Rcpp::NumericVector expr_eval(const Rcpp::List& prog, const Rcpp::List& values, int n);
 RcppExport SEXP _jaba_cond_expr_eval(SEXP progSEXP, SEXP valuesSEXP, SEXP nSEXP) {
@@ -354,6 +369,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_draw_invgamma", (DL_FUNC) &_jaba_cond_draw_invgamma, 2},
     {"_jaba_cond_draw_aug_stream", (DL_FUNC) &_jaba_cond_draw_aug_stream, 5},
     {"_jaba_cond_draw_invgauss", (DL_FUNC) &_jaba_cond_draw_invgauss, 2},
+    {"_jaba_cond_cml_score", (DL_FUNC) &_jaba_cond_cml_score, 5},
     {"_jaba_cond_expr_eval", (DL_FUNC) &_jaba_cond_expr_eval, 3},
     {"_jaba_cond_cat_loglik", (DL_FUNC) &_jaba_cond_cat_loglik, 2},
     {"_jaba_cond_ordinal_loglik", (DL_FUNC) &_jaba_cond_ordinal_loglik, 5},

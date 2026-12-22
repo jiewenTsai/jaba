@@ -29,6 +29,10 @@
     .Call(`_jaba_cond_draw_invgauss`, mean, shape)
 }
 
+.cml_score <- function(delta, m, patterns, counts, hess) {
+    .Call(`_jaba_cond_cml_score`, delta, m, patterns, counts, hess)
+}
+
 .expr_eval <- function(prog, values, n) {
     .Call(`_jaba_cond_expr_eval`, prog, values, n)
 }

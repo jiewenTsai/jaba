@@ -37,7 +37,7 @@ the product grid).}
 
 \item{tol}{Stop when the objective changes by less than `tol`.}
 
-\item{init}{Starting values.}
+\item{init}{Starting values. By default those of the model, improved by [cond_start()] when it applies.}
 
 \item{accelerate}{Use SQUAREM.}
 
@@ -115,6 +115,12 @@ then updates the blocks in plan order (CM steps):
   `rate / shape`.
 * an `"mh"` block takes a few elementwise Newton steps on the expected
   objective, each kept only if it increases the objective.
+
+If one element of the ability's prior mean is held with `fix()` (the
+reference group of a multiple-group model), `prior = "ml"` first runs with
+that element free and then shifts the solution back, which leaves the
+likelihood unchanged (parameter expansion, Liu, Rubin and Wu, 1998). With the
+element held, EM moves very slowly along that shift.
 
 So every CM step increases the expected objective, and the marginal
 objective never decreases (generalized EM). [cond_check_ecm()] tests this.

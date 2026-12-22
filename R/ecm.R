@@ -26,6 +26,12 @@
 #' * an `"mh"` block takes a few elementwise Newton steps on the expected
 #'   objective, each kept only if it increases the objective.
 #'
+#' If one element of the ability's prior mean is held with `fix()` (the
+#' reference group of a multiple-group model), `prior = "ml"` first runs with
+#' that element free and then shifts the solution back, which leaves the
+#' likelihood unchanged (parameter expansion, Liu, Rubin and Wu, 1998). With the
+#' element held, EM moves very slowly along that shift.
+#'
 #' So every CM step increases the expected objective, and the marginal
 #' objective never decreases (generalized EM). [cond_check_ecm()] tests this.
 #'
@@ -55,7 +61,7 @@
 #'   the product grid).
 #' @param max_iter Maximum number of iterations.
 #' @param tol Stop when the objective changes by less than `tol`.
-#' @param init Starting values.
+#' @param init Starting values. By default those of the model, improved by [cond_start()] when it applies.
 #' @param accelerate Use SQUAREM.
 #' @param adaptive Adaptive Gauss–Hermite quadrature for a `multi_normal() |>
 #'   quadrature()` variable: each person's grid is centred at the conditional
@@ -105,6 +111,14 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      collapse = TRUE) {
   prior <- match.arg(prior)
   if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
+  if (missing(init)) init <- cond_start(cm, plan)
+  # ML：先在放開位置限制的等價模型上收斂，再回到原來的模型收尾（見 location_relax()）
+  px <- if (prior == "ml" && is.null(bounds) && accelerate) location_relax(cm, plan)
+  if (!is.null(px)) {
+    first <- cond_ecm(px$cm, px$plan, "ml", n_nodes, max_iter, tol, init, accelerate, adaptive, max_phases, NULL, newton,
+      cm_steps, collapse)
+    init <- px$back(first$values)
+  }
   plan <- ald_blocks_numeric(plan)
   plan <- apply_bounds(plan, bounds, init)
   setup <- keep_seed(ecm_setup(cm, plan, prior, n_nodes))
@@ -120,30 +134,17 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   if (adaptive && is.null(setup$grid_z)) {
     stop("jaba.cond: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
   }
-  phases <- list()
-  if (adaptive) setup <- adapt(cm, setup, init)
-  setup$adaptive <- adaptive
   # 反應組型壓縮（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
+  setup$adaptive <- adaptive
   col <- if (isTRUE(collapse) && !adaptive) keep_seed(collapse_setup(cm, plan, setup)) else NULL
-  repeat {
-    fit <- if (is.null(col)) {
-      ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
-    } else {
-      ecm_run(col$cm, col$plan, col$setup, init, max_iter, tol, accelerate, newton, cm_steps)
-    }
-    phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
-      n_steps = fit$n_steps, stale = fit$stale)
-    if (!adaptive) break
-    # 適應式積分：每個人的格點移到目前的事後平均與共變數，再跑一個階段。
-    # 每個階段內單調；參數不再變動（或到 max_phases）就停
-    change <- max(abs(ecm_pack(plan[setup$params], fit$values) - ecm_pack(plan[setup$params], init)))
-    n_full <- sum(!vapply(phases, `[[`, logical(1), "stale"))
-    if ((!fit$stale && change < 1e-5) || n_full >= max_phases || length(phases) >= 20 * max_phases) break
-    setup <- adapt(cm, setup, fit$values)
-    init <- fit$values
+  if (is.null(col)) {
+    fit <- ecm_phases(cm, plan, setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps)
+    setup <- fit$setup
+  } else {
+    fit <- ecm_phases(col$cm, col$plan, col$setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps)
   }
-  fit$phases <- do.call(rbind, lapply(phases, as.data.frame))
   fit$adaptive <- adaptive
+  if (!is.null(px)) fit$expanded <- list(phases = first$phases, n_steps = sum(first$phases$n_steps))
   if (!is.null(col)) {
     # 壓縮過的模型留在 fit$collapse（cond_se()、cond_check_ecm() 用它算目標函數）；
     # fit$cm、fit$plan、fit$setup 換回完整的，cond_scores() 這類以人為單位的函數照常用
@@ -171,6 +172,25 @@ ald_blocks_numeric <- function(plan) {
 }
 
 # 一個階段的 ECM（固定的節點）
+# 適應式積分：每個人的格點移到目前的事後平均與共變數，再跑一個階段。
+# 每個階段內單調；參數不再變動（或到 max_phases）就停。不是適應式時只有一個階段
+ecm_phases <- function(cm, plan, setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps, still = 1e-5) {
+  phases <- list()
+  repeat {
+    if (isTRUE(setup$adaptive)) setup <- adapt(cm, setup, init)
+    fit <- ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
+    phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
+      n_steps = fit$n_steps, stale = fit$stale)
+    if (!isTRUE(setup$adaptive)) break
+    change <- max(abs(ecm_pack(plan[setup$params], fit$values) - ecm_pack(plan[setup$params], init)))
+    n_full <- sum(!vapply(phases, `[[`, logical(1), "stale"))
+    if ((!fit$stale && change < still) || n_full >= max_phases || length(phases) >= 20 * max_phases) break
+    init <- fit$values
+  }
+  fit$phases <- do.call(rbind, lapply(phases, as.data.frame))
+  fit
+}
+
 # 適應式格點過時了沒有：每個人的事後平均相對這個階段開始時移動超過半個標準差，或標準差變了 1.5 倍以上。
 # 格點固定、先驗的變異數卻一直縮小時，數值積分會失真（先驗密度集中在某個節點上，目標函數沒有上界），
 # 所以要在走遠之前換格點。只用在會移動的格點：列舉的離散變數與固定格點不換
@@ -354,15 +374,20 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, 
     moved <- stale(s2)
     if (!moved && any(ok) && sum(d2^2) > 0) {
       alpha <- min(-sqrt(sum(d1^2) / sum(d2^2)), -1)
-      ua <- u2
-      ua[ok] <- u0[ok] - 2 * alpha * d1 + alpha^2 * d2
-      sa <- tryCatch({
-        xa <- evaluate(ecm_unpack(blocks, ua, s0$values))
-        list(x = xa, fx = step(xa))
-      }, error = function(e) NULL)
-      if (!is.null(sa)) n_steps <- n_steps + 1L
-      # 外插到格點涵蓋不到的地方時，那裡的目標函數不可信：停在 s2，換格點再繼續
-      if (!is.null(sa)) moved <- stale(sa$fx)
+      # 外插到格點涵蓋不到的地方時，那裡的目標函數不可信：縮短外插（alpha = -1 就是 s2），最多四次
+      for (try in 1:5) {
+        ua <- u2
+        ua[ok] <- u0[ok] - 2 * alpha * d1 + alpha^2 * d2
+        sa <- tryCatch({
+          xa <- evaluate(ecm_unpack(blocks, ua, s0$values))
+          list(x = xa, fx = if (stale(xa)) NULL else step(xa))
+        }, error = function(e) NULL)
+        if (!is.null(sa) && !is.null(sa$fx)) n_steps <- n_steps + 1L
+        far <- !is.null(sa) && (is.null(sa$fx) || stale(sa$fx))
+        if (!far || alpha > -1.2) break
+        alpha <- (alpha - 1) / 2
+      }
+      if (far) sa <- NULL
       if (!moved && !is.null(sa) && is.finite(sa$fx$objective) && sa$fx$objective >= s2$objective) {
         new_s0 <- sa$x
         new_s1 <- sa$fx
@@ -793,8 +818,11 @@ adapt_setup_numeric <- function(cm, setup, values, max_newton = 50, h = 1e-3) {
   }
   for (it in seq_len(max_newton)) {
     d <- derivs(X)
-    step <- t(vapply(seq_len(n), \(i) solve(neg_hess(d$H, i), d$g[i, ]), numeric(D)))
-    step <- matrix(step, n)
+    step <- if (D == 1) {
+      matrix(d$g[, 1] / pmax(-d$H[, 1, 1], 1e-6), n)
+    } else {
+      matrix(t(vapply(seq_len(n), \(i) solve(neg_hess(d$H, i), d$g[i, ]), numeric(D))), n)
+    }
     # 每個人各自做步長減半，只接受不下降的步
     todo <- rep(TRUE, n)
     for (halving in 1:30) {
@@ -814,7 +842,12 @@ adapt_setup_numeric <- function(cm, setup, values, max_newton = 50, h = 1e-3) {
   Q <- nrow(Z)
   arr <- array(0, c(n, Q, D))
   log_base <- matrix(0, n, Q)
-  for (i in seq_len(n)) {
+  if (D == 1) {
+    # 一維：每個人的尺度就是曲率的平方根倒數，不用逐人分解矩陣
+    scale <- 1 / sqrt(pmax(-d$H[, 1, 1], 1e-6))
+    arr[, , 1] <- X[, 1] + outer(scale, Z[, 1])
+    log_base[] <- outer(-log(scale) - 0.5 * log(2 * pi), 0.5 * Z[, 1]^2, "-")
+  } else for (i in seq_len(n)) {
     A <- t(chol(solve(neg_hess(d$H, i))))
     arr[i, , ] <- sweep(Z %*% t(A), 2, X[i, ], "+")
     log_base[i, ] <- -sum(log(diag(A))) - D / 2 * log(2 * pi) - 0.5 * rowSums(Z^2)

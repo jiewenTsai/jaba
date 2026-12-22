@@ -56,7 +56,12 @@ change of the other parameters that leaves the likelihood unchanged
 `speed + d * theta` with `rho - d`). The sampler finds these by a
 numerical check of the likelihood, and draws the size of the move from
 its exact normal conditional or by slice sampling, so only the priors are
-evaluated.}
+evaluated.
+For a multiple-group prior `theta[i] ~ normal(mu[g[i]], s[g[i]])` the shift
+also carries the free elements of `mu`. Groups that share little
+information with the others can drift together with the items mostly they
+answered; the directions in which this is slowest (up to three) are found
+during burn-in and get a random walk step of their own.}
 
 \item{state}{A sampler state (internal).}
 }

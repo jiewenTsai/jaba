@@ -319,7 +319,7 @@ group_moves <- function(cm, plan) {
       move$n_scaled <- t$n_elem + sum(vapply(names(move$coef), \(v)
         if (move$type == "scale") move$coef[[v]] * sum(rep_len(plan[[v]]$free %||% TRUE, plan[[v]]$n_elem)) else 0, numeric(1)))
       move$quadratic <- is_quadratic(cm, plan, move)
-      out <- c(out, list(move))
+      out <- c(out, list(move), carry_means(cm, plan, move))
     }
   }
   out
@@ -393,7 +393,7 @@ apply_move <- function(move, values, delta) {
     for (v in names(move$coef)) {
       k <- move$coef[[v]]
       k <- if (is.list(k)) k$sign * rep_len(as.vector(values[[k$var]]), length(values[[v]])) else k
-      new[[v]][] <- as.vector(values[[v]]) + k * delta
+      new[[v]][] <- as.vector(values[[v]]) + k * delta * (move$mask[[v]] %||% 1)
     }
   } else {
     new[[move$t]][] <- values[[move$t]] * exp(delta)
@@ -435,6 +435,34 @@ is_quadratic <- function(cm, plan, move) {
   values <- sorted_jitter(cm)
   all(vapply(intersect(names(move$coef), names(cm$ordered)), \(v) all(vapply(c(-50, 50), \(d)
     all(order_penalty(cm, plan[[v]], apply_move(move, values, d)[[v]]) == 0), logical(1))), logical(1)))
+}
+
+# 平移 theta 時，把它的先驗平均讀到的參數（各群的平均）一起帶走。用 fix() 固定的元素不動。
+# 只平移 theta 時，每一群的先驗都把它拉住，一次只能走一點點。帶著平均走，只剩固定的那一群在拉。
+# 任何方向的平移都是合法的移動，目標包含所有動到的先驗，所以不需要概似以外的不變性
+carry_means <- function(cm, plan, move) {
+  if (move$type != "shift") return(NULL)
+  k0 <- plan[[move$t]]$prior_decl
+  d <- cm$ir$decls[[k0]]
+  if (d$dist != "dnorm" || d$truncated) return(NULL)
+  vars <- Filter(\(v) {
+    b <- plan[[v]]
+    b$update %in% c("normal", "mh") && all(is.infinite(b$support)) && !v %in% c(names(cm$ordered), names(move$coef)) &&
+      length(b$mvn_children) == 0 && length(b$children) == 1 && b$children[[1]]$decl == k0
+  }, intersect(all.vars(jaba.ir::ir_dist_args(d)$mean), names(plan)))
+  # 平均要正好跟著平移（迴歸係數不會）
+  vars <- Filter(\(v) {
+    values <- jitter_values(cm, cm$values)
+    new <- values
+    new[[v]][] <- values[[v]] + 0.37
+    isTRUE(all.equal(decl_args(cm, k0, new)$mean, decl_args(cm, k0, values)$mean + 0.37))
+  }, vars)
+  if (length(vars) != 1) return(NULL)
+  move$coef[[vars]] <- 1
+  move$mask <- stats::setNames(list(as.numeric(free_mask(cm, vars, length(cm$values[[vars]])))), vars)
+  move$priors <- c(move$priors, stats::setNames(plan[[vars]]$prior_decl, vars))
+  move$quadratic <- is_quadratic(cm, plan, move)
+  list(move)
 }
 
 move_draw <- function(cm, plan, move, values) {
@@ -514,7 +542,7 @@ cond_check_mixing <- function(cm, plan = cond_plan(cm), values = NULL) {
   moves <- group_moves(cm, plan)
   out <- c(vapply(groups, \(g) group_spread(cm, g, values), numeric(1)),
     vapply(moves, \(m) move_spread(cm, plan, m, values), numeric(1)))
-  names(out) <- c(names(groups), vapply(moves, \(m) sprintf("%s(%s)", m$type, paste(c(m$t, m$by), collapse = ", ")), character(1)))
+  names(out) <- c(names(groups), vapply(moves, \(m) sprintf("%s(%s)", m$type, paste(c(m$t, m$by, names(m$mask)), collapse = ", ")), character(1)))
   out
 }
 
@@ -523,4 +551,129 @@ sorted_jitter <- function(cm) {
   values <- enforce_fixed(cm, jitter_values(cm, cm$values))
   for (v in names(cm$ordered)) values[[v]][] <- sort_along(values[[v]], cm$ordered[[v]]$axis)
   values
+}
+
+# ---- 連結弱的群一起移動 ------------------------------------------------------------------
+# 多群組模型的各群靠共同題目連起來。連結弱的時候，某幾群的能力、平均，連同主要由它們作答的題目
+# 可以一起漂移，概似幾乎不變，逐區塊的 Gibbs 走這個方向非常慢。
+#
+# 給定各群的位移 x（長度是群數），題目 u 跟著移動資訊加權的平均 w_u = sum_g I_gu x_g / I_.u，
+# 概似的二次近似變化是 Q(x) = sum_gu I_gu (x_g - w_u)^2，I_gu 是第 g 群在題目 u 上對能力的資訊。
+# 給定能力時平均的精確度是 M = diag(人數 / 變異數)。Q x = lambda M x 的小特徵值就是慢的方向。
+# 燒入期用當時的資訊算出方向並調步長，之後固定，所以是合法的（一維隨機漫步）MH。
+
+link_setup <- function(cm, plan, moves, max_dirs = 3) {
+  for (m in moves) {
+    if (is.null(m$mask) || length(m$mask) != 1) next
+    v <- names(m$mask)
+    t <- plan[[m$t]]
+    G <- length(cm$values[[v]])
+    child <- plan[[v]]$children[[1]]
+    if (G < 3 || length(t$children) != 1 || length(child$elem) != t$n_elem || anyNA(child$elem)) next
+    items <- setdiff(names(m$coef), v)
+    if (length(items) != 1) next
+    b <- plan[[items]]
+    k <- t$children[[1]]$decl
+    ch <- Filter(\(ch) ch$decl == k, b$children)
+    if (length(ch) != 1 || length(b$children) != 1) next
+    row_unit <- ch[[1]]$unit_row %||% ch[[1]]$elem
+    group <- integer(t$n_elem)
+    group[cm$elem_of_row[[t$prior_decl]]] <- child$elem
+    row_group <- group[t$children[[1]]$elem]
+    if (is.null(row_unit) || anyNA(row_unit) || anyNA(row_group)) next
+    return(list(move = m, mean = v, items = items, G = G, group = group, decl = k, row_unit = as.integer(row_unit),
+      row_group = as.integer(row_group), unit = b$unit %||% seq_len(b$n_elem), max_dirs = max_dirs, dirs = list(),
+      one = rep(1L, length(row_unit))))
+  }
+  NULL
+}
+
+# 目前狀態下的慢方向
+link_directions <- function(cm, l, values, h = 1e-2) {
+  at <- function(d) {
+    new <- values
+    new[[l$move$t]][] <- values[[l$move$t]] + d
+    decl_loglik(cm, l$decl, new)
+  }
+  info <- pmax(-(at(h) - 2 * at(0) + at(-h)) / h^2, 0)
+  U <- max(l$unit)
+  I <- matrix(sum_by(as.vector(info), l$row_group + (l$row_unit - 1L) * l$G, l$G * U), l$G, U)
+  W <- sweep(I, 2, pmax(colSums(I), 1e-10), "/")
+  Q <- diag(rowSums(I), l$G) - I %*% t(W)
+  Q <- (Q + t(Q)) / 2
+  sd <- decl_args(cm, cm_prior_decl(cm, l$move$t), values)$sd
+  M <- pmax(sum_by(rep_len(1 / sd^2, length(l$group)), l$group, l$G), 1e-8)
+  e <- eigen(Q / sqrt(outer(M, M)), symmetric = TRUE)
+  # 最小的那個是整體平移，已經有自己的移動。比值大於 1 的方向 Gibbs 自己就走得動
+  use <- utils::head(rev(seq_len(l$G))[-1], l$max_dirs)
+  use <- use[e$values[use] < 1]
+  fixed <- which(l$move$mask[[l$mean]] == 0)
+  lapply(use, \(j) {
+    x <- e$vectors[, j] / sqrt(M)
+    if (length(fixed) == 1) x <- x - x[fixed]
+    x <- x / max(abs(x))
+    w <- as.vector(crossprod(W, x))
+    # 題目元素的方向：整體平移的係數乘上該題的加權位移
+    k <- l$move$coef[[l$items]]
+    list(x = x, w = w[l$unit], coef = k, step = 1 / sqrt(max(sum((x * (Q %*% x))), 1)), acc = 0, tries = 0, n = 0)
+  })
+}
+
+cm_prior_decl <- function(cm, v) which(vapply(cm$ir$decls, \(d) d$type == "stoch" && d$target == v, logical(1)))[1]
+
+link_step <- function(cm, plan, l, values) {
+  target <- function(values) {
+    out <- loglik_by(cm, l$decl, values, l$one, 1L)
+    for (k in l$move$priors) out <- out + sum(decl_loglik(cm, k, values))
+    o <- cm$ordered[[l$items]]
+    if (!is.null(o)) out <- out + sum(order_penalty(cm, plan[[l$items]], values[[l$items]]))
+    out
+  }
+  now <- NULL
+  for (j in seq_along(l$dirs)) {
+    d <- l$dirs[[j]]
+    delta <- d$step * stats::rnorm(1)
+    new <- values
+    new[[l$move$t]][] <- values[[l$move$t]] + delta * d$x[l$group]
+    new[[l$mean]][] <- values[[l$mean]] + delta * d$x * l$move$mask[[l$mean]]
+    k <- if (is.list(d$coef)) d$coef$sign * rep_len(as.vector(values[[d$coef$var]]), length(d$w)) else d$coef
+    new[[l$items]][] <- as.vector(values[[l$items]]) + k * d$w * delta
+    now <- now %||% target(values)
+    after <- target(new)
+    ok <- is.finite(after) && log(stats::runif(1)) < after - now
+    if (ok) {
+      values <- new
+      now <- after
+    }
+    d$acc <- d$acc + ok
+    d$tries <- d$tries + 1
+    l$dirs[[j]] <- d
+  }
+  list(link = l, values = values)
+}
+
+# 燒入期：四分之一與二分之一處重算方向，每 25 次調一次步長（目標接受率 0.44）
+link_learn <- function(cm, state, it, n_burn) {
+  l <- state$link
+  if (is.null(l) || n_burn < 200) return(state)
+  if (it %in% c(n_burn %/% 4, n_burn %/% 2)) {
+    l$dirs <- link_directions(cm, l, state$values)
+  } else if (it %% 25 == 0) {
+    l$dirs <- lapply(l$dirs, \(d) {
+      if (d$tries >= 20) {
+        d$step <- d$step * exp(2 * (d$acc / d$tries - 0.44))
+        d$acc <- d$tries <- 0
+      }
+      d
+    })
+  }
+  state$link <- l
+  state
+}
+
+# 掃描結尾的移動：概似不變的群移動，以及連結弱的群一起移動
+add_moves <- function(cm, plan, state) {
+  state$moves <- keep_seed(group_moves(cm, plan))
+  state$link <- link_setup(cm, plan, state$moves)
+  state
 }

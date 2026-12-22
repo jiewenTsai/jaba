@@ -52,6 +52,11 @@
 #'   numerical check of the likelihood, and draws the size of the move from
 #'   its exact normal conditional or by slice sampling, so only the priors are
 #'   evaluated.
+#'   For a multiple-group prior `theta[i] ~ normal(mu[g[i]], s[g[i]])` the shift
+#'   also carries the free elements of `mu`. Groups that share little
+#'   information with the others can drift together with the items mostly they
+#'   answered; the directions in which this is slowest (up to three) are found
+#'   during burn-in and get a random walk step of their own.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
@@ -65,12 +70,12 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
   state <- gibbs_state(cm, plan, init)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(init[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
-  if (moves) state$moves <- keep_seed(group_moves(cm, plan))
+  if (moves) state <- add_moves(cm, plan, state)
   if (mh == "newton" && n_burn >= 200) state$groups <- mh_groups(cm, plan)
   for (it in seq_len(n_burn + n_iter)) {
     state$it <- it
     state <- gibbs_sweep(cm, plan, state)
-    if (it <= n_burn) state <- newton_learn(cm, state, it, n_burn)
+    if (it <= n_burn) state <- link_learn(cm, newton_learn(cm, state, it, n_burn), it, n_burn)
     if (it <= n_burn && it %% 50 == 0) state <- adapt_steps(state)
     if (it > n_burn) draws[it - n_burn, ] <- unlist(state$values[monitor], use.names = FALSE)
   }
@@ -128,6 +133,11 @@ gibbs_sweep <- function(cm, plan, state) {
   for (b in plan) {
     if (b$update %in% c("gamma", "invgamma")) state$values <- gamma_draw(cm, b, state$values)
     if (b$update %in% c("invwishart", "wishart")) state$values <- mat_draw(cm, b, state$values)
+  }
+  if (length(state$link$dirs) > 0) {
+    s <- link_step(cm, plan, state$link, state$values)
+    state$values <- s$values
+    state$link <- s$link
   }
   for (m in state$moves) state$values <- move_draw(cm, plan, m, state$values)
   state

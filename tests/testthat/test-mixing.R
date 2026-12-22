@@ -100,3 +100,38 @@ test_that("Newton proposals with moves mix better than the random walk", {
   z <- (new$mean - old$mean) / sqrt(new$sd^2 / new$ess + old$sd^2 / old$ess)
   expect_lt(max(abs(z)), z_max)
 })
+
+model_groups <- jaba.ir::jaba_model({
+  mu ~ normal(0, 1, dim = G) |> fix(fixmu)
+  s2 ~ inv_gamma(4, 3, dim = G)
+  d ~ normal(0, 1, dim = c(J, L))
+  theta ~ normal(mu[g], sqrt(s2[g]), dim = N) |> quadrature()
+  y ~ partial_credit(eta = theta[person], steps = d[item, ], observed = TRUE)
+})
+sim_groups <- function(N, J, G = 3L, seed = 4, spread = 1) {
+  set.seed(seed)
+  g <- rep(seq_len(G), length.out = N)
+  th <- stats::rnorm(N, spread * (g - 2), 1)
+  D <- matrix(stats::rnorm(J * 2, 0, 0.7), J)
+  # 相鄰的群共用一半的題目
+  keep <- outer(g, seq_len(J), \(g, j) abs((j - 1) / (J - 1) * (G - 1) + 1 - g) <= 1)
+  Y <- sapply(seq_len(J), \(j) sapply(th, \(t) sample(1:3, 1, prob = exp(c(0, cumsum(t - D[j, ]))))))
+  at <- which(keep, arr.ind = TRUE)
+  list(y = Y[at], person = at[, 1], item = at[, 2], g = g, N = N, J = J, L = 2L, G = G, fixmu = c(NA, 0, NA))
+}
+
+test_that("group means travel with the shift, and the moves of weakly linked groups pass the Geweke test", {
+  cm <- cond_model(model_groups, sim_groups(30, 4L))
+  err <- cond_check_mixing(cm)
+  expect_true("shift(theta, mu)" %in% names(err))
+  expect_lt(max(err), 1e-7)
+  l <- add_moves(cm, cond_plan(cm), list())$link
+  expect_equal(l$items, "d")
+  expect_gt(length(link_directions(cm, l, cm$values)), 0)
+  skip_on_cran()
+  cm <- cond_model(model_groups, sim_groups(12, 3L))
+  set.seed(21)
+  res <- cond_geweke(cm, n_iter = 20000, n_forward = 20000)
+  res <- res[!grepl("mu[2]", res$moment, fixed = TRUE), ]
+  expect_lt(max(abs(res$z)), z_max)
+})

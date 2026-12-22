@@ -6,14 +6,14 @@
 # m_il 是第 i 題得分 >= l 的人數，gamma_gr 是作答型態 g（一組題目）總分 r 的初等對稱函數，
 # n_gr 是型態 g 總分 r 的人數。CL 只能決定 delta 的相對位置，要用 fix() 固定一個元素。
 #
-# - cond_ecm()：prior = "ml" 是 CML，"map" 是 CL 乘上先驗的後驗眾數（BFGS），附資訊矩陣的標準誤
+# - cond_ecm()：prior = "ml" 是 CML，"map" 是 CL 乘上先驗的後驗眾數（牛頓法），附資訊矩陣的標準誤
 # - cond_gibbs()：題目參數以 CL 乘上先驗為目標，逐元素隨機漫步 MH（Gibbs-within-MH）。
 #   CL 不能拆成各題的乘積，所以逐元素依序接受。題目參數的超參數照原來的計畫更新
 #
 # 每一列的步驟參數 delta 由模型算出：部分給分是 cut - eta(theta = 0)，Bernoulli 是 -logit(theta = 0)，
 # 所以 b[item] + c[step]（RSM）、設計矩陣乘權重（LLTM）都可以。哪幾列是同一題由 delta 的值分組。
 
-cml_setup <- function(cm, latent) {
+cml_setup <- function(cm, latent, any_slope = FALSE) {
   if (!latent %in% cm$est_vars) stop(sprintf("jaba.cond: cml = `%s` is not an estimated variable", latent), call. = FALSE)
   decls <- cm$ir$decls
   reads <- lapply(decls, \(d) unique(unlist(lapply(jaba.ir::ir_dist_args(d), all.vars))))
@@ -27,7 +27,7 @@ cml_setup <- function(cm, latent) {
   if (d$dist == "dpcm") {
     pred <- a$eta
     cut <- a$cut
-    if (!is.null(a$disc) && !(is.numeric(a$disc) && all(a$disc == 1))) {
+    if (!any_slope && !is.null(a$disc) && !(is.numeric(a$disc) && all(a$disc == 1))) {
       stop("jaba.cond: CML needs the Rasch family; remove disc (the slope must be 1)", call. = FALSE)
     }
   } else if (d$dist == "dbern" && is.call(a$prob) && deparse1(a$prob[[1]]) %in% c("ilogit", "inv_logit", "plogis")) {
@@ -61,7 +61,7 @@ cml_setup <- function(cm, latent) {
     if (length(add) == 0) break
     excluded <- c(excluded, add)
   }
-  item_vars <- setdiff(intersect(reads[[k]], cm$est_vars), excluded)
+  item_vars <- setdiff(intersect(unique(c(all.vars(pred), all.vars(cut))), cm$est_vars), excluded)
   if (length(item_vars) == 0) stop("jaba.cond: CML found no item parameters", call. = FALSE)
   for (v in item_vars) {
     if (v %in% names(cm$ordered)) stop(sprintf("jaba.cond: ordered() on `%s` is not supported with CML", v), call. = FALSE)
@@ -103,7 +103,8 @@ cml_setup <- function(cm, latent) {
   N <- length(cm$values[[latent]])
   X <- matrix(NA_real_, N, J)
   X[cbind(person, item)[!is.na(score), , drop = FALSE]] <- score[!is.na(score)]
-  X <- X[rowSums(!is.na(X)) > 0, , drop = FALSE]
+  seen <- which(rowSums(!is.na(X)) > 0)
+  X <- X[seen, , drop = FALSE]
   out$m <- vapply(seq_len(L), \(l) colSums(X >= l, na.rm = TRUE), numeric(J))
   out$m <- matrix(out$m, J, L)
   obs <- !is.na(X)
@@ -115,6 +116,10 @@ cml_setup <- function(cm, latent) {
     as.numeric(tabulate(r + 1, nbins = sum(obs[g[1], ]) * L + 1))
   })
   names(out$patterns) <- names(out$counts) <- NULL
+  # 每個人的作答型態與總分（沒有作答的人是 NA）
+  out$person_pattern <- out$person_score <- rep(NA_integer_, N)
+  for (g in seq_along(groups)) out$person_pattern[seen[groups[[g]]]] <- g
+  out$person_score[seen] <- as.integer(rowSums(X, na.rm = TRUE))
   out$X <- X
   out$J <- J
   out$L <- L
@@ -202,19 +207,9 @@ cml_mode <- function(cm, plan, prior, init, max_iter) {
     out <- cml_logpost(cm, unpack(u), prior = prior == "map")
     if (is.finite(out)) out else -1e300
   }
-  u0 <- pack(init)
-  opt <- stats::optim(u0, f, method = "BFGS", control = list(fnscale = -1, reltol = 1e-15, maxit = max_iter))
-  # 再走幾步數值牛頓，讓梯度落到 1e-6 以下
-  H <- stats::optimHess(opt$par, f)
-  u <- opt$par
-  for (it in 1:5) {
-    g <- num_grad(f, u)
-    if (max(abs(g)) < 1e-7) break
-    step <- tryCatch(solve(H, g), error = function(e) NULL)
-    if (is.null(step)) break
-    if (f(u - step) >= f(u)) u <- u - step else break
-    H <- stats::optimHess(u, f)
-  }
+  fit <- cml_newton(cm, pack(init), unpack, f, prior, max_iter) %||% cml_bfgs(pack(init), f, max_iter)
+  u <- fit$u
+  H <- fit$H
   values <- unpack(u)
   V <- tryCatch(solve(-H), error = function(e) matrix(NA_real_, length(u), length(u)))
   sd_u <- sqrt(ifelse(diag(V) < 0, NA, diag(V)))  # 非正定時給 NA，不靜默變成 0
@@ -228,10 +223,152 @@ cml_mode <- function(cm, plan, prior, init, max_iter) {
     se[[v]] <- out
     at <- at + length(idx)
   }
-  structure(list(values = values, objective = f(u), converged = opt$convergence == 0,
-    iterations = opt$counts[[1]], gradient = max(abs(num_grad(f, u))), se = se,
+  structure(list(values = values, objective = f(u), converged = fit$converged,
+    iterations = fit$iterations, gradient = max(abs(fit$g)), method = fit$method, se = se,
     delta = cml_delta(cm$cml, values), prior = prior, cm = cm, plan = plan),
     class = "jaba_cond_cml")
+}
+
+# 牛頓法：條件概似的梯度與資訊矩陣由公式算（src/cml.cpp），再經過 delta 對參數的導數換到無界尺度。
+# delta 對參數是一次式時（Rasch、PCM、RSM、LLTM 沒有轉換的參數）條件概似是凹函數，牛頓步加減半一定上升。
+# 難度範圍大到要用對數尺度時回傳 NULL，呼叫端改用 cml_bfgs()
+cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) {
+  cml <- cm$cml
+  p <- length(u)
+  delta <- function(u) as.vector(cml_delta(cml, unpack(u)))
+  score <- function(u, hess) {
+    d <- cml_delta(cml, unpack(u))
+    if (any(!is.finite(d))) return(NULL)
+    s <- .cml_score(dbl(d), dbl(cml$m), cml$patterns, cml$counts, hess)
+    if (s$ok) s
+  }
+  jac <- function(u) {
+    vapply(seq_len(p), \(k) {
+      e <- replace(numeric(p), k, h)
+      (delta(u + e) - delta(u - e)) / (2 * h)
+    }, numeric(cml$J * cml$L))
+  }
+  # delta 是不是 u 的一次式：兩個方向各走一大步，和一階展開比
+  J <- matrix(jac(u), ncol = p)
+  linear <- all(vapply(c(0.7, -1.3), \(a) {
+    e <- a * sin(seq_len(p) * 1.7 + 0.4)
+    isTRUE(all.equal(delta(u + e), delta(u) + as.vector(J %*% e), tolerance = 1e-7))
+  }, logical(1)))
+  if (linear) J[abs(J) < 1e-9] <- 0
+  prior_part <- if (prior == "map") cml_prior_derivs(cm, unpack) else \(u, hess) list(g = 0, H = 0)
+  derivs <- function(u, hess = TRUE) {
+    s <- score(u, hess)
+    if (is.null(s)) return(NULL)
+    if (!linear) J <<- matrix(jac(u), ncol = p)
+    pr <- prior_part(u, hess)
+    out <- list(g = as.vector(crossprod(J, as.vector(s$grad))) + pr$g)
+    if (hess) out$H <- -crossprod(J, s$info %*% J) + pr$H
+    out
+  }
+  now <- derivs(u)
+  if (is.null(now)) return(NULL)
+  f0 <- f(u)
+  done <- FALSE
+  it <- 0
+  while (it < min(max_iter, 200)) {
+    if (max(abs(now$g)) < 1e-7) {
+      done <- TRUE
+      break
+    }
+    it <- it + 1
+    # 有題目的某一步沒有人通過（或都通過）時 ML 在無窮遠，資訊矩陣會接近奇異：加一點對角線
+    A <- -now$H
+    ridge <- ridge0 * max(abs(diag(A)))
+    repeat {
+      R <- tryCatch(chol(A + diag(ridge, p)), error = function(e) NULL)
+      if (!is.null(R)) break
+      ridge <- max(10 * ridge, 1e-8 * max(abs(diag(A)), 1))
+    }
+    step <- backsolve(R, forwardsolve(t(R), now$g))
+    gain <- sum(step * now$g)
+    # 預期的增量已經在捨入誤差以下
+    if (gain < 1e-13 * (1 + abs(f0))) {
+      done <- ridge0 > 0 || ridge == 0
+      u <- u + step
+      now <- derivs(u) %||% return(NULL)
+      break
+    }
+    a <- min(1, 5 / max(abs(step)))
+    repeat {
+      f1 <- f(u + a * step)
+      if (f1 >= f0) break
+      a <- a / 2
+      if (a < 1e-10) break
+    }
+    if (a < 1e-10) break
+    u <- u + a * step
+    f0 <- f1
+    now <- derivs(u)
+    if (is.null(now)) return(NULL)
+  }
+  if (!linear) {
+    # 參數有非線性轉換時，標準誤要用真正的二階導數：對梯度做差分
+    H <- vapply(seq_len(p), \(k) {
+      e <- replace(numeric(p), k, 1e-4)
+      (derivs(u + e, FALSE)$g - derivs(u - e, FALSE)$g) / 2e-4
+    }, numeric(p))
+    now$H <- (H + t(H)) / 2
+  }
+  list(u = u, g = now$g, H = matrix(now$H, p), converged = done, iterations = it, method = "newton")
+}
+
+# 先驗部分在無界尺度上的梯度與 Hessian。每個元素各自獨立的先驗（最常見）同時移動所有元素，
+# 只要求值三次。讀到別的題目參數的先驗（階層式）逐元素差分
+cml_prior_derivs <- function(cm, unpack, h = 1e-4) {
+  cml <- cm$cml
+  own <- Filter(\(kk) {
+    d <- cm$ir$decls[[kk]]
+    d$target %in% cml$item_vars && !any(unlist(lapply(jaba.ir::ir_dist_args(d), all.vars)) %in% cml$item_vars) &&
+      length(cm$elem_of_row[[kk]]) == d$n_rows
+  }, cml$other_decls)
+  rest <- setdiff(cml$other_decls, own)
+  # 每個 u 對應到哪個變數的哪個元素
+  free <- cond_plan(cm)$.cml$free
+  tab <- do.call(rbind, lapply(names(free), \(v) data.frame(var = v, elem = which(free[[v]]))))
+  row_lp <- function(u) {
+    values <- unpack(u)
+    out <- numeric(length(u))
+    for (kk in own) {
+      ll <- decl_loglik(cm, kk, values)
+      at <- match(paste(cm$ir$decls[[kk]]$target, cm$elem_of_row[[kk]]), paste(tab$var, tab$elem))
+      ok <- !is.na(at)
+      out[at[ok]] <- out[at[ok]] + ll[ok]
+    }
+    out
+  }
+  f <- function(u) sum(vapply(rest, \(kk) sum(decl_loglik(cm, kk, unpack(u))), numeric(1)))
+  function(u, hess) {
+    a <- row_lp(u + h)
+    b <- row_lp(u - h)
+    g <- (a - b) / (2 * h)
+    H <- if (hess) diag((a - 2 * row_lp(u) + b) / h^2, length(u)) else 0
+    if (length(rest) > 0) {
+      g <- g + num_grad(f, u)
+      if (hess) H <- H + stats::optimHess(u, f)
+    }
+    list(g = g, H = H)
+  }
+}
+
+# 對數尺度的條件概似加數值差分：慢，只在 cml_newton() 不能用時用
+cml_bfgs <- function(u0, f, max_iter) {
+  opt <- stats::optim(u0, f, method = "BFGS", control = list(fnscale = -1, reltol = 1e-15, maxit = max_iter))
+  H <- stats::optimHess(opt$par, f)
+  u <- opt$par
+  for (it in 1:5) {
+    g <- num_grad(f, u)
+    if (max(abs(g)) < 1e-7) break
+    step <- tryCatch(solve(H, g), error = function(e) NULL)
+    if (is.null(step)) break
+    if (f(u - step) >= f(u)) u <- u - step else break
+    H <- stats::optimHess(u, f)
+  }
+  list(u = u, g = num_grad(f, u), H = H, converged = opt$convergence == 0, iterations = opt$counts[[1]], method = "bfgs")
 }
 
 num_grad <- function(f, u, h = 1e-5) {

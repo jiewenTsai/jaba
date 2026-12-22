@@ -269,12 +269,12 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   }
   forward <- t(replicate(n_forward, g(cond_simulate(cm, cm$values, "all"))))
   state <- gibbs_state(cm, plan, cond_simulate(cm, cm$values, "all"))
-  if (moves) state$moves <- keep_seed(group_moves(cm, plan))
+  if (moves) state <- add_moves(cm, plan, state)
   if (mh == "newton" && n_warmup >= 200) state$groups <- mh_groups(cm, plan)
   for (it in seq_len(n_warmup)) {
     state$it <- it
     state <- gibbs_sweep(cm, plan, state)
-    state <- newton_learn(cm, state, it, n_warmup)
+    state <- link_learn(cm, newton_learn(cm, state, it, n_warmup), it, n_warmup)
     state$values <- cond_simulate(cm, state$values, "data")
     if (it %% 50 == 0) state <- adapt_steps(state)
   }
