@@ -64,17 +64,19 @@ information with the others can drift together with the items mostly they
 answered; the directions in which this is slowest (up to three) are found
 during burn-in and get a random walk step of their own.}
 
-\item{collapse}{`TRUE` samples the parameters with the `quadrature()`
-variable summed out on the grid that [cond_ecm()] uses, and with persons
-that have the same posterior merged (see `collapse` in [cond_ecm()]). The
-target is the posterior whose mode `cond_ecm(prior = "map")` finds. A
-sweep draws, for every class of persons, how many of them sit at each
-node, then updates every parameter by random-walk MH given these counts.
-The cost depends on the number of classes, not of persons. The fit starts
-from the ECM solution, where the grid is set and then kept. `init`, `rng`,
-`mh` and `moves` are not used; `monitor` can only name parameters. The
-result also has `eap` and `psd` of the quadrature variable for every
-person, `n_patterns` and `start` (the ECM fit).}
+\item{collapse}{`TRUE` samples the parameters from their marginal posterior:
+the `quadrature()` variable is summed out on the grid that [cond_ecm()]
+uses, and persons with the same posterior are merged (see `collapse` in
+[cond_ecm()]). This is the posterior whose mode `cond_ecm(prior = "map")`
+finds. The fit starts with that ECM fit, then takes the curvature at the
+mode, and proposes all parameters at once from the normal approximation
+(Metropolis-Hastings; the proposal moves only part of the way when the
+acceptance rate is low). One iteration costs one evaluation of the
+marginal likelihood, which depends on the number of classes, not of
+persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
+name parameters. The result also has `eap` and `psd` of the quadrature
+variable for every person (averaged over the draws), `accept` (one
+number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit).}
 
 \item{state}{A sampler state (internal).}
 }

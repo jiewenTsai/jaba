@@ -1,4 +1,4 @@
-# cond_gibbs(collapse = TRUE)：能力在格點上消去，後驗相同的人合併
+# cond_gibbs(collapse = TRUE)：能力在格點上消去，後驗相同的人合併，參數從邊際後驗抽
 
 test_that("the merged sampler returns parameters and person summaries", {
   d <- sim_poly(N = 300, J = 4, K = 3, type = "pcm")
@@ -11,6 +11,7 @@ test_that("the merged sampler returns parameters and person summaries", {
   expect_equal(g$n_patterns, length(unique(rowSums(d$wide))))
   expect_length(g$eap, d$N)
   expect_true(all(g$psd > 0))
+  expect_gt(g$accept, 0.2)
   # 總分相同的人摘要相同，總分越高能力越高
   score <- rowSums(d$wide)
   expect_true(all(tapply(g$eap, score, \(x) diff(range(x))) == 0))
@@ -21,16 +22,27 @@ test_that("the merged sampler returns parameters and person summaries", {
   expect_error(cond_gibbs(cond_model(model_lca, sim_lca()), n_iter = 5, n_burn = 5, collapse = TRUE), "collapse = TRUE needs")
 })
 
-test_that("counts drawn for every class add up to its size", {
-  set.seed(2)
-  P <- matrix(stats::rexp(40), 8)
-  P <- P / rowSums(P)
-  size <- c(1, 5, 0, 100, 3, 1, 2000, 7)
-  n <- draw_counts(P, size)
-  expect_equal(rowSums(n), size)
-  expect_true(all(n >= 0))
-  big <- colMeans(t(replicate(400, draw_counts(P[7, , drop = FALSE], 2000)[1, ]))) / 2000
-  expect_lt(max(abs(big - P[7, ])), 0.01)
+test_that("the gradient from the EM identity is the gradient of the marginal posterior", {
+  d <- sim_2pl(N = 300, J = 4, seed = 5)
+  cm <- cond_model(model_2pl, d)
+  fit <- cond_ecm(cm, prior = "map")
+  setup <- fit$collapse$setup %||% fit$setup
+  ccm <- fit$collapse$cm %||% fit$cm
+  plan <- fit$collapse$plan %||% fit$plan
+  setup$stack_cache <- new.env(parent = emptyenv())
+  setup$stack_init <- fit$values
+  m <- marginal_frame(ccm, setup, plan[setup$params], fit$values)
+  set.seed(1)
+  u <- m$u0 + stats::rnorm(m$p, 0, 0.1)
+  numeric_grad <- vapply(seq_len(m$p), \(j) {
+    e <- replace(numeric(m$p), j, 1e-5)
+    (m$lp(u + e)$value - m$lp(u - e)$value) / 2e-5
+  }, numeric(1))
+  expect_equal(m$grad(u), numeric_grad, tolerance = 1e-5)
+  # 眾數上梯度是 0，曲率是正定的
+  lap <- marginal_laplace(m)
+  expect_lt(max(abs(m$grad(lap$mode)) * sqrt(diag(lap$cov))), 1e-3)
+  expect_true(all(eigen(lap$cov, symmetric = TRUE)$values > 0))
 })
 
 test_that("the merged sampler and the sampler with one theta per person agree", {
@@ -47,8 +59,8 @@ test_that("the merged sampler and the sampler with one theta per person agree", 
     z <- (colMeans(A) - colMeans(B)) / sqrt(apply(A, 2, batch_mcse)^2 + apply(B, 2, batch_mcse)^2)
     expect_lt(max(abs(z)), z_max)
     ratio <- apply(A, 2, stats::sd) / apply(B, 2, stats::sd)
-    expect_gt(min(ratio), 0.75)
-    expect_lt(max(ratio), 1.3)
+    expect_gt(min(ratio), 0.8)
+    expect_lt(max(ratio), 1.25)
   }
   agree(model_pcm, sim_poly(N = 800, J = 5, K = 3, type = "pcm"), setdiff(cond_model(model_pcm, sim_poly(N = 50, J = 5, K = 3, type = "pcm"))$est_vars, "theta"))
   agree(model_2pl, sim_2pl(N = 500, J = 5, seed = 3), c("a", "b"))
