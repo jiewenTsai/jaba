@@ -207,6 +207,26 @@ code_render <- function(m, note, y, resp, aug = NULL, w = NULL) {
     sprintf("num <- num + sum_by(rep_len(%sc1 * (%s - c0) / %s, %d), %s, %d)", W, resp, s2, m$rows, g, n))
 }
 
+# 圖物件 g（cond_messages()）裡這條邊的訊息；沒有圖或那條邊沒有閉式訊息時，從模型建
+code_lookup <- function(cm, g) {
+  force(g)
+  function(b, child) {
+    for (m in g$messages) {
+      if (identical(m$to, b$var) && identical(m$decl, child$decl) && m$kind %in% c("normal", "gamma")) return(m)
+    }
+    code_message(cm, b, child)
+  }
+}
+
+# 使用者自己寫的步驟（change_node()、add_node()）：加上說明，並回報讀到的名字
+code_custom <- function(v, lines, what) c(sprintf("# %s: %s", v, what), lines, "")
+
+code_start <- function(v, x) {
+  start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
+  shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
+  sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v)
+}
+
 code_edge_label <- function(m) sprintf("# message %s -> %s (%s rows)", m$from, m$to, m$family)
 
 # 這段程式裡的名字不能和模型、資料的名字相同
@@ -271,7 +291,8 @@ code_free <- function(s) {
 #' rows. For any other block the error names it. With Metropolis blocks the
 #' function also returns `accept`, the acceptance rate of each.
 #'
-#' @param cm A model from [cond_model()].
+#' @param cm A model from [cond_model()], or a graph from [cond_messages()]
+#'   (changed with [set_message()], [change_node()] or [add_node()]).
 #' @param method `"gibbs"` for the sampler, `"ecm"` for the ECM algorithm
 #'   that finds the posterior mode with the `quadrature()` variable summed
 #'   out on a grid. The ECM function takes `data`, `max_iter`, `tol` and
@@ -291,18 +312,28 @@ code_free <- function(s) {
 #'   takes `data`, `n_iter`, `n_burn` and `init` (a list of start values) and
 #'   returns a list with `draws` and `values`.
 #' @export
-cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file = NULL, name = NULL, n_nodes = NULL) {
+cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, name = NULL, n_nodes = NULL) {
   method <- match.arg(method)
+  g <- NULL
+  if (inherits(cm, "jaba_cond_messages")) {
+    g <- cm
+    cm <- g$cm
+    plan <- plan %||% g$plan
+  }
+  plan <- plan %||% cond_plan(cm)
   if (!is.null(cm$cml)) code_stop("conditional likelihood models")
   if (method == "ecm") {
-    out <- unname(code_ecm(cm, plan, name %||% "ecm_fit", n_nodes))
+    out <- unname(code_ecm(cm, plan, name %||% "ecm_fit", n_nodes, g))
     if (!is.null(file)) writeLines(out, file)
     return(structure(out, class = "jaba_cond_code"))
   }
   name <- name %||% "gibbs_sampler"
   est <- cm$est_vars
   data_names <- ls(cm$input_env)
-  clash <- intersect(code_reserved, c(est, data_names))
+  msg_of <- code_lookup(cm, g)
+  custom <- g$custom$gibbs %||% list()
+  added <- Filter(\(a) !is.null(a$gibbs), g$added %||% list())
+  clash <- intersect(code_reserved, c(est, data_names, names(added)))
   if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
   used_data <- character()
   out <- character()
@@ -353,7 +384,9 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     k
   }
   # ---- MH 區塊（隨機漫步，和 cond_gibbs(mh = "rw") 相同）----
-  mh_blocks <- Filter(\(b) b$update == "mh", plan)
+  mh_blocks <- Filter(\(b) b$update == "mh" && !b$var %in% names(custom), plan)
+  note_lines <- function(lines) used_data <<- union(used_data, intersect(all.vars(parse(text = lines)), data_names))
+  own_step <- "your own step (change_node())"
   mh_setup <- character()
   mh_body <- character()
   helpers <- character()
@@ -428,9 +461,14 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
       dinvgamma = sprintf("(dgamma(1 / %s, shape = %s, scale = %s, log = TRUE) - 2 * log(%s))", v, a$shape, a$rate, v),
       code_stop("the %s prior of the mh block `%s`", d$dist, v))
   }
-  for (b in mh_blocks) {
+  for (b in Filter(\(b) b$update == "mh", plan)) {
     v <- b$var
     n <- b$n_elem
+    if (v %in% names(custom)) {
+      note_lines(custom[[v]])
+      mh_body <- c(mh_body, paste0("    ", code_custom(v, custom[[v]], own_step)))
+      next
+    }
     own_names <- c(sprintf("%s_new", v), sprintf("mh_%s", v), sprintf("log_target_%s", v), sprintf("unit_%s", v), sprintf("pos_%s", v))
     if (any(own_names %in% c(est, data_names))) code_stop("a name like `%s_new` is used by the generated code", v)
     if (!is.null(b$free)) code_stop("the mh block `%s` has fixed elements", v)
@@ -547,6 +585,11 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
   for (b in plan) {
     if (b$update != "normal") next
     v <- b$var
+    if (v %in% names(custom)) {
+      note_lines(custom[[v]])
+      for (l in code_custom(v, custom[[v]], own_step)) line("%s", l)
+      next
+    }
     if (length(b$mvn_children) > 0) code_stop("the normal block `%s` has a multi_normal child", v)
     k <- prior_ok(b)
     a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
@@ -554,7 +597,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     line("prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), b$n_elem)
     line("num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), b$n_elem)
     for (child in b$children) {
-      m <- code_message(cm, b, child)
+      m <- msg_of(b, child)
       y <- target_text(m$decl)
       line("%s", code_edge_label(m))
       for (l in code_render(m, note, y, if (cm$families[[m$decl]]$log_response) sprintf("log(%s)", y) else y,
@@ -576,6 +619,11 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
   for (b in plan) {
     if (!b$update %in% c("gamma", "invgamma")) next
     v <- b$var
+    if (v %in% names(custom)) {
+      note_lines(custom[[v]])
+      for (l in code_custom(v, custom[[v]], own_step)) line("%s", l)
+      next
+    }
     k <- prior_ok(b)
     a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
     what <- if (b$update == "gamma") v else sprintf("1 / %s", v)
@@ -583,7 +631,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     line("shape <- rep_len(%s, %d)", note(a$shape), b$n_elem)
     line("rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), b$n_elem)
     for (child in b$children) {
-      m <- code_message(cm, b, child)
+      m <- msg_of(b, child)
       y <- target_text(m$decl)
       line("%s", code_edge_label(m))
       for (l in code_render(m, note, y, if (cm$families[[m$decl]]$log_response) sprintf("log(%s)", y) else y)) line("%s", l)
@@ -592,7 +640,16 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     blank()
   }
   other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma", "mh"), plan)
-  if (length(other) > 0) code_stop("the %s block `%s`", other[[1]]$update, other[[1]]$var)
+  for (b in other) {
+    if (!b$var %in% names(custom)) code_stop("the %s block `%s`", b$update, b$var)
+    note_lines(custom[[b$var]])
+    for (l in code_custom(b$var, custom[[b$var]], own_step)) line("%s", l)
+  }
+  # ---- 使用者加的節點 ----
+  for (a in added) {
+    note_lines(a$gibbs)
+    for (l in code_custom(a$name, a$gibbs, "a node you added (add_node())")) line("%s", l)
+  }
   # ---- 組起來 ----
   model_lines <- deparse(cm$code %||% quote(NULL))
   head <- c(
@@ -662,12 +719,10 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     "    }", "")
   used_data <- union(used_data, character())
   out <- c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values")
-  for (v in est) {
-    x <- cm$values[[v]]
-    start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
-    shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
-    out <- c(out, sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v))
-  }
+  for (v in est) out <- c(out, code_start(v, cm$values[[v]]))
+  for (a in added) out <- c(out, code_start(a$name, a$start))
+  n_of <- function(v) length(if (v %in% names(added)) added[[v]]$start else cm$values[[v]])
+  est <- c(est, names(added))
   if (length(mh_setup) > 0) out <- c(out, "", mh_setup[-length(mh_setup)])
   accept_text <- if (length(mh_blocks) == 0) "" else sprintf(", accept = c(%s)",
     paste(sprintf("%s = sum(mh_%s$accepted) / sum(mh_%s$tries)", names(mh_blocks), names(mh_blocks), names(mh_blocks)), collapse = ", "))
@@ -710,7 +765,10 @@ cond_draw_tnorm <- function(mean, sd = 1, lower = -Inf, upper = Inf) {
 # 一輪：E 步（每個人在每個節點的事後權重），再依序對每個參數區塊做 CM 步（權重固定）。
 # 和 cond_ecm(prior = "map", accelerate = FALSE, newton = FALSE, collapse = FALSE) 同樣的步驟
 
-code_ecm <- function(cm, plan, name, n_nodes) {
+code_ecm <- function(cm, plan, name, n_nodes, g = NULL) {
+  msg_of <- code_lookup(cm, g)
+  custom <- g$custom$ecm %||% list()
+  added <- Filter(\(a) !is.null(a$ecm), g$added %||% list())
   setup <- keep_seed(ecm_setup(cm, plan, "map", n_nodes))
   latent <- setup$latent
   if (is.null(latent) || isTRUE(setup$joint) || !is.null(setup$bifactor) || isTRUE(setup$discrete) || isTRUE(setup$prior_varies) ||
@@ -722,7 +780,7 @@ code_ecm <- function(cm, plan, name, n_nodes) {
   data_names <- ls(cm$input_env)
   reserved <- c(code_reserved, "nodes", "log_w", "W", "q", "w", "omega", "joint", "objective", "e_step", "pg_mean", "max_iter", "tol",
     "top", "log_marginal", "old", "new", "eta", "state", "x")
-  clash <- intersect(reserved, c(cm$est_vars, data_names))
+  clash <- intersect(reserved, c(cm$est_vars, data_names, names(added)))
   if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
   used_data <- character()
   note <- function(e, par = FALSE) {
@@ -834,10 +892,16 @@ code_ecm <- function(cm, plan, name, n_nodes) {
   # ---- CM 步 ----
   body <- character()
   line <- function(indent, ...) body <<- c(body, paste0(strrep(" ", 4 + indent), sprintf(...)))
+  note_lines <- function(lines) used_data <<- union(used_data, intersect(all.vars(parse(text = lines)), data_names))
   for (b in blocks) {
     v <- b$var
     n <- b$n_elem
     k <- b$prior_decl
+    if (v %in% names(custom)) {
+      note_lines(custom[[v]])
+      for (l in code_custom(v, custom[[v]], "your own step (change_node())")) line(0, "%s", l)
+      next
+    }
     if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(n))) code_stop("the prior of `%s` does not cover its elements in order", v)
     if (k %in% setup$weighted_decls) code_stop("the prior of `%s` reads `%s`", v, latent)
     a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
@@ -847,8 +911,10 @@ code_ecm <- function(cm, plan, name, n_nodes) {
       line(0, "prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), n)
       line(0, "num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), n)
       for (child in b$children) {
-        m <- code_message(cm, b, child, ecm_expr)
+        m <- msg_of(b, child)
         kc <- m$decl
+        # 讀到積分變數的訊息：式子裡的積分變數換成第 q 個節點
+        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
         if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
         if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         y <- target_text(kc)
@@ -869,8 +935,10 @@ code_ecm <- function(cm, plan, name, n_nodes) {
       line(0, "shape <- rep_len(%s, %d)", note(a$shape), n)
       line(0, "rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), n)
       for (child in b$children) {
-        m <- code_message(cm, b, child, ecm_expr)
+        m <- msg_of(b, child)
         kc <- m$decl
+        # 讀到積分變數的訊息：式子裡的積分變數換成第 q 個節點
+        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
         if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
         if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         y <- target_text(kc)
@@ -895,6 +963,10 @@ code_ecm <- function(cm, plan, name, n_nodes) {
     }
     body <- c(body, "")
   }
+  for (a in added) {
+    note_lines(a$ecm)
+    for (l in code_custom(a$name, a$ecm, "a node you added (add_node())")) line(0, "%s", l)
+  }
   num17 <- function(x) paste0("c(", paste(format(x, digits = 17), collapse = ", "), ")")
   head <- c(
     sprintf("# ECM algorithm written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond")),
@@ -912,12 +984,9 @@ code_ecm <- function(cm, plan, name, n_nodes) {
     sprintf("  nodes <- %s", num17(setup$nodes[, 1])),
     sprintf("  log_w <- %s", num17(setup$log_prior_nodes)))
   starts <- character()
-  for (v in est) {
-    x <- cm$values[[v]]
-    start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
-    shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
-    starts <- c(starts, sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v))
-  }
+  for (v in est) starts <- c(starts, code_start(v, cm$values[[v]]))
+  for (a in added) starts <- c(starts, code_start(a$name, a$start))
+  est <- c(est, names(added))
   c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values", starts, "", fn, "",
     "  state <- e_step()", "  objective <- state$objective", "  for (it in seq_len(max_iter)) {", "    W <- state$weights", body,
     "    new <- e_step()", "    objective <- c(objective, new$objective)", "    old <- state$objective", "    state <- new",
@@ -949,13 +1018,8 @@ code_ecm <- function(cm, plan, name, n_nodes) {
 #'   frames) and `messages` (a list, one per edge, with the expressions).
 #' @export
 cond_messages <- function(cm, plan = cond_plan(cm)) {
-  txt <- function(e) if (is.null(e)) "" else code_text(e)
   messages <- list()
-  rows <- list()
   for (b in plan) {
-    d <- cm$ir$decls[[b$prior_decl]]
-    rows[[length(rows) + 1]] <- data.frame(from = sprintf("prior %s", sub("^d", "", d$dist)), to = b$var, kind = b$update, rows = d$n_rows,
-      group = "", c1 = "", c0 = "")
     messages[[length(messages) + 1]] <- list(from = "prior", to = b$var, decl = b$prior_decl, kind = "prior")
     for (child in b$children) {
       m <- if (b$update %in% c("normal", "gamma", "invgamma")) tryCatch(code_message(cm, b, child), error = function(e) NULL)
@@ -964,20 +1028,138 @@ cond_messages <- function(cm, plan = cond_plan(cm)) {
           rows = cm$ir$decls[[child$decl]]$n_rows, n = b$n_elem, kind = "density")
       }
       messages[[length(messages) + 1]] <- m
-      rows[[length(rows) + 1]] <- data.frame(from = sprintf("%s (%s)", m$from, if (m$family == "general") cm$ir$decls[[m$decl]]$dist else m$family),
-        to = m$to, kind = m$kind, rows = m$rows, group = txt(m$group), c1 = txt(m$c1 %||% m$scale1), c0 = txt(m$c0 %||% m$eta))
     }
   }
-  nodes <- data.frame(node = names(plan), elements = vapply(plan, \(b) b$n_elem, numeric(1)),
-    update = vapply(plan, `[[`, "", "update"), messages = vapply(plan, \(b) length(b$children) + 1, numeric(1)), row.names = NULL)
-  structure(list(nodes = nodes, edges = do.call(rbind, rows), messages = messages), class = "jaba_cond_messages")
+  graph_tables(structure(list(cm = cm, plan = plan, messages = messages, custom = list(gibbs = list(), ecm = list()), added = list()),
+    class = "jaba_cond_messages"))
+}
+
+# 節點表與邊表（給人看的），從 messages、custom、added 重算
+graph_tables <- function(g) {
+  cm <- g$cm
+  txt <- function(e) if (is.null(e)) "" else code_text(e)
+  own <- function(v) paste(c(if (v %in% names(g$custom$gibbs)) "gibbs", if (v %in% names(g$custom$ecm)) "ecm"), collapse = ", ")
+  rows <- lapply(g$messages, \(m) {
+    d <- cm$ir$decls[[m$decl]]
+    if (m$kind == "prior") {
+      return(data.frame(from = sprintf("prior %s", sub("^d", "", d$dist)), to = m$to, kind = g$plan[[m$to]]$update, rows = d$n_rows,
+        group = "", c1 = "", c0 = "", changed = ""))
+    }
+    data.frame(from = sprintf("%s (%s)", m$from, if (m$family == "general") d$dist else m$family), to = m$to, kind = m$kind, rows = m$rows,
+      group = txt(m$group), c1 = txt(m$c1 %||% m$scale1), c0 = txt(m$c0 %||% m$eta), changed = if (isTRUE(m$changed)) "yes" else "")
+  })
+  plan <- g$plan
+  g$nodes <- rbind(
+    data.frame(node = names(plan), elements = vapply(plan, \(b) b$n_elem, numeric(1)), update = vapply(plan, `[[`, "", "update"),
+      messages = vapply(plan, \(b) length(b$children) + 1, numeric(1)), own_step = vapply(names(plan), own, ""), row.names = NULL),
+    do.call(rbind, lapply(g$added, \(a) data.frame(node = a$name, elements = length(a$start), update = "added", messages = 0,
+      own_step = paste(c(if (!is.null(a$gibbs)) "gibbs", if (!is.null(a$ecm)) "ecm"), collapse = ", ")))))
+  g$edges <- do.call(rbind, rows)
+  g
+}
+
+# 使用者給的式子：字串或 quote() 都可以
+graph_expr <- function(x) {
+  if (is.character(x)) x <- parse(text = x)[[1]]
+  if (!(is.language(x) || is.numeric(x))) stop("jaba.cond: give an expression as text or with quote()", call. = FALSE)
+  x
+}
+
+graph_lines <- function(x, what) {
+  if (is.null(x)) return(NULL)
+  if (!is.character(x)) stop(sprintf("jaba.cond: `%s` must be R code as text, one line per element", what), call. = FALSE)
+  x <- unlist(strsplit(x, "\n", fixed = TRUE))
+  tryCatch(parse(text = x), error = function(e) stop(sprintf("jaba.cond: the code in `%s` does not parse: %s", what, conditionMessage(e)),
+    call. = FALSE))
+  x
+}
+
+#' Change the graph a program is written from
+#'
+#' `g <- cond_messages(cm)` is the graph; `cond_code(g, "gibbs")` or
+#' `cond_code(g, "ecm")` writes the program from it. These functions change
+#' the graph first.
+#'
+#' * `set_message()` changes the expressions of one edge. A normal message
+#'   has `c1`, `c0` (the row's linear predictor is `c0 + c1 * x[group]`),
+#'   `group`, and `scale` (normal rows) or `size` (logit rows). A gamma
+#'   message has `scale1` (the row scale when the node is 1), `eta` (the row
+#'   mean) and `group`. Both programs use the changed message. Only this edge
+#'   changes: when the change stands for a different model, change the other
+#'   edges of the same declaration too.
+#' * `change_node()` replaces the update of one node with your own R code: lines
+#'   that assign the node. The code can use every node and data variable by
+#'   name, and in ECM code `W` (persons by nodes weights) and `nodes`. This
+#'   also works for nodes [cond_code()] cannot write itself.
+#' * `add_node()` adds a node that is not in the model, with a start value
+#'   and the code that updates it, run at the end of each sweep (or of each
+#'   round of CM steps). It is returned with the other nodes. To make other
+#'   nodes read it, change their messages or steps.
+#'
+#' Messages of kind `density` (Metropolis blocks) cannot be changed with
+#' `set_message()`; use `change_node()`. The ECM objective does not include what
+#' an added node contributes.
+#'
+#' @param g A graph from [cond_messages()].
+#' @param from,to The edge: the variable a declaration defines, and the node
+#'   that reads it.
+#' @param ... Named expressions, as text or with `quote()`.
+#' @param node,name The node.
+#' @param gibbs,ecm R code as text (one line per element) for the Gibbs
+#'   sampler and for the ECM algorithm. `NULL` keeps the built-in update
+#'   (`change_node()`) or leaves the node out of that program (`add_node()`).
+#' @param start The start value of the new node.
+#' @return The changed graph.
+#' @export
+set_message <- function(g, from, to, ...) {
+  stopifnot(inherits(g, "jaba_cond_messages"))
+  new <- list(...)
+  hit <- which(vapply(g$messages, \(m) identical(m$from, from) && identical(m$to, to), logical(1)))
+  if (length(hit) != 1) stop(sprintf("jaba.cond: %s edge from `%s` to `%s`", if (length(hit) == 0) "there is no" else "more than one", from, to),
+    call. = FALSE)
+  m <- g$messages[[hit]]
+  if (!m$kind %in% c("normal", "gamma")) {
+    stop(sprintf("jaba.cond: the message from `%s` to `%s` has no closed form (%s); change the node with change_node()", from, to, m$kind),
+      call. = FALSE)
+  }
+  ok <- if (m$kind == "gamma") c("scale1", "eta", "group") else c("c1", "c0", "group", if (m$family == "logit") "size", if (m$family == "gauss") "scale")
+  bad <- setdiff(names(new), ok)
+  if (length(new) == 0 || is.null(names(new)) || length(bad) > 0) {
+    stop(sprintf("jaba.cond: this %s message has %s", m$kind, paste(ok, collapse = ", ")), call. = FALSE)
+  }
+  for (f in names(new)) m[[f]] <- graph_expr(new[[f]])
+  m$changed <- TRUE
+  g$messages[[hit]] <- m
+  graph_tables(g)
+}
+
+#' @rdname set_message
+#' @export
+change_node <- function(g, node, gibbs = NULL, ecm = NULL) {
+  stopifnot(inherits(g, "jaba_cond_messages"))
+  if (!node %in% names(g$plan)) stop(sprintf("jaba.cond: there is no node `%s`; add_node() adds one", node), call. = FALSE)
+  g$custom$gibbs[[node]] <- graph_lines(gibbs, "gibbs")
+  g$custom$ecm[[node]] <- graph_lines(ecm, "ecm")
+  graph_tables(g)
+}
+
+#' @rdname set_message
+#' @export
+add_node <- function(g, name, start, gibbs = NULL, ecm = NULL) {
+  stopifnot(inherits(g, "jaba_cond_messages"))
+  if (!identical(make.names(name), name)) stop(sprintf("jaba.cond: `%s` is not a valid name", name), call. = FALSE)
+  if (name %in% c(names(g$plan), ls(g$cm$input_env), names(g$cm$values))) stop(sprintf("jaba.cond: the name `%s` is already used", name), call. = FALSE)
+  if (!is.numeric(start)) stop("jaba.cond: `start` must be numeric", call. = FALSE)
+  if (is.null(gibbs) && is.null(ecm)) stop("jaba.cond: give the code that updates the node (`gibbs`, `ecm` or both)", call. = FALSE)
+  g$added[[name]] <- list(name = name, start = start, gibbs = graph_lines(gibbs, "gibbs"), ecm = graph_lines(ecm, "ecm"))
+  graph_tables(g)
 }
 
 #' @export
 print.jaba_cond_messages <- function(x, ...) {
   cat("jaba.cond messages: one variable node per block, one edge per declaration that reads it\n\nnodes\n")
-  print(x$nodes, row.names = FALSE, right = FALSE)
+  print(if (any(x$nodes$own_step != "")) x$nodes else x$nodes[names(x$nodes) != "own_step"], row.names = FALSE, right = FALSE)
   cat("\nedges (for gamma messages c1 is the row scale at 1 and c0 the row mean)\n")
-  print(x$edges, row.names = FALSE, right = FALSE)
+  print(if (any(x$edges$changed != "")) x$edges else x$edges[names(x$edges) != "changed"], row.names = FALSE, right = FALSE)
   invisible(x)
 }

@@ -115,3 +115,81 @@ test_that("cond_messages() lists the nodes and edges the code is written from", 
   pcm <- cond_messages(cond_model(model_pcm, sim_poly(N = 40, J = 3, K = 3)))
   expect_true(all(pcm$edges$kind[!grepl("^prior", pcm$edges$from)] == "density"))
 })
+
+# ---- 改圖物件 ----
+
+model_rt_05 <- jaba.ir::jaba_model({
+  b ~ normal(0, 1.5, dim = J)
+  beta ~ normal(0, 1, dim = J)
+  theta ~ normal(0, 1, dim = N)
+  tau ~ normal(0, 1, dim = N)
+  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  log_t ~ normal(beta[item] - tau[person] + 0.5 * theta[person], 0.6, observed = TRUE)
+})
+
+test_that("changing every edge of a declaration gives the program of the changed model", {
+  d <- sim_2pl(N = 60, J = 5)
+  g <- cond_messages(cond_model(model_rt, d))
+  expect_identical(g$edges$c1[g$edges$to == "theta" & grepl("^log_t", g$edges$from)], "0.3")
+  # 反應時間對能力的斜率從 0.3 改成 0.5：log_t 送出的三條邊都要改
+  g <- set_message(g, "log_t", "theta", c1 = 0.5)
+  g <- set_message(g, "log_t", "beta", c0 = "-tau[person] + 0.5 * theta[person]")
+  g <- set_message(g, "log_t", "tau", c0 = quote(beta[item] + 0.5 * theta[person]))
+  expect_identical(sum(g$edges$changed == "yes"), 3L)
+  expect_output(print(g), "changed")
+  f <- run_code(cond_code(g))
+  ref <- run_code(cond_code(cond_model(model_rt_05, d)))
+  set.seed(4)
+  a <- f(d, n_iter = 100, n_burn = 50)
+  set.seed(4)
+  b <- ref(d, n_iter = 100, n_burn = 50)
+  expect_equal(a$draws, b$draws, tolerance = 1e-10)
+  expect_error(set_message(g, "log_t", "theta", scale1 = 1), "c1, c0, group, scale")
+  expect_error(set_message(g, "nothing", "theta", c1 = 1), "no edge")
+})
+
+test_that("a changed message goes into the ECM program too", {
+  d <- sim_2pl(N = 120, J = 5)
+  g <- cond_messages(cond_model(model_prec_q, d))
+  g <- set_message(g, "log_t", "beta", c0 = "-(0.5 * theta[person])")
+  g <- set_message(g, "log_t", "tau", eta = "beta[item] - 0.5 * theta[person]")
+  code <- cond_code(g, "ecm")
+  expect_true(any(grepl("c0 <- -(0.5 * nodes[q])", code, fixed = TRUE)))
+  expect_true(any(grepl("resid <- rep_len(log_t - (beta[item] - 0.5 * nodes[q])", code, fixed = TRUE)))
+  out <- run_code(code)(d, max_iter = 20)
+  expect_gt(min(diff(out$objective[-1])), -1e-6)
+})
+
+test_that("change_node() replaces a node's update and add_node() adds a node", {
+  d <- sim_2pl(N = 50, J = 4)
+  cm <- cond_model(model_2pl, d)
+  g <- cond_messages(cm)
+  # 自己寫的步驟和內建的一樣時，抽到的值一樣
+  own <- c("prec <- rep_len(1 / 1.5^2, 4)", "num <- rep_len(0, 4)", "c1 <- -a[item]", "c0 <- a[item] * theta[person]",
+    "prec <- prec + sum_by(omega_y * c1^2, item, 4)", "num <- num + sum_by(c1 * ((y - 1 / 2) - omega_y * c0), item, 4)",
+    "b[] <- num / prec + rnorm(4) / sqrt(prec)")
+  g1 <- change_node(g, "b", gibbs = own)
+  expect_identical(g1$nodes$own_step[g1$nodes$node == "b"], "gibbs")
+  code <- cond_code(g1)
+  expect_true(any(grepl("# b: your own step (change_node())", code, fixed = TRUE)))
+  set.seed(9)
+  a <- run_code(code)(d, n_iter = 60, n_burn = 20)
+  set.seed(9)
+  b <- run_code(cond_code(cm))(d, n_iter = 60, n_burn = 20)
+  expect_equal(a$draws, b$draws, tolerance = 1e-10)
+  # 加一個模型裡沒有的節點：b 的平均，讀 b
+  g2 <- add_node(g, "mu_b", start = 0, gibbs = "mu_b <- rnorm(1, mean(b), 1 / sqrt(4))", ecm = "mu_b <- mean(b)")
+  expect_identical(utils::tail(g2$nodes$node, 1), "mu_b")
+  set.seed(9)
+  out <- run_code(cond_code(g2))(d, n_iter = 60, n_burn = 20)
+  expect_identical(colnames(out$draws)[ncol(out$draws)], "mu_b")
+  expect_true(all(is.finite(out$draws[, "mu_b"])))
+  fit <- run_code(cond_code(g2, "ecm"))(d, max_iter = 30)
+  expect_equal(fit$values$mu_b, mean(fit$values$b))
+  # 內建寫不出來的節點，自己寫就能產生
+  lca <- cond_messages(cond_model(model_lca, sim_lca()))
+  expect_error(cond_code(lca), "cannot write this model yet")
+  expect_error(change_node(g, "nope", gibbs = "x <- 1"), "no node")
+  expect_error(change_node(g, "b", gibbs = "b <- ("), "does not parse")
+  expect_error(add_node(g, "theta", start = 0, gibbs = "theta <- 0"), "already used")
+})

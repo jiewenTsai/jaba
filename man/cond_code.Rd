@@ -7,14 +7,15 @@
 cond_code(
   cm,
   method = c("gibbs", "ecm"),
-  plan = cond_plan(cm),
+  plan = NULL,
   file = NULL,
   name = NULL,
   n_nodes = NULL
 )
 }
 \arguments{
-\item{cm}{A model from [cond_model()].}
+\item{cm}{A model from [cond_model()], or a graph from [cond_messages()]
+(changed with [set_message()], [change_node()] or [add_node()]).}
 
 \item{method}{`"gibbs"` for the sampler, `"ecm"` for the ECM algorithm
 that finds the posterior mode with the `quadrature()` variable summed
