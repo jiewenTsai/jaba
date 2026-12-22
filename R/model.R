@@ -58,6 +58,16 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
   cm$ordered <- translated$ordered[intersect(names(translated$ordered), cm$est_vars)]
   cm$values <- initial_values(cm, ir$values, inits)
   cm$values <- start_ordered(cm, cm$values, inits)
+  for (v in names(cm$ordered)) cm$ordered[[v]] <- order_pairs(cm$values[[v]], cm$ordered[[v]])
+  # 整數的反應先轉成 double，C++ 核心就不必每次轉
+  for (v in setdiff(vapply(ir$decls, `[[`, character(1), "target"), cm$est_vars)) {
+    if (is.integer(cm$values[[v]])) storage.mode(cm$values[[v]]) <- "double"
+  }
+  cm$elem_same <- vapply(seq_along(ir$decls), \(k) {
+    identical(as.integer(cm$elem_of_row[[k]]), seq_along(cm$values[[ir$decls[[k]]$target]]))
+  }, logical(1))
+  # 編譯過的式子（R/expr.R）
+  cm$prog <- new.env(parent = emptyenv())
   cm$values <- enforce_fixed(cm, cm$values)
   cm$switches <- sw$switches
   cm$graph <- build_graph(cm, original_code, determ)
@@ -154,9 +164,7 @@ decl_topo_order <- function(ir) {
 # 宣告 k 的一個式子在所有列上的值（索引欄一次帶入，向量化）
 eval_decl <- function(cm, k, expr, values) {
   d <- cm$ir$decls[[k]]
-  index <- cm$grid_cols[[k]] %||% as.list(as.data.frame(d$grid))
-  env <- eval_env(cm, values)
-  out <- as.numeric(eval(matrix_index(expr, d$index_names), index, env))
+  out <- as.numeric(eval_rows(cm, k, expr, values, vector_eval(cm, k, expr)))
   if (length(out) == 1) out <- rep(out, d$n_rows)
   if (length(out) != d$n_rows) {
     stop(sprintf("jaba.cond: `%s` does not evaluate row by row in a vector", deparse1(expr)), call. = FALSE)
@@ -172,6 +180,8 @@ eval_decl <- function(cm, k, expr, values) {
 # 改寫成 .jc_rows()：每一列都是整段 g[1:L]（row 是迴圈變數，用來取列數）
 matrix_index <- function(e, idx = character(), row = intersect(idx, all.vars(e))) {
   if (!is.call(e)) return(e)
+  # inprod(a, b)（X %*% b 也翻成它）是 sum(a * b)，要逐列加總
+  if (identical(e[[1]], as.name("inprod")) && length(e) == 3) e <- call("sum", call("*", e[[2]], e[[3]]))
   if (length(row) > 0 && identical(e[[1]], as.name("[")) && length(e) == 3 && is_slice_arg(e[[3]], idx)) {
     return(call(".jc_rows", e, as.name(row[1])))
   }
@@ -267,7 +277,10 @@ decl_bounds <- function(cm, k, values) {
 # 宣告 k 左邊變數在各列的值
 decl_target <- function(cm, k, values) {
   d <- cm$ir$decls[[k]]
-  values[[d$target]][cm$elem_of_row[[k]]]
+  x <- values[[d$target]]
+  # 多數宣告的第 i 列就是第 i 個元素，不必再取一次
+  if (isTRUE(cm$elem_same[k])) return(if (is.null(attributes(x))) x else as.vector(x))
+  x[cm$elem_of_row[[k]]]
 }
 
 # ---- 族：概似怎麼透過線性預測式依賴參數 ------------------------------------------
@@ -795,19 +808,25 @@ order_penalty <- function(cm, b, x) {
   ord <- cm$ordered[[b$var]]
   out <- numeric(b$n_unit %||% b$n_elem)
   if (is.null(ord)) return(out)
-  dims <- dim(cm$values[[b$var]]) %||% length(x)
-  axis <- ord$axis %||% length(dims)
-  idx <- array(seq_along(x), dims)
-  other <- setdiff(seq_along(dims), axis)
-  slices <- if (length(other) == 0) list(as.vector(idx)) else
-    lapply(seq_len(prod(dims[other])), \(s) as.vector(apply(idx, other, identity)[, s]))
-  for (e in slices) {
-    if (!all(diff(x[e]) > 0)) {
-      u <- if (is.null(b$unit)) e else unique(b$unit[e])
-      out[u] <- -Inf
-    }
+  bad <- !(x[ord$hi] > x[ord$lo])
+  bad[is.na(bad)] <- TRUE
+  if (any(bad)) {
+    e <- which(ord$slice %in% ord$slice[ord$lo[bad]])
+    out[if (is.null(b$unit)) e else unique(b$unit[e])] <- -Inf
   }
   out
+}
+
+# ordered() 沿 axis 相鄰的元素對（lo < hi）與每個元素屬於哪一段，只算一次
+order_pairs <- function(x, ord) {
+  dims <- dim(x) %||% length(x)
+  axis <- ord$axis %||% length(dims)
+  at <- arrayInd(seq_along(x), dims)
+  key <- if (length(dims) == 1) rep("", length(x)) else apply(at[, -axis, drop = FALSE], 1, paste, collapse = ",")
+  slice <- match(key, unique(key))
+  step <- prod(dims[seq_len(axis - 1)])
+  lo <- which(at[, axis] < dims[axis])
+  utils::modifyList(as.list(ord), list(lo = lo, hi = lo + step, slice = slice))
 }
 
 # log(F(upper) - F(lower))，在兩尾都不會下溢：區間在中位數以上時改用上尾 1 - F 相減

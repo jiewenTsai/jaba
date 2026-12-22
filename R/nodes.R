@@ -176,6 +176,7 @@ child_normal_part_nodes <- function(cm, setup, b, child, values, weights) {
 }
 
 dbl <- function(x) {
+  if (is.double(x)) return(x)
   storage.mode(x) <- "double"
   x
 }

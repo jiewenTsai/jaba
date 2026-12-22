@@ -29,13 +29,12 @@
 #' @param n_burn Number of burn-in sweeps.
 #' @param init Starting values (a named list like `cm$values`).
 #' @param monitor Variables to store.
-#' @param rng `"r"` draws the augmentation variables (Polya-Gamma, probit)
-#'   with R's generator, one row after another. `"stream"` splits the rows
-#'   into batches of 4096, each with its own xoshiro256++ stream seeded from
-#'   R's generator, and draws the batches on several threads (see
-#'   [cond_threads()]). Both are reproducible with `set.seed()`; `"stream"`
-#'   gives the same draws whatever the number of threads, but not the same
-#'   draws as `"r"`.
+#' @param rng `"stream"` (default) draws the augmentation variables
+#'   (Polya-Gamma, probit) on several threads (see [cond_threads()]): the rows
+#'   are split into batches of 4096, each with its own xoshiro256++ stream
+#'   seeded from R's generator. `"r"` uses R's generator, one row after
+#'   another, on one thread. Both are reproducible with `set.seed()`, and
+#'   `"stream"` gives the same draws whatever the number of threads.
 #' @param mh `"newton"` proposes all elements of a unit together (an item's
 #'   slope and cutpoints, a person's value), also across blocks that share the
 #'   same units, from `N(u + P^-1 g(u), P^-1)` on the unconstrained scale,
@@ -50,13 +49,14 @@
 #'   change of the other parameters that leaves the likelihood unchanged
 #'   (`theta + d` with `cutpoints + a * d`; `theta * k` with `a / k`;
 #'   `speed + d * theta` with `rho - d`). The sampler finds these by a
-#'   numerical check of the likelihood, and draws the size of the move by
-#'   slice sampling, so only the priors are evaluated.
+#'   numerical check of the likelihood, and draws the size of the move from
+#'   its exact normal conditional or by slice sampling, so only the priors are
+#'   evaluated.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
-                       init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("r", "stream"),
+                       init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
                        mh = c("newton", "rw"), moves = TRUE) {
   rng <- match.arg(rng)
   mh <- match.arg(mh)
@@ -242,38 +242,43 @@ ald_draw_v <- function(r, a) {
 # weight：每列的權重（Gibbs 是 1，ECM 是節點的事後權重）
 child_normal_part <- function(cm, b, child, values, aug_k, weight = 1) {
   child <- child_at(cm, child, values)
-  fam <- cm$families[[child$decl]]
-  rows <- !is.na(child$elem)
-  coef <- affine_coef(cm, b$var, child, values)
-  w <- rep_len(weight, length(rows))[rows]
-  if (fam$type == "logit") {
-    y <- decl_target(cm, child$decl, values)[rows]
-    size <- eval_decl(cm, child$decl, fam$size, values)[rows]
-    kappa <- y - size / 2
-    omega <- aug_k[rows]
-    prec_row <- w * omega * coef$c1^2
-    num_row <- w * coef$c1 * (kappa - omega * coef$c0)
-  } else if (fam$type == "probit") {
-    z <- aug_k[rows]
-    prec_row <- w * coef$c1^2
-    num_row <- w * coef$c1 * (z - coef$c0)
-  } else if (fam$type == "ald") {
-    a <- ald_terms(cm, child$decl, values)
-    v <- aug_k[rows]
-    s2 <- (a$k2 * a$sigma)[rows] * v
-    resp <- decl_target(cm, child$decl, values)[rows] - a$shift[rows] * v
-    prec_row <- w * coef$c1^2 / s2
-    num_row <- w * coef$c1 * (resp - coef$c0) / s2
-  } else {
-    resp <- decl_target(cm, child$decl, values)[rows]
-    if (fam$log_response) resp <- log(resp)
-    s2 <- eval_decl(cm, child$decl, fam$scale, values)[rows]^2
-    prec_row <- w * coef$c1^2 / s2
-    num_row <- w * coef$c1 * (resp - coef$c0) / s2
+  k <- child$decl
+  fam <- cm$families[[k]]
+  n <- cm$ir$decls[[k]]$n_rows
+  y <- decl_target(cm, k, values)
+  aug_k <- if (is.null(aug_k)) numeric() else as.vector(aug_k)
+  at <- function(x) {
+    values[[b$var]][] <- x
+    values
   }
-  e <- child$elem[rows]
-  list(prec = sum_by(prec_row, e, b$n_elem), num = sum_by(num_row, e, b$n_elem))
+  v0 <- at(0)
+  v1 <- at(1)
+  fixed <- \(x) list(x = dbl(x), rows = length(x), cols = 1L)
+  # C++ 迴圈的種類與每列的常數：logit 是 size，常態是變異數，ALD 化成平均平移後的常態。
+  # 沒讀到區塊的列（elem 是 NA）在加總時略過
+  if (fam$type == "logit") {
+    kind <- 0L
+    a1 <- row_arg(cm, k, fam$size, values)
+  } else if (fam$type == "probit") {
+    kind <- 1L
+    a1 <- fixed(1)
+  } else if (fam$type == "ald") {
+    a <- ald_terms(cm, k, values)
+    kind <- 2L
+    a1 <- fixed(a$k2 * a$sigma * aug_k)
+    y <- y - a$shift * aug_k
+  } else {
+    kind <- 2L
+    if (fam$log_response) y <- log(y)
+    a1 <- fixed(eval_decl(cm, k, fam$scale, values)^2)
+  }
+  .normal_part(kind, row_arg(cm, k, fam$eta, v0), row_arg(cm, k, fam$eta, v1), a1, v0, v1, dbl(y), aug_k,
+    dbl(if (length(weight) == 1) weight else rep_len(weight, n)), as.integer(child$elem), as.integer(b$n_elem))
 }
+
+# 讀到區塊的列。每列都讀到時給 NULL，pick() 就不複製
+used_rows <- function(elem) if (anyNA(elem)) which(!is.na(elem)) else NULL
+pick <- function(x, rows) if (is.null(rows)) x else x[rows]
 
 sum_by <- function(x, group, n) {
   if (is.double(x) && length(x) == length(group) && !is.matrix(x)) return(.sum_by(x, as.integer(group), as.integer(n)))
@@ -381,9 +386,8 @@ block_logtarget <- function(cm, b, values) {
   out[e] <- out[e] + decl_loglik(cm, k, values)
   for (child in b$children) {
     child <- child_at(cm, child, values)
-    rows <- !is.na(child$elem)
-    ll <- decl_loglik(cm, child$decl, values)[rows]
-    out <- out + sum_by(ll, child$elem[rows], b$n_elem)
+    # 沒讀到區塊的列（編號是 NA）略過
+    out <- out + loglik_by(cm, child$decl, values, child$elem, b$n_elem)
   }
   out
 }

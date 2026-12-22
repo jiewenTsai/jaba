@@ -18,11 +18,9 @@ is_ordinal_dist <- function(dist) dist %in% ordinal_dists
 eval_decl_mat <- function(cm, k, expr, values) {
   d <- cm$ir$decls[[k]]
   n <- d$n_rows
-  index <- cm$grid_cols[[k]] %||% as.list(as.data.frame(d$grid))
-  env <- eval_env(cm, values)
-  out <- tryCatch(eval(matrix_index(expr, d$index_names), index, env), error = function(e) NULL)
+  out <- tryCatch(eval_rows(cm, k, expr, values, vector_eval(cm, k, expr)), error = function(e) NULL)
   if (!is.null(out)) {
-    if (is.matrix(out) && nrow(out) == n) return(dbl(unname(out)))
+    if (is.matrix(out) && nrow(out) == n) return(dbl(if (is.null(dimnames(out))) out else unname(out)))
     out <- as.numeric(out)
     if (!any(all.vars(expr) %in% d$index_names)) return(matrix(out, n, length(out), byrow = TRUE))
     if (length(out) == n) return(matrix(out, n, 1))
@@ -91,7 +89,7 @@ ordinal_chosen <- function(dist, eta, cut, disc, x) {
 ordinal_decl_loglik <- function(cm, k, values) {
   d <- cm$ir$decls[[k]]
   a <- ordinal_args(cm, k, values)
-  as.vector(ordinal_chosen(d$dist, a$eta, a$cut, a$disc, decl_target(cm, k, values)))
+  .ordinal_loglik(ordinal_type(d$dist), dbl(a$eta), dbl(a$cut), dbl(as.matrix(a$disc)), dbl(decl_target(cm, k, values)))
 }
 
 ordinal_decl_simulate <- function(cm, k, values) {

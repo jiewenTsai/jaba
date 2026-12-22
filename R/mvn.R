@@ -18,7 +18,7 @@ mat_dists <- c("dinvwish", "dwish")
 eval_mat <- function(cm, k, expr, values, i = 1) {
   d <- cm$ir$decls[[k]]
   env <- eval_env(cm, values)
-  index <- if (any(all.vars(expr) %in% d$index_names)) as.list(d$grid[i, , drop = FALSE]) else list()
+  index <- if (any(all.vars(expr) %in% d$index_names)) grid_row(cm, k, i) else list()
   m <- eval(expr, index, env)
   m <- as.matrix(m)
   if (nrow(m) != ncol(m)) m <- matrix(m, sqrt(length(m)))
@@ -31,7 +31,7 @@ mat_depends_on_row <- function(cm, k, expr) any(all.vars(expr) %in% cm$ir$decls[
 mvn_prior <- function(cm, k, values) {
   d <- cm$ir$decls[[k]]
   args <- jaba.ir::ir_dist_args(d)
-  mean <- eval_rows_vec(cm, k, args$mean, values)
+  mean <- eval_decl_mat(cm, k, args$mean, values)
   expr <- if (!is.null(args$cov)) args$cov else args$prec
   is_cov <- !is.null(args$cov)
   one <- function(i) {
@@ -300,10 +300,15 @@ mvn_conditional <- function(cm, b, values, aug, with_prior = TRUE, part_fun = NU
   num <- matrix(0, b$n_units, D)
   if (with_prior) {
     pr <- mvn_prior(cm, b$prior_decl, values)
-    for (i in seq_len(b$n_units)) {
-      P <- mvn_prec_of(pr, i)
-      Q[, , i] <- P
-      num[i, ] <- P %*% pr$mean[i, ]
+    if (length(pr$prec) == 1 && nrow(pr$mean) == b$n_units) {
+      Q[] <- pr$prec[[1]]
+      num[] <- pr$mean %*% t(pr$prec[[1]])
+    } else {
+      for (i in seq_len(b$n_units)) {
+        P <- mvn_prec_of(pr, i)
+        Q[, , i] <- P
+        num[i, ] <- P %*% pr$mean[i, ]
+      }
     }
   }
   for (child in b$children) {

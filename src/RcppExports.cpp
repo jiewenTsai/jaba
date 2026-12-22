@@ -100,6 +100,84 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// expr_eval
+Rcpp::NumericVector expr_eval(const Rcpp::List& prog, const Rcpp::List& values, int n);
+RcppExport SEXP _jaba_cond_expr_eval(SEXP progSEXP, SEXP valuesSEXP, SEXP nSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type prog(progSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type values(valuesSEXP);
+    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    rcpp_result_gen = Rcpp::wrap(expr_eval(prog, values, n));
+    return rcpp_result_gen;
+END_RCPP
+}
+// cat_loglik
+Rcpp::NumericVector cat_loglik(const Rcpp::NumericMatrix& z, const Rcpp::NumericVector& x);
+RcppExport SEXP _jaba_cond_cat_loglik(SEXP zSEXP, SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::NumericMatrix& >::type z(zSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type x(xSEXP);
+    rcpp_result_gen = Rcpp::wrap(cat_loglik(z, x));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ordinal_loglik
+Rcpp::NumericVector ordinal_loglik(int type, const arma::vec& eta, const arma::mat& cut, const arma::mat& disc, const arma::vec& x);
+RcppExport SEXP _jaba_cond_ordinal_loglik(SEXP typeSEXP, SEXP etaSEXP, SEXP cutSEXP, SEXP discSEXP, SEXP xSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type type(typeSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type eta(etaSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type cut(cutSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type disc(discSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type x(xSEXP);
+    rcpp_result_gen = Rcpp::wrap(ordinal_loglik(type, eta, cut, disc, x));
+    return rcpp_result_gen;
+END_RCPP
+}
+// loglik_by
+Rcpp::NumericVector loglik_by(int kind, int otype, const Rcpp::List& args, const Rcpp::List& values, const Rcpp::NumericVector& y, const Rcpp::IntegerVector& group, int n_group);
+RcppExport SEXP _jaba_cond_loglik_by(SEXP kindSEXP, SEXP otypeSEXP, SEXP argsSEXP, SEXP valuesSEXP, SEXP ySEXP, SEXP groupSEXP, SEXP n_groupSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< int >::type otype(otypeSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type args(argsSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type values(valuesSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type group(groupSEXP);
+    Rcpp::traits::input_parameter< int >::type n_group(n_groupSEXP);
+    rcpp_result_gen = Rcpp::wrap(loglik_by(kind, otype, args, values, y, group, n_group));
+    return rcpp_result_gen;
+END_RCPP
+}
+// normal_part
+Rcpp::List normal_part(int kind, const Rcpp::List& eta0, const Rcpp::List& eta1, const Rcpp::List& a1, const Rcpp::List& values0, const Rcpp::List& values1, const Rcpp::NumericVector& y, const Rcpp::NumericVector& aug, const Rcpp::NumericVector& w, const Rcpp::IntegerVector& elem, int n_elem);
+RcppExport SEXP _jaba_cond_normal_part(SEXP kindSEXP, SEXP eta0SEXP, SEXP eta1SEXP, SEXP a1SEXP, SEXP values0SEXP, SEXP values1SEXP, SEXP ySEXP, SEXP augSEXP, SEXP wSEXP, SEXP elemSEXP, SEXP n_elemSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type eta0(eta0SEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type eta1(eta1SEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type a1(a1SEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type values0(values0SEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type values1(values1SEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type aug(augSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type w(wSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type elem(elemSEXP);
+    Rcpp::traits::input_parameter< int >::type n_elem(n_elemSEXP);
+    rcpp_result_gen = Rcpp::wrap(normal_part(kind, eta0, eta1, a1, values0, values1, y, aug, w, elem, n_elem));
+    return rcpp_result_gen;
+END_RCPP
+}
 // mvn_draw_prec
 arma::mat mvn_draw_prec(const arma::cube& Q, const arma::mat& num);
 RcppExport SEXP _jaba_cond_mvn_draw_prec(SEXP QSEXP, SEXP numSEXP) {
@@ -236,6 +314,11 @@ static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_draw_invgamma", (DL_FUNC) &_jaba_cond_draw_invgamma, 2},
     {"_jaba_cond_draw_aug_stream", (DL_FUNC) &_jaba_cond_draw_aug_stream, 5},
     {"_jaba_cond_draw_invgauss", (DL_FUNC) &_jaba_cond_draw_invgauss, 2},
+    {"_jaba_cond_expr_eval", (DL_FUNC) &_jaba_cond_expr_eval, 3},
+    {"_jaba_cond_cat_loglik", (DL_FUNC) &_jaba_cond_cat_loglik, 2},
+    {"_jaba_cond_ordinal_loglik", (DL_FUNC) &_jaba_cond_ordinal_loglik, 5},
+    {"_jaba_cond_loglik_by", (DL_FUNC) &_jaba_cond_loglik_by, 7},
+    {"_jaba_cond_normal_part", (DL_FUNC) &_jaba_cond_normal_part, 11},
     {"_jaba_cond_mvn_draw_prec", (DL_FUNC) &_jaba_cond_mvn_draw_prec, 2},
     {"_jaba_cond_pg_normal_nodes", (DL_FUNC) &_jaba_cond_pg_normal_nodes, 6},
     {"_jaba_cond_logit_loglik_nodes", (DL_FUNC) &_jaba_cond_logit_loglik_nodes, 3},

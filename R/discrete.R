@@ -15,16 +15,19 @@
 
 # 宣告 k 的式子 expr，每一列得到一個向量：回傳 n_rows × K 的矩陣。
 # 式子不含索引變數時只算一次
-eval_rows_vec <- function(cm, k, expr, values) {
+eval_rows_vec <- function(cm, k, expr, values, rows = seq_len(cm$ir$decls[[k]]$n_rows)) {
   d <- cm$ir$decls[[k]]
   env <- eval_env(cm, values)
   if (!any(all.vars(expr) %in% d$index_names)) {
     v <- as.numeric(eval(expr, list(), env))
-    return(matrix(v, d$n_rows, length(v), byrow = TRUE))
+    return(matrix(v, length(rows), length(v), byrow = TRUE))
   }
-  rows <- lapply(seq_len(d$n_rows), \(i) as.numeric(eval(expr, as.list(d$grid[i, , drop = FALSE]), env)))
+  rows <- lapply(rows, \(i) as.numeric(eval(expr, grid_row(cm, k, i), env)))
   do.call(rbind, rows)
 }
+
+# 第 i 列的迴圈變數（有名字的 list；grid 是矩陣，直接 as.list() 會掉名字）
+grid_row <- function(cm, k, i) lapply(cm$grid_cols[[k]] %||% as.list(as.data.frame(cm$ir$decls[[k]]$grid)), `[`, i)
 
 # dcat／dcatlogit 每一列的類別機率（n_rows × K）
 cat_prob_matrix <- function(cm, k, values) {
@@ -50,6 +53,10 @@ vec_decl_loglik <- function(cm, k, values) {
   d <- cm$ir$decls[[k]]
   if (d$dist %in% c("dmnorm", mat_dists)) return(mvn_decl_loglik(cm, k, values))
   if (is_ordinal_dist(d$dist)) return(ordinal_decl_loglik(cm, k, values))
+  if (d$dist == "dcatlogit") {
+    z <- eval_decl_mat(cm, k, jaba.ir::ir_dist_args(d)$z, values)
+    return(.cat_loglik(z, dbl(decl_target(cm, k, values))))
+  }
   if (is_cat_dist(d$dist)) {
     p <- cat_prob_matrix(cm, k, values)
     x <- decl_target(cm, k, values)

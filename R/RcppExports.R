@@ -29,6 +29,26 @@
     .Call(`_jaba_cond_draw_invgauss`, mean, shape)
 }
 
+.expr_eval <- function(prog, values, n) {
+    .Call(`_jaba_cond_expr_eval`, prog, values, n)
+}
+
+.cat_loglik <- function(z, x) {
+    .Call(`_jaba_cond_cat_loglik`, z, x)
+}
+
+.ordinal_loglik <- function(type, eta, cut, disc, x) {
+    .Call(`_jaba_cond_ordinal_loglik`, type, eta, cut, disc, x)
+}
+
+.loglik_by <- function(kind, otype, args, values, y, group, n_group) {
+    .Call(`_jaba_cond_loglik_by`, kind, otype, args, values, y, group, n_group)
+}
+
+.normal_part <- function(kind, eta0, eta1, a1, values0, values1, y, aug, w, elem, n_elem) {
+    .Call(`_jaba_cond_normal_part`, kind, eta0, eta1, a1, values0, values1, y, aug, w, elem, n_elem)
+}
+
 .mvn_draw_prec <- function(Q, num) {
     .Call(`_jaba_cond_mvn_draw_prec`, Q, num)
 }

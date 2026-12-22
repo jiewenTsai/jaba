@@ -51,6 +51,8 @@ collapse_setup <- function(cm, plan, setup) {
   is_rep <- logical(N)
   is_rep[rep_unit] <- TRUE
   cm_c <- cm
+  # 列變了，編譯過的式子不能共用
+  cm_c$prog <- new.env(parent = emptyenv())
   plan_c <- plan
   for (ch in kids) {
     k <- ch$decl
@@ -61,6 +63,7 @@ collapse_setup <- function(cm, plan, setup) {
     cm_c$ir$decls[[k]]$n_rows <- sum(keep)
     cm_c$grid_cols[[k]] <- as.list(as.data.frame(grid))
     cm_c$elem_of_row[[k]] <- cm$elem_of_row[[k]][keep]
+    cm_c$elem_same[k] <- FALSE
     if (length(cm$def_elems[[k]]) == length(keep)) cm_c$def_elems[[k]] <- cm$def_elems[[k]][keep]
     for (w in names(plan_c)) {
       plan_c[[w]]$children <- lapply(plan_c[[w]]$children, \(c) if (c$decl == k) collapse_child(c, keep, newpos) else c)

@@ -1,7 +1,9 @@
 #' Number of threads for the C++ kernels
 #'
 #' The ECM kernels (log-likelihood at every quadrature node, expected
-#' contributions to the normal blocks) run on several threads through
+#' contributions to the normal blocks) and the Gibbs kernels (linear
+#' predictors, likelihoods, contributions to the normal blocks, augmentation
+#' variables with `rng = "stream"`) run on several threads through
 #' 'RcppParallel'. Work is split by rows or by nodes so that every thread
 #' writes its own part: results do not depend on the number of threads.
 #'

@@ -12,7 +12,7 @@ cond_gibbs(
   n_burn = 1000,
   init = cm$values,
   monitor = setdiff(cm$est_vars, cm$cml$excluded),
-  rng = c("r", "stream"),
+  rng = c("stream", "r"),
   mh = c("newton", "rw"),
   moves = TRUE
 )
@@ -32,13 +32,12 @@ gibbs_sweep(cm, plan, state)
 
 \item{monitor}{Variables to store.}
 
-\item{rng}{`"r"` draws the augmentation variables (Polya-Gamma, probit)
-with R's generator, one row after another. `"stream"` splits the rows
-into batches of 4096, each with its own xoshiro256++ stream seeded from
-R's generator, and draws the batches on several threads (see
-[cond_threads()]). Both are reproducible with `set.seed()`; `"stream"`
-gives the same draws whatever the number of threads, but not the same
-draws as `"r"`.}
+\item{rng}{`"stream"` (default) draws the augmentation variables
+(Polya-Gamma, probit) on several threads (see [cond_threads()]): the rows
+are split into batches of 4096, each with its own xoshiro256++ stream
+seeded from R's generator. `"r"` uses R's generator, one row after
+another, on one thread. Both are reproducible with `set.seed()`, and
+`"stream"` gives the same draws whatever the number of threads.}
 
 \item{mh}{`"newton"` proposes all elements of a unit together (an item's
 slope and cutpoints, a person's value), also across blocks that share the
@@ -55,8 +54,9 @@ shift or a rescaling of a whole vector such as `theta`, with the
 change of the other parameters that leaves the likelihood unchanged
 (`theta + d` with `cutpoints + a * d`; `theta * k` with `a / k`;
 `speed + d * theta` with `rho - d`). The sampler finds these by a
-numerical check of the likelihood, and draws the size of the move by
-slice sampling, so only the priors are evaluated.}
+numerical check of the likelihood, and draws the size of the move from
+its exact normal conditional or by slice sampling, so only the priors are
+evaluated.}
 
 \item{state}{A sampler state (internal).}
 }

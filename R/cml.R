@@ -91,6 +91,7 @@ cml_setup <- function(cm, latent) {
   cm_rep$ir$decls[[k]]$grid <- d$grid[rep_rows, , drop = FALSE]
   cm_rep$ir$decls[[k]]$n_rows <- J
   cm_rep$grid_cols[[k]] <- as.list(as.data.frame(cm_rep$ir$decls[[k]]$grid))
+  cm_rep$prog <- new.env(parent = emptyenv())
   out$cm_rep <- cm_rep
 
   # 作答資料：人 x 題的得分（0 到 L），沒作答是 NA

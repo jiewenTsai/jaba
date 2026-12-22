@@ -135,8 +135,7 @@ group_logtarget <- function(cm, g, values, u) {
     out <- out + sum_by(log_jacobian(u[r], g$blocks[[i]]$support), g$tab$unit[r], g$n_unit)
   }
   for (i in seq_along(g$decls)) {
-    rows <- !is.na(g$rows[[i]])
-    out <- out + sum_by(decl_loglik(cm, g$decls[i], values)[rows], g$rows[[i]][rows], g$n_unit)
+    out <- out + loglik_by(cm, g$decls[i], values, g$rows[[i]], g$n_unit)
   }
   out
 }
@@ -261,7 +260,8 @@ group_set_some <- function(g, values, u, take) {
 # k * delta，k 是 1、-1 或另一個不動的變數。縮放：t * exp(kappa)，伴隨變數乘上 exp(s * kappa)，
 # s 是 -1 或 1。
 # 哪些組合讓概似不變，用數值檢查：讀到這些變數的每個宣告，每一列的對數密度都不變。
-# 移動時概似不變，所以沿著軌道的目標只剩先驗，用切片抽樣（Neal, 2003）抽 delta 或 kappa
+# 移動時概似不變，所以沿著軌道的目標只剩先驗。目標是二次式時直接抽常態，
+# 其他用切片抽樣（Neal, 2003）抽 delta 或 kappa
 
 group_moves <- function(cm, plan) {
   # lasso 區塊不動：它的擴充變數 tau2 跨掃描保留，移動會打破兩者的關係
@@ -288,6 +288,7 @@ group_moves <- function(cm, plan) {
       move$priors <- vapply(plan[moved], `[[`, integer(1), "prior_decl")
       move$n_scaled <- t$n_elem + sum(vapply(names(move$coef), \(v)
         if (move$type == "scale") move$coef[[v]] * sum(rep_len(plan[[v]]$free %||% TRUE, plan[[v]]$n_elem)) else 0, numeric(1)))
+      move$quadratic <- is_quadratic(cm, plan, move)
       out <- c(out, list(move))
     }
   }
@@ -395,7 +396,27 @@ move_logtarget <- function(cm, plan, move, values, delta) {
   out
 }
 
+# 平移與剪切時，動到的變數的先驗都是沒有截斷的常態，沿軌道的目標就是二次式。
+# 有次序限制的變數要整段一起平移（大幅移動也不違反次序）才算
+is_quadratic <- function(cm, plan, move) {
+  if (move$type == "scale") return(FALSE)
+  normal <- vapply(move$priors, \(k) cm$ir$decls[[k]]$dist == "dnorm" && !cm$ir$decls[[k]]$truncated, logical(1))
+  if (!all(normal)) return(FALSE)
+  values <- sorted_jitter(cm)
+  all(vapply(intersect(names(move$coef), names(cm$ordered)), \(v) all(vapply(c(-50, 50), \(d)
+    all(order_penalty(cm, plan[[v]], apply_move(move, values, d)[[v]]) == 0), logical(1))), logical(1)))
+}
+
 move_draw <- function(cm, plan, move, values) {
+  if (isTRUE(move$quadratic)) {
+    # f(-1)、f(0)、f(1) 決定二次式，直接抽常態
+    f <- vapply(c(-1, 0, 1), \(d) move_logtarget(cm, plan, move, values, d), numeric(1))
+    prec <- 2 * f[2] - f[1] - f[3]
+    if (is.finite(prec) && prec > 0) {
+      delta <- (f[3] - f[1]) / 2 / prec + stats::rnorm(1) / sqrt(prec)
+      return(enforce_fixed(cm, apply_move(move, values, delta)))
+    }
+  }
   width <- 3 / sqrt(length(values[[move$t]]))
   if (!is.null(move$by)) width <- width / max(sqrt(mean(values[[move$by]]^2)), 1e-3)
   delta <- slice_draw(\(d) move_logtarget(cm, plan, move, values, d), width)

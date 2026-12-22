@@ -260,12 +260,13 @@ is_affine <- function(cm, v, child) {
 # eta = c0 + c1 * v[elem]：v 設成 0 和 1 各算一次（只取讀到 v 的列）
 affine_coef <- function(cm, v, child, values) {
   fam <- cm$families[[child$decl]]
-  rows <- !is.na(child$elem)
+  rows <- used_rows(child$elem)
   values[[v]][] <- 0
   eta0 <- eval_decl(cm, child$decl, fam$eta, values)
   values[[v]][] <- 1
   eta1 <- eval_decl(cm, child$decl, fam$eta, values)
-  list(c0 = eta0[rows], c1 = eta1[rows] - eta0[rows])
+  eta0 <- pick(eta0, rows)
+  list(c0 = eta0, c1 = pick(eta1, rows) - eta0)
 }
 
 # 其他估計變數加一點擾動（在支撐內），讓仿射檢查不只在起始值上成立
@@ -349,9 +350,7 @@ unit_logtarget <- function(cm, b, values, rows_ll = NULL) {
   out <- order_penalty(cm, b, values[[b$var]])
   out <- out + sum_by(decl_loglik(cm, b$prior_decl, values), b$unit[cm$elem_of_row[[b$prior_decl]]], b$n_unit)
   for (ch in b$children) {
-    rows <- !is.na(ch$unit_row)
-    ll <- decl_loglik(cm, ch$decl, values)[rows]
-    out <- out + sum_by(ll, ch$unit_row[rows], b$n_unit)
+    out <- out + loglik_by(cm, ch$decl, values, ch$unit_row, b$n_unit)
   }
   out
 }
