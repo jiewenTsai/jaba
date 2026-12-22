@@ -63,7 +63,7 @@ test_that("blocks with the same units share one proposal, and the moves are foun
   }
   # 共軛的 2PL 也有群移動
   err <- cond_check_mixing(cond_model(model_2pl, sim_2pl()))
-  expect_true(all(c("shift(theta)", "scale(theta)") %in% names(err)))
+  expect_setequal(names(err), c("shift(theta)", "scale(theta)"))
   expect_lt(max(err), 1e-7)
   # theta 同時進兩個宣告，沒有抵銷的辦法；tau 與 beta 可以一起平移
   err <- cond_check_mixing(cond_model(model_rt, sim_2pl()))

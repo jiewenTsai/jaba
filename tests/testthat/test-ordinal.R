@@ -118,3 +118,17 @@ test_that("one Newton step per CM step (generalized EM) reaches the same ML opti
   # 每一步都不讓目標函數下降（GEM 的單調性）
   expect_true(all(diff(f1$objective) > -1e-8))
 })
+
+test_that("the joint CM step makes the NRM converge like the equivalent TPPCM", {
+  # 兩者是同一個概似。逐座標更新時，斜率與截距互相牽動，NRM 要多好幾倍的迭代
+  d <- sim_poly(N = 500, J = 5, type = "tppcm")
+  cm <- cond_model(model_nrm, d)
+  init <- cm$values
+  init$sl[] <- matrix(0:(d$K - 1) * 0.7, d$J, d$K, byrow = TRUE)
+  nrm <- cond_ecm(cm, prior = "ml", init = init, tol = 1e-9)
+  tpp <- cond_ecm(cond_model(model_tppcm, d), prior = "ml", tol = 1e-9)
+  expect_true(nrm$converged)
+  expect_lt(nrm$iterations, 2 * tpp$iterations + 5)
+  expect_close(tail(nrm$objective, 1), tail(tpp$objective, 1), 1e-4)
+  expect_gt(min(diff(nrm$objective)), -1e-8)
+})

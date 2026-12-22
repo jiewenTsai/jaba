@@ -81,7 +81,8 @@
 #'   step and keeps EM monotone; iterating it to the CM optimum costs a full
 #'   pass over the data per step and does not cut the number of EM
 #'   iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
-#'   with the same optimum.
+#'   with the same optimum. Blocks that share their units (the slopes and
+#'   intercepts of an item) take one joint Newton step.
 #' @param collapse Compute the E-step and the objective once per response
 #'   pattern (as mirt and TAM do). With one one-dimensional `quadrature()`
 #'   variable and one unit per person, persons whose rows are identical (same
@@ -176,6 +177,10 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     setup$stack_init <- init
   }
   blocks <- plan[setup$params]
+  # 同一題的斜率與截距（切點）合成一組，一步解完整的牛頓方程（cm_newton_group()）
+  groups <- Filter(\(g) g$D > 1, mh_groups(cm, blocks))
+  grouped <- unlist(lapply(groups, `[[`, "vars"))
+  curvature <- new.env(parent = emptyenv())
   # 一個狀態：值、目標函數、節點權重（下一次 E 步直接用）
   evaluate <- function(values) {
     o <- ecm_objective(cm, setup, values)
@@ -185,6 +190,11 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
   step <- function(state) {
     values <- state$values
     for (b in blocks) {
+      if (b$var %in% grouped) {
+        g <- Filter(\(g) g$vars[1] == b$var, groups)
+        for (g in g) values <- cm_newton_group(cm, setup, g, values, state$weights, curvature, cm_steps)
+        next
+      }
       values <- switch(b$update,
         normal = cm_normal(cm, setup, b, values, state$weights),
         lasso = cm_lasso(cm, setup, b, values, state$weights),
@@ -1451,6 +1461,12 @@ expected_unit_target <- function(cm, setup, b, values, weights) {
   if (setup$use_prior) {
     out <- out + sum_by(decl_loglik(cm, b$prior_decl, values), b$unit[cm$elem_of_row[[b$prior_decl]]], b$n_unit)
   }
+  out + expected_children_target(cm, setup, b, values, weights)
+}
+
+# 上面的子宣告部分
+expected_children_target <- function(cm, setup, b, values, weights) {
+  out <- numeric(b$n_unit)
   for (ch in b$children) {
     rows <- !is.na(ch$unit_row)
     if (ch$decl %in% setup$weighted_decls) {
@@ -1475,6 +1491,71 @@ expected_unit_target <- function(cm, setup, b, values, weights) {
     }
   }
   out
+}
+
+# 一組區塊（共用單位）每個單位的期望目標：各區塊的先驗加上子宣告（只算一次）
+expected_group_target <- function(cm, setup, g, values, u, weights) {
+  values <- group_set(g, values, u)
+  out <- if (setup$use_prior) group_prior(cm, g, values) else group_order(cm, g, values)
+  for (i in seq_along(g$decls)) {
+    b <- list(var = g$vars[1], n_unit = g$n_unit, children = list(list(decl = g$decls[i], unit_row = g$rows[[i]])))
+    out <- out + expected_children_target(cm, setup, b, values, weights)
+  }
+  out
+}
+
+# 一組區塊的 CM 步：每個單位對自己的所有元素走聯合牛頓步，只接受上升的步。
+# 梯度用中央差分（2 D 次求值，順便得到對角的二階差分）。非對角的二階差分要再 D (D - 1) / 2 次，
+# 所以 Hessian 存在 cache 裡，前三次每次更新，之後每 5 次更新一次（弦牛頓法）。
+# 不管 Hessian 新舊，梯度都是目前的，而且步要讓期望目標上升，所以固定點與單調性不變
+cm_newton_group <- function(cm, setup, g, values, weights, cache, n_steps = 1, h = 1e-4) {
+  key <- paste(g$vars, collapse = "+")
+  D <- g$D
+  u <- group_free(g, values)
+  f <- function(u) expected_group_target(cm, setup, g, values, u, weights)
+  at <- cbind(g$tab$unit, g$tab$pos)
+  f0 <- f(u)
+  for (s in seq_len(n_steps)) {
+    old <- cache[[key]]
+    n <- (old$n %||% 0) + 1
+    G <- matrix(0, g$n_unit, D)
+    fresh <- n <= 3 || n %% 5 == 0
+    H <- if (fresh) array(0, c(g$n_unit, D, D)) else old$H
+    # 二階差分的步長大一點，捨入誤差才小
+    h2 <- 1e-3
+    bump <- lapply(seq_len(D), \(k) g$tab$pos == k)
+    if (fresh) plus <- lapply(bump, \(b) f(u + h2 * b))
+    for (k in seq_len(D)) {
+      hk <- if (fresh) h2 else h
+      f_plus <- if (fresh) plus[[k]] else f(u + hk * bump[[k]])
+      f_minus <- f(u - hk * bump[[k]])
+      G[, k] <- (f_plus - f_minus) / (2 * hk)
+      if (fresh) H[, k, k] <- -(f_plus - 2 * f0 + f_minus) / hk^2
+    }
+    if (fresh) {
+      for (i in seq_len(D)) for (j in seq_len(i - 1)) {
+        H[, i, j] <- H[, j, i] <- -(f(u + h2 * (bump[[i]] + bump[[j]])) - plus[[i]] - plus[[j]] + f0) / h2^2
+      }
+    }
+    G[!is.finite(G)] <- 0
+    L <- if (fresh) curvature_chol(g, H) else old$L
+    cache[[key]] <- list(n = n, H = H, L = L)
+    step <- solve_upper(L, solve_lower(L, G))[at]
+    step[!is.finite(step)] <- 0
+    left <- rep(TRUE, g$n_unit)
+    for (halving in 1:20) {
+      f_new <- f(u + step)
+      take <- left & is.finite(f_new) & f_new >= f0
+      m <- take[g$tab$unit]
+      u[m] <- u[m] + step[m]
+      f0[take] <- f_new[take]
+      left <- left & !take
+      step[m] <- 0
+      if (!any(left)) break
+      step <- step / 2
+    }
+  }
+  group_set(g, values, u)
 }
 
 # 單位區塊的 CM 步：逐座標（每個單位的第 h 個元素）一維牛頓，只接受上升

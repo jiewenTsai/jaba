@@ -69,7 +69,8 @@ that raises the expected complete-data objective is a generalized EM
 step and keeps EM monotone; iterating it to the CM optimum costs a full
 pass over the data per step and does not cut the number of EM
 iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
-with the same optimum.}
+with the same optimum. Blocks that share their units (the slopes and
+intercepts of an item) take one joint Newton step.}
 
 \item{collapse}{Compute the E-step and the objective once per response
 pattern (as mirt and TAM do). With one one-dimensional `quadrature()`

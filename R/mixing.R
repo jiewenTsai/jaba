@@ -102,22 +102,37 @@ group_set <- function(g, values, u) {
   values
 }
 
-# 每個單位在無界尺度上的對數條件密度：各區塊的先驗、Jacobian，加上子宣告（只算一次）
-group_logtarget <- function(cm, g, values, u) {
-  values <- group_set(g, values, u)
+# 每個單位的次序限制（違反時 -Inf）
+group_order <- function(cm, g, values) {
   out <- numeric(g$n_unit)
   for (i in seq_along(g$vars)) {
     b <- g$blocks[[i]]
-    map <- g$unit[[i]]
+    if (is.null(cm$ordered[[b$var]])) next
+    own <- b$unit %||% seq_len(b$n_elem)
     pen <- order_penalty(cm, b, values[[b$var]])
-    if (any(pen != 0)) {
-      # order_penalty() 用區塊自己的單位編號
-      own <- b$unit %||% seq_len(b$n_elem)
-      out[map[match(seq_along(pen), own)]] <- out[map[match(seq_along(pen), own)]] + pen
-    }
-    out <- out + sum_by(decl_loglik(cm, b$prior_decl, values), map[cm$elem_of_row[[b$prior_decl]]], g$n_unit)
+    to <- g$unit[[i]][match(seq_along(pen), own)]
+    out[to] <- out[to] + pen
+  }
+  out
+}
+
+# 每個單位的先驗（含次序限制）
+group_prior <- function(cm, g, values) {
+  out <- group_order(cm, g, values)
+  for (i in seq_along(g$vars)) {
+    k <- g$blocks[[i]]$prior_decl
+    out <- out + sum_by(decl_loglik(cm, k, values), g$unit[[i]][cm$elem_of_row[[k]]], g$n_unit)
+  }
+  out
+}
+
+# 每個單位在無界尺度上的對數條件密度：各區塊的先驗、Jacobian，加上子宣告（只算一次）
+group_logtarget <- function(cm, g, values, u) {
+  values <- group_set(g, values, u)
+  out <- group_prior(cm, g, values)
+  for (i in seq_along(g$vars)) {
     r <- g$tab$var == i
-    out <- out + sum_by(log_jacobian(u[r], b$support), g$tab$unit[r], g$n_unit)
+    out <- out + sum_by(log_jacobian(u[r], g$blocks[[i]]$support), g$tab$unit[r], g$n_unit)
   }
   for (i in seq_along(g$decls)) {
     rows <- !is.na(g$rows[[i]])
@@ -254,7 +269,9 @@ group_moves <- function(cm, plan) {
     length(b$mvn_children) == 0 && !any(vapply(b$children, \(ch) isTRUE(ch$dynamic), logical(1))), plan)
   readers <- lapply(plan, \(b) vapply(c(b$children, b$mvn_children), `[[`, integer(1), "decl"))
   out <- list()
-  for (t in cont) {
+  seen <- character()
+  # 元素多的先當 t。b 平移配 theta 平移和反過來是同一條軌道，只留一個
+  for (t in cont[order(-vapply(cont, `[[`, numeric(1), "n_elem"))]) {
     if (!all(is.infinite(t$support)) || t$n_elem < 10 || length(t$children) == 0 || !all(t$free %||% TRUE)) next
     if (length(dim(cm$values[[t$var]])) > 1) next
     others <- setdiff(names(readers)[vapply(readers, \(r) any(r %in% readers[[t$var]]), logical(1))], t$var)
@@ -265,6 +282,9 @@ group_moves <- function(cm, plan) {
       move <- find_move(cm, t, near[setdiff(names(near), kind$by)], others, readers, kind)
       if (is.null(move)) next
       moved <- c(t$var, names(move$coef))
+      orbit <- paste(c(move$type, sort(moved), move$by), collapse = " ")
+      if (orbit %in% seen) next
+      seen <- c(seen, orbit)
       move$priors <- vapply(plan[moved], `[[`, integer(1), "prior_decl")
       move$n_scaled <- t$n_elem + sum(vapply(names(move$coef), \(v)
         if (move$type == "scale") move$coef[[v]] * sum(rep_len(plan[[v]]$free %||% TRUE, plan[[v]]$n_elem)) else 0, numeric(1)))
