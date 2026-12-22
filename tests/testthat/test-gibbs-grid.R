@@ -22,6 +22,53 @@ test_that("the merged sampler returns parameters and person summaries", {
   expect_error(cond_gibbs(cond_model(model_lca, sim_lca()), n_iter = 5, n_burn = 5, collapse = TRUE), "collapse = TRUE needs")
 })
 
+test_that("the curvature from Louis's identity equals the differenced gradient", {
+  for (case in list(list(model_2pl, sim_2pl(N = 300, J = 4, seed = 5)), list(model_pcm, sim_poly(N = 300, J = 4, K = 3, type = "pcm")))) {
+    fit <- cond_ecm(cond_model(case[[1]], case[[2]]), prior = "map")
+    setup <- fit$collapse$setup %||% fit$setup
+    setup$stack_cache <- new.env(parent = emptyenv())
+    setup$stack_init <- fit$values
+    m <- marginal_frame(fit$collapse$cm %||% fit$cm, setup, (fit$collapse$plan %||% fit$plan)[setup$params], fit$values)
+    fast <- marginal_hessian_louis(m, m$u0)
+    expect_false(is.null(fast))
+    dense <- marginal_hessian_dense(m, m$u0)
+    expect_lt(max(abs(fast - dense)) / max(abs(dense)), 1e-3)
+  }
+})
+
+test_that("two-dimensional variables and covariance blocks are sampled; eap has one column per dimension", {
+  d <- sim_cfa(N = 150)
+  d$mk <- c(1, 0, 0, 1, 0, 0)
+  set.seed(3)
+  g <- suppressWarnings(cond_gibbs(cond_model(model_cfa_q, d), n_iter = 300, n_burn = 100, collapse = TRUE, n_nodes = 5))
+  expect_equal(dim(g$eap), c(150L, 2L))
+  expect_gt(g$accept, 0.2)
+  expect_equal(g$curvature, "dense")
+  # Phi 是對稱正定的
+  Phi <- matrix(g$draws[300, grep("^Phi", colnames(g$draws))], 2)
+  expect_equal(Phi[1, 2], Phi[2, 1])
+  expect_gt(det(Phi), 0)
+  expect_gt(stats::cor(g$eap[, 1], d$eta_true[, 1]), 0.8)
+})
+
+test_that("the log Jacobian of the covariance and simplex transforms matches numerical determinants", {
+  b <- list(update = "invwishart", dim = 3L)
+  u <- c(0.2, -0.3, 0.5, -0.1, 0.4, 0.3)
+  low <- which(lower.tri(diag(3), diag = TRUE))
+  J <- vapply(seq_along(u), \(j) {
+    e <- replace(numeric(6), j, 1e-6)
+    (chol_from_free(u + e, 3)[low] - chol_from_free(u - e, 3)[low]) / 2e-6
+  }, numeric(6))
+  expect_equal(block_log_jacobian(b, u), log(abs(det(J))), tolerance = 1e-6)
+  bd <- list(update = "dirichlet", n_elem = 4L)
+  ud <- c(0.3, -0.6, 0.1)
+  Jd <- vapply(seq_along(ud), \(j) {
+    e <- replace(numeric(3), j, 1e-6)
+    (block_from_free(bd, ud + e)[1:3] - block_from_free(bd, ud - e)[1:3]) / 2e-6
+  }, numeric(3))
+  expect_equal(block_log_jacobian(bd, ud), log(abs(det(Jd))), tolerance = 1e-6)
+})
+
 test_that("the gradient from the EM identity is the gradient of the marginal posterior", {
   d <- sim_2pl(N = 300, J = 4, seed = 5)
   cm <- cond_model(model_2pl, d)

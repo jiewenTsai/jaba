@@ -165,7 +165,7 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
     if (length(object$custom) > 0 || length(callbacks) > 0) {
       stop("jaba.cond: steps and callbacks are not available with collapse = TRUE", call. = FALSE)
     }
-    return(gibbs_grid(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$monitor))
+    return(gibbs_grid(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$monitor, o$n_nodes))
   }
   if (object$method == "gibbs") {
     return(gibbs_run(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$init %||% cm$values,

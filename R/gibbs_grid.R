@@ -13,20 +13,34 @@
 # 所以直接差分 ECM 的 expected_*_target()，一個區塊只要幾次。Hessian 再差分梯度。
 # 格點在一開始的 ECM 解上定好（適應式格點也在那裡定），抽樣時不再移動。
 
+# 自由尺度的 log |dx / du|，給不是逐元素轉換的區塊
+block_log_jacobian <- function(b, u) {
+  if (b$update == "dirichlet") {
+    x <- block_from_free(b, u)
+    return(sum(log(x)))
+  }
+  if (b$update %in% c("invwishart", "wishart")) {
+    # x = L L'，u 是 L 的下三角、對角取 log：|dx / dL| = 2^p prod L_ii^(p - i + 1)，|dL / du| = prod L_ii
+    p <- b$dim
+    L <- matrix(0, p, p)
+    L[lower.tri(L, diag = TRUE)] <- u
+    return(p * log(2) + sum((p - seq_len(p) + 2) * diag(L)))
+  }
+  sum(log_jacobian(u, b$support)[rep_len(b$free %||% TRUE, length(u))])
+}
+
 grid_updates <- c("mh", "normal", "lasso", "gamma", "invgamma", "beta")
 
-gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, verbose = FALSE) {
+gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE) {
   if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
   t0 <- proc.time()[[3]]
-  start <- ecm_fit(cm, plan, "map", NULL, 1000, 1e-6, NULL, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
+  start <- ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, NULL, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
   ccm <- start$collapse$cm %||% start$cm
   cplan <- start$collapse$plan %||% start$plan
   setup <- start$collapse$setup %||% start$setup
   blocks <- cplan[setup$params]
-  bad <- Filter(\(b) !b$update %in% grid_updates || length(b$mvn_children) > 0, blocks)
-  if (is.null(setup$latent) || isTRUE(setup$discrete) || NCOL(setup$nodes) != 1 || !is.null(setup$bifactor) || length(bad) > 0) {
-    stop("jaba.cond: collapse = TRUE needs one quadrature() variable and parameter blocks with independent elements",
-      if (length(bad) > 0) sprintf(" (`%s` is a %s block)", bad[[1]]$var, bad[[1]]$update), call. = FALSE)
+  if (is.null(setup$latent) || isTRUE(setup$discrete)) {
+    stop("jaba.cond: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
   }
   setup$stack_cache <- new.env(parent = emptyenv())
   setup$stack_init <- start$values
@@ -47,11 +61,12 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, verbose = FALSE
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(values[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
   size <- setup$freq %||% rep(1, nrow(cur$weights))
-  eta <- node_values(setup, nrow(cur$weights))[, , 1]
+  # bifactor 的權重是「單位 × 節點平方」，不是一個人一列，這裡不整理能力
+  eta <- if (is.null(setup$bifactor)) node_values(setup, nrow(cur$weights))
   moments <- function(W) {
+    if (is.null(eta)) return(list(m1 = 0, m2 = 0))
     p <- W / size
-    mean_i <- rowSums(p * eta)
-    list(m1 = mean_i, m2 = rowSums(p * eta^2))
+    list(m1 = apply(eta, 3, \(x) rowSums(p * x)), m2 = apply(eta, 3, \(x) rowSums(p * x^2)))
   }
   stale <- grid_stale(setup, cur$weights)
   mom <- moments(cur$weights)
@@ -87,10 +102,16 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, verbose = FALSE
   }
   eap <- m1 / max(n_iter, 1)
   psd <- sqrt(pmax(m2 / max(n_iter, 1) - eap^2, 0))
-  pattern <- setup$pattern %||% seq_along(eap)
+  if (is.null(eta)) {
+    eap <- psd <- NULL
+  } else {
+    pattern <- setup$pattern %||% seq_len(nrow(eap))
+    eap <- drop(eap[pattern, , drop = FALSE])
+    psd <- drop(psd[pattern, , drop = FALSE])
+  }
   list(draws = draws, accept = accepted / max(n_iter, 1), step = step, values = values, plan = plan,
-    eap = eap[pattern], psd = psd[pattern], n_patterns = if (!is.null(start$collapse)) setup$n_units,
-    n_nodes = ncol(cur$weights), n_free = m$p, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
+    eap = eap, psd = psd, n_patterns = if (!is.null(start$collapse)) setup$n_units,
+    n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
       sampling = proc.time()[[3]] - t2))
 }
 
@@ -99,7 +120,7 @@ marginal_frame <- function(cm, setup, blocks, values) {
   u_hat <- ecm_pack(blocks, values)
   n <- vapply(blocks, block_n_free, numeric(1))
   offset <- cumsum(c(0, n))[seq_along(n)]
-  fixed_ok <- unlist(lapply(blocks, \(b) rep_len(b$free %||% TRUE, b$n_elem)))
+  fixed_ok <- unlist(lapply(blocks, \(b) if (block_n_free(b) == b$n_elem) rep_len(b$free %||% TRUE, b$n_elem) else rep(TRUE, block_n_free(b))))
   free <- is.finite(u_hat) & fixed_ok
   support <- lapply(blocks, \(b) b$support)
   full <- function(v) {
@@ -108,8 +129,12 @@ marginal_frame <- function(cm, setup, blocks, values) {
     u
   }
   values_at <- function(v) ecm_unpack(blocks, full(v), values)
+  # 元素彼此獨立、有期望目標的區塊用 EM 恆等式算梯度；其他區塊（共變異數矩陣、機率向量、
+  # 聯合抽的常態區塊）直接差分邊際後驗
+  easy <- vapply(blocks, \(b) b$update %in% grid_updates && length(b$mvn_children) == 0, logical(1))
   jac <- function(u) sum(vapply(seq_along(blocks), \(k) {
     e <- offset[k] + seq_len(n[k])
+    if (!easy[k]) return(block_log_jacobian(blocks[[k]], u[e]))
     sum(log_jacobian(u[e], support[[k]])[free[e]])
   }, numeric(1)))
   lp <- function(v) {
@@ -119,7 +144,7 @@ marginal_frame <- function(cm, setup, blocks, values) {
   }
   # 可以一起擾動的元素：同一個區塊、在各自單位裡的同一個位置
   groups <- list()
-  for (k in seq_along(blocks)) {
+  for (k in which(easy)) {
     b <- blocks[[k]]
     pos <- b$pos %||% rep(1L, b$n_elem)
     unit <- b$unit %||% seq_len(b$n_elem)
@@ -132,9 +157,9 @@ marginal_frame <- function(cm, setup, blocks, values) {
     if (!is.null(b$unit)) expected_unit_target(cm, setup, b, vals, weights) else expected_block_target(cm, setup, b, vals, weights)
   }
   to_v <- cumsum(free)
-  grad <- function(v, h = 1e-4) {
+  grad <- function(v, h = 1e-4, weights = NULL) {
     u <- full(v)
-    weights <- ecm_objective(cm, setup, ecm_unpack(blocks, u, values))$weights
+    if (is.null(weights)) weights <- ecm_objective(cm, setup, ecm_unpack(blocks, u, values))$weights
     g <- numeric(length(u))
     for (gr in groups) {
       b <- blocks[[gr$block]]
@@ -147,22 +172,143 @@ marginal_frame <- function(cm, setup, blocks, values) {
       g[gr$index] <- (tp[gr$unit] - tm[gr$unit]) / (2 * h) +
         (log_jacobian(up[gr$index], sp) - log_jacobian(um[gr$index], sp)) / (2 * h)
     }
+    hard <- which(free & rep(!easy, n))
+    for (j in hard) {
+      e <- replace(numeric(length(u)), j, h)
+      g[j] <- (lp((u + e)[free])$value - lp((u - e)[free])$value) / (2 * h)
+    }
     g[free]
   }
-  list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at)
+  list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at,
+    pattern = if (all(easy)) tryCatch(marginal_pattern(cm, blocks, offset, n, free), error = function(e) NULL),
+    freq = setup$freq, plain = is.null(setup$bifactor))
+}
+
+# 期望完整資料對數概似（權重固定）的 Hessian 哪些位置可能不是 0：兩個元素出現在同一個宣告的同一列。
+# 單位區塊的一列算碰到整個單位。回傳自由參數之間的鄰接矩陣；索引會隨參數值改變的子宣告回傳 NULL
+marginal_pattern <- function(cm, blocks, offset, n, free) {
+  to_v <- cumsum(free)
+  by_decl <- list()
+  add <- function(k, b, key, decl) {
+    cur <- by_decl[[as.character(decl)]] %||% list()
+    cur[[length(cur) + 1]] <- list(block = k, key = key)
+    by_decl[[as.character(decl)]] <<- cur
+  }
+  for (k in seq_along(blocks)) {
+    b <- blocks[[k]]
+    unit <- b$unit
+    e <- cm$elem_of_row[[b$prior_decl]]
+    add(k, b, if (is.null(unit)) e else unit[e], b$prior_decl)
+    for (ch in b$children) {
+      if (isTRUE(ch$dynamic)) return(NULL)
+      add(k, b, if (is.null(unit)) ch$elem else ch$unit_row, ch$decl)
+    }
+  }
+  p <- sum(free)
+  A <- diag(p) > 0
+  members <- function(k, id) {
+    b <- blocks[[k]]
+    e <- if (is.null(b$unit)) id else which(b$unit == id)
+    g <- offset[k] + e
+    to_v[g[free[g]]]
+  }
+  for (entries in by_decl) {
+    len <- max(vapply(entries, \(x) length(x$key), numeric(1)))
+    keys <- vapply(entries, \(x) as.integer(rep_len(x$key, len)), integer(len))
+    keys <- unique(matrix(keys, ncol = length(entries)))
+    for (r in seq_len(nrow(keys))) {
+      idx <- unlist(lapply(seq_along(entries), \(j) if (!is.na(keys[r, j])) members(entries[[j]]$block, keys[r, j])))
+      if (length(idx) > 0) A[idx, idx] <- TRUE
+    }
+  }
+  A
+}
+
+# 欄的分組：同一組的兩欄沒有共同的鄰居，所以一次擾動整組，每一列的反應只來自其中一欄
+color_columns <- function(A) {
+  B <- (A %*% A) > 0
+  color <- integer(ncol(A))
+  for (j in seq_len(ncol(A))) {
+    used <- color[B[, j]]
+    k <- 1L
+    while (k %in% used) k <- k + 1L
+    color[j] <- k
+  }
+  color
+}
+
+# 邊際後驗的 Hessian（Louis 1982 的恆等式）：
+#   權重固定時期望完整資料對數概似的 Hessian（稀疏，照上面的分組差分梯度）
+#   加上每一類裡完整資料分數在節點事後分配下的變異（分數用對數權重的差分，類的常數不影響變異）
+marginal_hessian_louis <- function(m, u, h = 1e-4) {
+  if (is.null(m$pattern) || !isTRUE(m$plain)) return(NULL)
+  o <- m$lp(u)
+  W <- o$weights
+  if (!is.matrix(W)) return(NULL)
+  # 和很多元素相連的欄（例如所有題目共用的斜率）單獨擾動，它的那一列由對稱補上，
+  # 其餘的欄拿掉這些欄之後再分組
+  A <- m$pattern
+  hub <- rep(FALSE, m$p)
+  color <- color_columns(A)
+  repeat {
+    j <- which.max(colSums(A))
+    if (sum(A[, j]) <= 1) break
+    A2 <- A
+    A2[j, ] <- FALSE
+    A2[, j] <- FALSE
+    color2 <- color_columns(A2)
+    if (max(color2[!hub & seq_len(m$p) != j]) + sum(hub) + 1 >= max(color[!hub]) + sum(hub)) break
+    A <- A2
+    hub[j] <- TRUE
+    color <- color2
+  }
+  color[hub] <- 0L
+  H <- matrix(0, m$p, m$p)
+  column <- function(cols) {
+    e <- numeric(m$p)
+    e[cols] <- h
+    (m$grad(u + e, weights = W) - m$grad(u - e, weights = W)) / (2 * h)
+  }
+  for (k in seq_len(max(color))) {
+    cols <- which(color == k)
+    d <- column(cols)
+    for (j in cols) H[A[, j], j] <- d[A[, j]]
+  }
+  for (j in which(hub)) H[, j] <- H[j, ] <- column(j)
+  live <- W > 0
+  logW <- log(W)
+  S <- matrix(0, length(W), m$p)
+  for (j in seq_len(m$p)) {
+    e <- replace(numeric(m$p), j, h)
+    s <- (log(m$lp(u + e)$weights) - logW) / h
+    s[!live | !is.finite(s)] <- 0
+    S[, j] <- s
+  }
+  w <- as.numeric(W)
+  size <- m$freq %||% rep(1, nrow(W))
+  G <- rowsum(w * S, rep(seq_len(nrow(W)), ncol(W)), reorder = TRUE)
+  H <- H + crossprod(S, w * S) - crossprod(G, G / size)
+  (H + t(H)) / 2
 }
 
 # 眾數與曲率：Hessian 用梯度的中央差分，再走幾步牛頓把眾數移到自由尺度（含 Jacobian）的眾數
-marginal_laplace <- function(m, h = 1e-3, n_newton = 3) {
+marginal_hessian_dense <- function(m, u, h = 1e-3) {
+  H <- vapply(seq_len(m$p), \(j) {
+    e <- replace(numeric(m$p), j, h)
+    (m$grad(u + e) - m$grad(u - e)) / (2 * h)
+  }, numeric(m$p))
+  (H + t(H)) / 2
+}
+
+marginal_laplace <- function(m, n_newton = 3, method = c("louis", "dense")) {
+  method <- match.arg(method)
   u <- m$u0
-  hessian <- function(u) {
-    H <- vapply(seq_len(m$p), \(j) {
-      e <- replace(numeric(m$p), j, h)
-      (m$grad(u + e) - m$grad(u - e)) / (2 * h)
-    }, numeric(m$p))
-    (H + t(H)) / 2
+  H <- if (method == "louis") marginal_hessian_louis(m, u)
+  if (is.null(H)) {
+    H <- marginal_hessian_dense(m, u)
+    method <- "dense"
   }
-  info <- -hessian(u)
+  info <- -H
   ev <- eigen(info, symmetric = TRUE)
   floor <- max(ev$values) * 1e-8
   if (any(ev$values < floor)) info <- ev$vectors %*% (pmax(ev$values, floor) * t(ev$vectors))
@@ -173,5 +319,5 @@ marginal_laplace <- function(m, h = 1e-3, n_newton = 3) {
     u <- u + step
     if (max(abs(step) / sqrt(diag(S))) < 0.01) break
   }
-  list(mode = u, cov = S, R = chol(S))
+  list(mode = u, cov = S, R = chol(S), method = method)
 }

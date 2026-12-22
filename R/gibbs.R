@@ -70,13 +70,15 @@
 #'   name parameters. The result also has `eap` and `psd` of the quadrature
 #'   variable for every person (averaged over the draws), `accept` (one
 #'   number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit).
+#' @param n_nodes With `collapse = TRUE`: the number of nodes per dimension,
+#'   as in [cond_ecm()].
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
-                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE) {
-  if (isTRUE(collapse)) return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor))
+                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL) {
+  if (isTRUE(collapse)) return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor, n_nodes))
   gibbs_run(cm, plan, n_iter, n_burn, init, monitor, match.arg(rng), match.arg(mh), moves)
 }
 
