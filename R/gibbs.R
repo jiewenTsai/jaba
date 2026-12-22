@@ -57,12 +57,24 @@
 #'   information with the others can drift together with the items mostly they
 #'   answered; the directions in which this is slowest (up to three) are found
 #'   during burn-in and get a random walk step of their own.
+#' @param collapse `TRUE` samples the parameters with the `quadrature()`
+#'   variable summed out on the grid that [cond_ecm()] uses, and with persons
+#'   that have the same posterior merged (see `collapse` in [cond_ecm()]). The
+#'   target is the posterior whose mode `cond_ecm(prior = "map")` finds. A
+#'   sweep draws, for every class of persons, how many of them sit at each
+#'   node, then updates every parameter by random-walk MH given these counts.
+#'   The cost depends on the number of classes, not of persons. The fit starts
+#'   from the ECM solution, where the grid is set and then kept. `init`, `rng`,
+#'   `mh` and `moves` are not used; `monitor` can only name parameters. The
+#'   result also has `eap` and `psd` of the quadrature variable for every
+#'   person, `n_patterns` and `start` (the ECM fit).
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
-                       mh = c("newton", "rw"), moves = TRUE) {
+                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE) {
+  if (isTRUE(collapse)) return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor))
   gibbs_run(cm, plan, n_iter, n_burn, init, monitor, match.arg(rng), match.arg(mh), moves)
 }
 
