@@ -68,14 +68,40 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
   }, logical(1))
   # 編譯過的式子（R/expr.R）
   cm$prog <- new.env(parent = emptyenv())
+  # 和參數值無關、算一次就好的結果（R/collapse.R 的分類）
+  cm$memo <- new.env(parent = emptyenv())
   cm$values <- enforce_fixed(cm, cm$values)
   cm$switches <- sw$switches
   cm$graph <- build_graph(cm, original_code, determ)
   check_switches(cm)
   check_observed(cm)
+  cm$ir <- slim_ir(cm$ir, cm$est_vars)
   if (!is.null(cml)) cm$cml <- cml_setup(cm, cml)
   structure(cm, class = "jaba_cond")
 }
+
+# 建好模型之後只留規劃與估計要用的部分，大資料時省下大半的記憶體：
+# - 列與列的邊、每個參考的逐列索引（refs）、定義表、觀測遮罩：只有建圖時要用
+# - values、inputs：已經在 cm$values 與 cm$input_env 裡，整數反應轉成 double 之後會多存一份
+# - reads：每個要估的變數一張表（列、元素，去掉重複），不必每列再存變數名稱
+slim_ir <- function(ir, est_vars) {
+  reads <- split(seq_along(ir$reads$row), factor(ir$reads$var, est_vars))
+  ir$reads <- lapply(reads, \(i) {
+    row <- ir$reads$row[i]
+    elem <- ir$reads$elem[i]
+    new <- !duplicated(row * (max(elem, 0) + 1) + elem)
+    list2DF(list(row = row[new], elem = elem[new]))
+  })
+  ir$decls <- lapply(ir$decls, \(d) {
+    d$refs <- NULL
+    d
+  })
+  ir[c("edges", "def", "observed", "row_obs", "row_stoch", "order", "values", "inputs", "cache")] <- NULL
+  ir
+}
+
+# 讀到變數 v 的列與元素（data.frame：row 是全域的列號，elem 是 v 的元素）
+var_reads <- function(cm, v) cm$ir$reads[[v]]
 
 # 觀測資料的定義域檢查：該錯就錯，不讓超出範圍的資料靜默變成 -Inf 或被當成別的值
 # （例如 bernoulli 的 y = 2、poisson 的負數或小數、觀測值是 NA）
@@ -714,8 +740,7 @@ check_switches <- function(cm) {
 
 # 求值環境：參數值放在子環境，資料放在建模時建好的父環境（不必每次複製資料）
 eval_env <- function(cm, values) {
-  parent <- cm$input_env %||% list2env(cm$ir$inputs, parent = cm$fun_env)
-  list2env(values, parent = parent)
+  list2env(values, parent = cm$input_env)
 }
 
 

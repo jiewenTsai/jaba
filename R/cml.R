@@ -82,8 +82,7 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   }
   D1 <- cml_delta_rows(cm, out, wiggle(\(s) sin(1.7 * s)))
   D2 <- cml_delta_rows(cm, out, wiggle(\(s) cos(2.3 * s + 0.5)))
-  key <- apply(round(cbind(D1, D2), 8), 1, paste, collapse = ",")
-  item <- match(key, unique(key))
+  item <- combine_codes(round(cbind(D1, D2), 8))
   J <- max(item)
   L <- ncol(D1)
   rep_rows <- match(seq_len(J), item)
@@ -97,7 +96,7 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   # 作答資料：人 x 題的得分（0 到 L），沒作答是 NA
   x <- decl_target(cm, k, cm$values)
   score <- if (d$dist == "dpcm") x - 1 else x
-  if (anyDuplicated(cbind(person, item)[!is.na(score), , drop = FALSE])) {
+  if (anyDuplicated((person * (J + 1) + item)[!is.na(score)])) {
     stop("jaba.cond: CML needs at most one response per person and item", call. = FALSE)
   }
   N <- length(cm$values[[latent]])
@@ -108,8 +107,7 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   out$m <- vapply(seq_len(L), \(l) colSums(X >= l, na.rm = TRUE), numeric(J))
   out$m <- matrix(out$m, J, L)
   obs <- !is.na(X)
-  pattern <- apply(obs, 1, \(o) paste(which(o), collapse = ","))
-  groups <- split(seq_len(nrow(X)), pattern)
+  groups <- split(seq_len(nrow(X)), combine_codes(obs))
   out$patterns <- lapply(groups, \(g) which(obs[g[1], ]) - 1L)
   out$counts <- lapply(groups, \(g) {
     r <- rowSums(X[g, , drop = FALSE], na.rm = TRUE)

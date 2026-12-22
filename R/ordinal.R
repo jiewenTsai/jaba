@@ -115,7 +115,7 @@ ordinal_loglik_nodes <- function(cm, setup, k, values, stacked) {
 # z = A + B theta，A、B 各求值一次，再對每個節點算 logsumexp。不符合時回傳 NULL（逐節點迴圈）
 cat_loglik_nodes <- function(cm, setup, k, values, stacked) {
   d <- cm$ir$decls[[k]]
-  if (d$dist != "dcatlogit" || is.null(setup$latent_children)) return(NULL)
+  if (d$dist != "dcatlogit" || is.null(setup$latent_children) || !is.null(setup$freq)) return(NULL)
   z <- jaba.ir::ir_dist_args(d)$z
   v <- intersect(all.vars(z), names(stacked))
   if (length(v) != 1) return(NULL)

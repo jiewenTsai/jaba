@@ -4,12 +4,14 @@
 \alias{cond_start}
 \title{Starting values from the conditional likelihood}
 \usage{
-cond_start(cm, plan = cond_plan(cm))
+cond_start(cm, plan = cond_plan(cm), collapse = TRUE)
 }
 \arguments{
 \item{cm}{A `jaba_cond` object.}
 
 \item{plan}{A plan from [cond_plan()].}
+
+\item{collapse}{Group persons with the same posterior, as in [cond_ecm()].}
 }
 \value{
 Starting values in the form of `cm$values`; `cm$values` itself when

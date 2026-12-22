@@ -129,12 +129,13 @@ struct AffineLL : public RcppParallel::Worker {
   std::vector<char> bad;
   arma::uword n, Q, L;
   bool weighted, disc_full, disc_row;
+  const double* freq;  // 每列的次數（合併過的列），沒有時是 nullptr
 
   AffineLL(int kind_, const arma::vec& y_, const arma::vec& g0_, const arma::mat& G_, const int* unit_,
            const arma::cube& T_, const arma::vec& a1_, const arma::vec& a2_, int otype_, const arma::mat& cut_,
-           const arma::mat& disc_, const arma::mat& W_, arma::mat& out_)
+           const arma::mat& disc_, const arma::mat& W_, arma::mat& out_, const double* freq_)
       : kind(kind_), otype(otype_), y(y_), g0(g0_), a1(a1_), a2(a2_), G(G_), cut(cut_), disc(disc_), W(W_),
-        unit(unit_), T(T_), out(out_) {
+        unit(unit_), T(T_), out(out_), freq(freq_) {
     n = y.n_elem;
     Q = T.n_cols;
     L = cut.n_cols;
@@ -191,14 +192,14 @@ struct AffineLL : public RcppParallel::Worker {
         const arma::uword u = (arma::uword) unit[r] - 1;
         double acc = 0.0;
         for (arma::uword q = 0; q < Q; ++q) acc += W(u, q) * ll(r, u, q);
-        out(r, 0) = acc;
+        out(r, 0) = freq ? freq[r] * acc : acc;
       }
     } else {
       for (std::size_t q = begin; q < end; ++q) {
         for (arma::uword r = 0; r < n; ++r) {
           if (unit[r] == NA_INTEGER) continue;
           const arma::uword u = (arma::uword) unit[r] - 1;
-          out(u, q) += ll(r, u, q);
+          out(u, q) += freq ? freq[r] * ll(r, u, q) : ll(r, u, q);
         }
       }
     }
@@ -209,7 +210,7 @@ struct AffineLL : public RcppParallel::Worker {
 arma::mat affine_loglik(int kind, const arma::vec& y, const arma::vec& g0, const arma::mat& G,
                         const Rcpp::IntegerVector& unit, const arma::cube& T, const arma::vec& a1,
                         const arma::vec& a2, int otype, const arma::mat& cut, const arma::mat& disc,
-                        const arma::mat& W, int n_units_in) {
+                        const arma::mat& W, int n_units_in, const Rcpp::NumericVector& freq) {
   // T 只有一列時是所有單位共用的格點，單位數由 n_units_in 給
   const arma::uword n = y.n_elem, Q = T.n_cols, n_units = T.n_rows == 1 ? (arma::uword) n_units_in : T.n_rows;
   for (arma::uword r = 0; r < n; ++r) {
@@ -217,9 +218,10 @@ arma::mat affine_loglik(int kind, const arma::vec& y, const arma::vec& g0, const
       Rcpp::stop("unit index out of range");
     }
   }
+  if (freq.size() != 0 && (arma::uword) freq.size() != n) Rcpp::stop("affine_loglik: freq has the wrong length");
   const bool weighted = W.n_rows > 0;
   arma::mat out = weighted ? arma::mat(n, 1, arma::fill::zeros) : arma::mat(n_units, Q, arma::fill::zeros);
-  AffineLL w(kind, y, g0, G, unit.begin(), T, a1, a2, otype, cut, disc, W, out);
+  AffineLL w(kind, y, g0, G, unit.begin(), T, a1, a2, otype, cut, disc, W, out, freq.size() ? freq.begin() : nullptr);
   if (weighted) RcppParallel::parallelFor(0, n, w, 2048);
   else RcppParallel::parallelFor(0, Q, w, 1);
   return out;
@@ -472,9 +474,11 @@ struct CumScore : public RcppParallel::Worker {
 // [[Rcpp::export(.affine_score)]]
 Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List& base, const Rcpp::List& moved, double h,
                                  const Rcpp::IntegerVector& unit, const arma::cube& T, const arma::mat& W, bool hess,
-                                 const Rcpp::IntegerVector& group, int n_group) {
+                                 const Rcpp::IntegerVector& group, int n_group,
+                                 const Rcpp::NumericVector& freq) {
   const arma::uword n = y.n_elem, J = moved.size();
   if ((arma::uword) unit.size() != n || (arma::uword) group.size() != n) Rcpp::stop("affine_score: lengths differ");
+  if (freq.size() != 0 && (arma::uword) freq.size() != n) Rcpp::stop("affine_score: freq has the wrong length");
   for (arma::uword r = 0; r < n; ++r) {
     if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows)) Rcpp::stop("unit index out of range");
   }
@@ -510,7 +514,8 @@ Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List&
     const int g = group[r];
     if (g == NA_INTEGER) continue;
     if (g < 1 || g > n_group) Rcpp::stop("affine_score: group out of range");
-    for (arma::uword p = 0; p < P; ++p) out(g - 1, p) += rows[r * P + p];
+    const double f = freq.size() ? freq[r] : 1.0;
+    for (arma::uword p = 0; p < P; ++p) out(g - 1, p) += f * rows[r * P + p];
   }
   return out;
 }

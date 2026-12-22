@@ -77,8 +77,8 @@
     .Call(`_jaba_cond_cml_loglik`, delta, m, patterns, counts)
 }
 
-.affine_loglik <- function(kind, y, g0, G, unit, T, a1, a2, otype, cut, disc, W, n_units_in) {
-    .Call(`_jaba_cond_affine_loglik`, kind, y, g0, G, unit, T, a1, a2, otype, cut, disc, W, n_units_in)
+.affine_loglik <- function(kind, y, g0, G, unit, T, a1, a2, otype, cut, disc, W, n_units_in, freq) {
+    .Call(`_jaba_cond_affine_loglik`, kind, y, g0, G, unit, T, a1, a2, otype, cut, disc, W, n_units_in, freq)
 }
 
 .affine_normal_part <- function(kind, A, Bc, C, Dc, x, unit, T, W, y, a1) {
@@ -89,7 +89,7 @@
     .Call(`_jaba_cond_sum_by_cpp`, x, group, n)
 }
 
-.affine_score <- function(kind, y, base, moved, h, unit, T, W, hess, group, n_group) {
-    .Call(`_jaba_cond_affine_score`, kind, y, base, moved, h, unit, T, W, hess, group, n_group)
+.affine_score <- function(kind, y, base, moved, h, unit, T, W, hess, group, n_group, freq) {
+    .Call(`_jaba_cond_affine_score`, kind, y, base, moved, h, unit, T, W, hess, group, n_group, freq)
 }
 

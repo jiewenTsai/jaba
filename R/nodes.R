@@ -154,6 +154,8 @@ child_normal_part_nodes <- function(cm, setup, b, child, values, weights) {
   e <- child$elem[rows]
   eta <- if (fam$type == "logit") NULL else c0 + c1 * values[[b$var]][e]
   W <- weights[latent_elem(setup, child$decl)[rows], , drop = FALSE]
+  f <- row_freq(setup, child$decl)
+  if (!is.null(f)) W <- W * f[rows]
   y <- decl_target_nodes(cm, setup, child$decl, values, st)[rows, , drop = FALSE]
   if (fam$type == "logit") {
     size <- eval_decl_nodes(cm, setup, child$decl, fam$size, values, st)

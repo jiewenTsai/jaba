@@ -106,7 +106,7 @@ test_that("the weighted node kernel gives the right gradient and Hessian for eve
     }
     f <- function(u, moves = FALSE, hess = FALSE) {
       moved <- if (moves) lapply(1:4, \(k) parts(u + 1e-6 * (1:4 == k))) else list()
-      .affine_score(kind, y, parts(u), moved, 1e-6, id, T, W, hess, rep(1L, n), 1L)[1, ]
+      .affine_score(kind, y, parts(u), moved, 1e-6, id, T, W, hess, rep(1L, n), 1L, numeric(0))[1, ]
     }
     u <- c(0.1, -0.2, 0.05, 0.3)
     s <- f(u, TRUE, TRUE)

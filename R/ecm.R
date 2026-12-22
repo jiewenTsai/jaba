@@ -90,19 +90,22 @@
 #'   iterations. The default 1 is 5 to 14 times faster on PCM, GPCM and GRM
 #'   with the same optimum. Blocks that share their units (the slopes and
 #'   intercepts of an item) take one joint Newton step.
-#' @param collapse Compute the E-step and the objective once per response
-#'   pattern (as mirt and TAM do). With one one-dimensional `quadrature()`
-#'   variable and one unit per person, persons whose rows are identical (same
-#'   items, responses and covariates) have the same posterior node weights, so
-#'   each pattern is evaluated once and weighted by its frequency. The fit is
-#'   the same as without collapsing (up to rounding); `eap`, `psd` and the
+#' @param collapse Compute the E-step and the objective once per group of
+#'   persons with the same posterior node weights, weighted by its size. This
+#'   needs one one-dimensional `quadrature()` variable and one unit per person;
+#'   its prior may differ between persons (group means, a latent regression).
+#'   When the slopes are known, or all items share one slope (Rasch, PCM), the
+#'   total score is sufficient: persons with the same items, prior and total
+#'   score form one class. Otherwise only persons with identical rows (same
+#'   items, responses and covariates) are grouped, as mirt and TAM do. The fit
+#'   is the same as without collapsing (up to rounding); `eap`, `psd` and the
 #'   node weights are returned for every person. Models outside this scope,
 #'   or with no two persons alike, run without collapsing.
 #' @return A list with `values`, `objective` (the trace, one entry per
 #'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
 #'   iterations run in all), `n_accepted` (accepted extrapolations),
-#'   `converged`, `n_patterns` (the number of response patterns when the fit
+#'   `converged`, `n_patterns` (the number of groups of persons when the fit
 #'   was collapsed, otherwise `NULL`), and the settings.
 #' @export
 cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes = NULL,
@@ -111,7 +114,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      collapse = TRUE) {
   prior <- match.arg(prior)
   if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
-  if (missing(init)) init <- cond_start(cm, plan)
+  if (missing(init)) init <- cond_start(cm, plan, collapse)
   # ML：先在放開位置限制的等價模型上收斂，再回到原來的模型收尾（見 location_relax()）
   px <- if (prior == "ml" && is.null(bounds) && accelerate) location_relax(cm, plan)
   if (!is.null(px)) {
@@ -134,9 +137,9 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   if (adaptive && is.null(setup$grid_z)) {
     stop("jaba.cond: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
   }
-  # 反應組型壓縮（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
+  # 相同情況的合併（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
   setup$adaptive <- adaptive
-  col <- if (isTRUE(collapse) && !adaptive) keep_seed(collapse_setup(cm, plan, setup)) else NULL
+  col <- if (isTRUE(collapse)) keep_seed(collapse_setup(cm, plan, setup)) else NULL
   if (is.null(col)) {
     fit <- ecm_phases(cm, plan, setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps)
     setup <- fit$setup
@@ -150,6 +153,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
     # fit$cm、fit$plan、fit$setup 換回完整的，cond_scores() 這類以人為單位的函數照常用
     fit$collapse <- list(cm = fit$cm, plan = fit$plan, setup = fit$setup)
     fit$n_patterns <- col$setup$n_units
+    setup <- expand_setup(setup, fit$setup)
     setup$stack_cache <- new.env(parent = emptyenv())
     setup$stack_init <- init
     fit$cm <- cm
@@ -201,6 +205,7 @@ grid_stale <- function(setup, weights, shift = 0.5, ratio = 1.5) {
     return(\(state) FALSE)
   }
   moments <- function(W) {
+    if (!is.null(setup$freq)) W <- W / setup$freq
     lapply(seq_len(dim(arr)[3]), \(d) {
       x <- arr[, , d]
       m <- rowSums(W * x)
@@ -277,11 +282,8 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     ecm_plain(start, step, max_iter, tol, \(v) ecm_pack(blocks, v), jump, stale)
   }
   final <- run$state
-  weights <- final$weights
-  if (!is.null(setup$freq)) {
-    # 壓縮過：權重除掉人數，再展開回每個人
-    weights <- (weights / setup$freq)[setup$pattern, , drop = FALSE]
-  }
+  # 壓縮過：權重除掉人數。以類為單位算完平均與標準差，最後才展開回每個人
+  weights <- if (is.null(setup$freq)) final$weights else final$weights / setup$freq
   out <- list(
     weights = weights,
     values = final$values,
@@ -310,6 +312,11 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     out$psd <- sqrt(pmax(sapply(seq_len(dim(eta)[3]), \(j) rowSums(weights * eta[, , j]^2)) - out$eap^2, 0))
     out$eap <- matrix(out$eap, nrow(weights))
     out$psd <- matrix(out$psd, nrow(weights))
+    if (!is.null(setup$freq)) {
+      out$weights <- weights[setup$pattern, , drop = FALSE]
+      out$eap <- out$eap[setup$pattern, , drop = FALSE]
+      out$psd <- out$psd[setup$pattern, , drop = FALSE]
+    }
     if (ncol(out$eap) == 1) {
       out$eap <- as.vector(out$eap)
       out$psd <- as.vector(out$psd)
@@ -761,7 +768,7 @@ unit_logjoint <- function(cm, setup, values) {
   out <- numeric(n)
   for (ch in c(setup$latent_children, lapply(setup$prior_list, \(p) list(decl = p$decl, elem = p$unit)))) {
     rows <- !is.na(ch$elem)
-    out <- out + sum_by(decl_loglik(cm, ch$decl, values)[rows], ch$elem[rows], n)
+    out <- out + sum_by(freq_rows(setup, ch$decl, decl_loglik(cm, ch$decl, values))[rows], ch$elem[rows], n)
   }
   out
 }
@@ -774,6 +781,11 @@ get_joint <- function(setup, values) {
 }
 
 set_joint <- function(setup, values, X) {
+  if (!is.null(setup$scatter)) {
+    # 合併過（R/collapse.R）：留下的列可能來自同一類裡不同的人，這些人都要有這一類的值
+    values[[setup$latent]][setup$scatter$elem] <- X[setup$scatter$unit, 1]
+    return(values)
+  }
   for (p in setup$parts) values[[p$var]][as.vector(p$unit_elems)] <- as.vector(X[, p$cols, drop = FALSE])
   values
 }
@@ -889,7 +901,7 @@ node_loglik <- function(cm, setup, values) {
         break
       }
       rows <- !is.na(ch$elem)
-      out <- out + sum_by_nodes(ll[rows, , drop = FALSE], ch$elem[rows], n)
+      out <- out + sum_by_nodes(freq_rows(setup, ch$decl, ll)[rows, , drop = FALSE], ch$elem[rows], n)
     }
     if (!is.null(out)) return(out)
   }
@@ -898,7 +910,7 @@ node_loglik <- function(cm, setup, values) {
     values <- set_node(setup, values, q)
     for (ch in setup$latent_children) {
       rows <- !is.na(ch$elem)
-      ll <- decl_loglik(cm, ch$decl, values)[rows]
+      ll <- freq_rows(setup, ch$decl, decl_loglik(cm, ch$decl, values))[rows]
       out[, q] <- out[, q] + sum_by(ll, ch$elem[rows], n)
     }
   }
@@ -910,12 +922,12 @@ child_loglik_nodes <- function(cm, setup, ch, values, n) {
   rows <- !is.na(ch$elem)
   if (!is.null(stacked_of(setup))) {
     ll <- decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
-    if (!is.null(ll)) return(sum_by_nodes(ll[rows, , drop = FALSE], ch$elem[rows], n))
+    if (!is.null(ll)) return(sum_by_nodes(freq_rows(setup, ch$decl, ll)[rows, , drop = FALSE], ch$elem[rows], n))
   }
   out <- matrix(0, n, nrow(setup$nodes))
   for (q in seq_len(nrow(setup$nodes))) {
     vq <- set_node(setup, values, q)
-    out[, q] <- sum_by(decl_loglik(cm, ch$decl, vq)[rows], ch$elem[rows], n)
+    out[, q] <- sum_by(freq_rows(setup, ch$decl, decl_loglik(cm, ch$decl, vq))[rows], ch$elem[rows], n)
   }
   out
 }
@@ -923,7 +935,9 @@ child_loglik_nodes <- function(cm, setup, ch, values, n) {
 # 積分變數設成第 q 個節點（每個元素或每個單位都設成同一個節點）。setup$nodes 是節點 × 維度
 set_node <- function(setup, values, q) {
   if (isTRUE(setup$joint)) return(set_joint(setup, values, matrix(setup$node_array[, q, ], setup$n_units)))
-  if (!is.null(setup$node_array)) {
+  if (!is.null(setup$scatter)) {
+    values[[setup$latent]][setup$scatter$elem] <- setup$nodes[q, 1]
+  } else if (!is.null(setup$node_array)) {
     values[[setup$latent]][as.vector(setup$unit_elems)] <- as.vector(setup$node_array[, q, ])
   } else if (is.null(setup$unit_elems)) {
     values[[setup$latent]][] <- setup$nodes[q, 1]
@@ -1073,6 +1087,18 @@ expected_aug <- function(cm, k, values) {
   NULL
 }
 
+# 合併過的列代表好幾列（R/collapse.R）：每列的次數，除以它那一類的人數。沒有合併時是 NULL
+row_freq <- function(setup, k) setup$row_freq[[as.character(k)]]
+
+# 每列的量（向量，或列 × 節點的矩陣）乘上次數
+freq_rows <- function(setup, k, x) {
+  f <- row_freq(setup, k)
+  if (is.null(f)) x else x * f
+}
+
+# 子宣告 k 每一列在第 q 個節點的權重
+node_weight <- function(setup, weights, k, q) freq_rows(setup, k, weights[latent_elem(setup, k), q])
+
 # 子宣告每一列讀的積分變數元素（離散積分變數的先驗宣告：每列定義的元素）
 latent_elem <- function(setup, k) {
   if (isTRUE(setup$joint)) return(setup$row_unit[[as.character(k)]])
@@ -1145,7 +1171,7 @@ cm_normal <- function(cm, setup, b, values, weights, with_prior = setup$use_prio
       w <- 1
       if (on_latent) {
         values_q <- set_node(setup, values_q, q)
-        w <- weights[latent_elem(setup, child$decl), q]
+        w <- node_weight(setup, weights, child$decl, q)
       }
       aug <- expected_aug(cm, child$decl, values_q)
       p <- child_normal_part(cm, b, child, values_q, aug, weight = w)
@@ -1186,7 +1212,7 @@ cm_gamma <- function(cm, setup, b, values, weights) {
       w <- 1
       if (on_latent) {
         values_q <- set_node(setup, values_q, q)
-        w <- weights[latent_elem(setup, child$decl), q]
+        w <- node_weight(setup, weights, child$decl, q)
       }
       p <- child_gamma_part(cm, b, child, values_q, weight = w)
       part$shape <- part$shape + p$shape
@@ -1216,7 +1242,7 @@ expected_parts <- function(cm, setup, b, values, weights, part_fun) {
       w <- 1
       if (on_latent) {
         values_q <- set_node(setup, values_q, q)
-        w <- weights[latent_elem(setup, child$decl), q]
+        w <- node_weight(setup, weights, child$decl, q)
       }
       p <- part_fun(cm, b, child, values_q, weight = w)
       total <- if (is.null(total)) p else Map(`+`, total, p)
@@ -1263,7 +1289,7 @@ cm_mvnormal <- function(cm, setup, b, values, weights) {
       w <- 1
       if (on_latent) {
         values_q <- set_node(setup, values_q, q)
-        w <- weights[latent_elem(setup, child$decl), q]
+        w <- node_weight(setup, weights, child$decl, q)
       }
       p <- child_mvn_part(cm, b, child, values_q, expected_aug(cm, child$decl, values_q), weight = w)
       total <- if (is.null(total)) p else list(Q = total$Q + p$Q, num = total$num + p$num)
@@ -1323,9 +1349,9 @@ expected_block_target <- function(cm, setup, b, values, weights) {
         values_q <- set_node(setup, values_q, q)
         ch <- child_at(cm, child, values_q)
         rows <- !is.na(ch$elem)
-        le <- latent_elem(setup, child$decl)[rows]
+        w <- node_weight(setup, weights, child$decl, q)[rows]
         ll <- decl_loglik(cm, child$decl, values_q)[rows]
-        out <- out + sum_by(weights[le, q] * ll, ch$elem[rows], b$n_elem)
+        out <- out + sum_by(w * ll, ch$elem[rows], b$n_elem)
       }
     } else {
       ch <- child_at(cm, child, values)
@@ -1374,7 +1400,8 @@ print.jaba_cond_ecm <- function(x, ...) {
     cat(sprintf("SQUAREM: %d ECM steps, %d of %d extrapolations accepted\n",
       x$n_steps, x$n_accepted, x$iterations - 1L))
   }
-  if (!is.null(x$n_patterns)) cat(sprintf("E-step on %d response patterns of %d persons\n", x$n_patterns, nrow(x$weights)))
+  if (!is.null(x$n_patterns)) cat(sprintf("E-step on %d %s of %d persons\n", x$n_patterns,
+    if (isTRUE(x$collapse$setup$by_score)) "classes (same items, prior and total score)" else "response patterns", nrow(x$weights)))
   if (length(x$drifting) > 0) {
     cat(sprintf("Still moving at a steady pace: %s\n", paste(utils::head(x$drifting, 8), collapse = ", ")))
     cat("The ML estimate is probably on the boundary: use a weak prior (prior = \"map\"),\n")
@@ -1557,11 +1584,11 @@ expected_children_target <- function(cm, setup, b, values, weights) {
       }
       ll <- if (!is.null(stacked_of(setup))) decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
       if (!is.null(ll)) {
-        out <- out + sum_by(rowSums(weights[le, , drop = FALSE] * ll[rows, , drop = FALSE]), ch$unit_row[rows], b$n_unit)
+        out <- out + sum_by(rowSums(weights[le, , drop = FALSE] * freq_rows(setup, ch$decl, ll)[rows, , drop = FALSE]), ch$unit_row[rows], b$n_unit)
       } else {
         for (q in seq_len(nrow(setup$nodes))) {
           values_q <- set_node(setup, values, q)
-          ll <- decl_loglik(cm, ch$decl, values_q)[rows]
+          ll <- freq_rows(setup, ch$decl, decl_loglik(cm, ch$decl, values_q))[rows]
           out <- out + sum_by(weights[le, q] * ll, ch$unit_row[rows], b$n_unit)
         }
       }

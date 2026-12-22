@@ -1,31 +1,46 @@
-# 反應組型壓縮（ECM） --------------------------------------------------------------
+# 相同情況的合併（ECM） ------------------------------------------------------------
 #
-# 一個積分變數、一人一個單位時，資料完全相同的人（同樣的題目、反應、共變數）事後節點權重也相同。
-# E 步與目標函數每個組型只要算一次，再乘上組型的人數（mirt、TAM 的作法）。
+# 一個積分變數、一人一個單位時，事後節點權重相同的人只要算一次 E 步，再乘上人數。
+# 誰的權重相同，分兩種：
+#
+# 1. 作答組型：資料完全相同的人（同樣的題目、反應、共變數）。mirt、TAM 的作法。
+# 2. 充分統計量：所有題目的斜率固定，或共用一個要估的斜率 c 時（Rasch、PCM，斜率是已知權重也可以），
+#    log p(y | t) = c s(y) t + （只跟 y 有關的常數）+ （只跟 t 有關的項）。
+#    所以事後分配只看作答的題目、先驗與總分 sum s(y)。題目相同、總分相同的人是同一類，不管答對哪幾題。
+#    子宣告的列也合併成「類 × 題 × 反應」，附上次數。
+#
+# 合併是精確的：一類的對數概似取成員的平均，成員之間只差和 t 無關的常數，
+#   sum_i log ∫ exp(l_i(t)) p(t) dt = n × log ∫ exp(mean_i l_i(t)) p(t) dt。
+# CM 步的每個加總都是「列的量 × 節點權重」，權重乘上人數、列乘上次數就等於對每個人加總。
 #
 # 作法：
-# - 子宣告只留每個組型代表人的列；積分變數的單位改成組型（unit_elems 指到代表人的元素）。
+# - 子宣告只留代表的列（情況 1 是代表人的列，情況 2 是每個「類 × 題 × 反應」的第一列），
+#   setup$row_freq 是每列的次數除以那一類的人數。
+# - 積分變數的單位改成類。留下的列可能讀到同一類裡不同的人，所以設定積分變數時，
+#   這些人都寫入那一類的值（setup$scatter）。
 # - ecm_objective() 的目標函數是 sum(人數 × 對數邊際)，交給 CM 步的節點權重也乘上人數。
-#   CM 步的每個加總都是「列的量 × 節點權重」，所以不用改，自動帶上次數。
 # - 輸出（節點權重、eap、psd）展開回每個人。
 #
-# 組型的鍵：每一列的反應、讀到的估計變數元素（不含積分變數），以及積分變數設成同一個常數、
-# 其他參數取三組值時的對數概似。共變數這類只出現在式子裡的資料由後者分辨。
-# 一個人的鍵是他所有列的鍵（排序後）。
+# 範圍：先驗可以是常數（固定的格點），也可以隨人或參數而變（多群組、潛在迴歸，適應式格點）。
 # 不在範圍內（不是單一的一維積分變數、子宣告的列不是剛好讀一個單位、沒有可以合併的人）
 # 時回傳 NULL，照原本的路徑跑。
 
 collapse_setup <- function(cm, plan, setup) {
   v <- setup$latent
-  if (length(v) != 1 || isTRUE(setup$joint) || isTRUE(setup$discrete) || !is.null(setup$bifactor) ||
-    !is.null(setup$grid_z) || !is.null(setup$node_array) || isTRUE(setup$prior_varies) ||
-    !is.null(setup$unit_elems) || ncol(setup$nodes) != 1) {
+  joint <- isTRUE(setup$joint)
+  if (length(v) != 1 || isTRUE(setup$discrete) || !is.null(setup$bifactor) || ncol(setup$nodes) != 1) return(NULL)
+  if (joint) {
+    if (length(setup$parts) != 1 || setup$parts[[1]]$discrete || !setup$parts[[1]]$block$update %in% c("normal", "mh")) {
+      return(NULL)
+    }
+  } else if (!is.null(setup$grid_z) || !is.null(setup$node_array) || isTRUE(setup$prior_varies) || !is.null(setup$unit_elems)) {
     return(NULL)
   }
   N <- length(cm$values[[v]])
   kids <- setup$latent_children
   if (length(kids) == 0) return(NULL)
-  decls <- vapply(kids, `[[`, integer(1), "decl")
+  # 依參數而定的先驗也是一列一個人，和子宣告一起決定誰可以合併
+  priors <- lapply(setup$prior_list, \(p) list(decl = p$decl, elem = p$unit))
   ir <- cm$ir
   for (ch in kids) {
     d <- ir$decls[[ch$decl]]
@@ -35,28 +50,27 @@ collapse_setup <- function(cm, plan, setup) {
       return(NULL)
     }
   }
-  # 一列讀到積分變數的兩個元素（例如 theta[p] - theta[q]）不處理
-  sel <- ir$reads$var == v
-  e <- ir$reads$elem[sel]
-  u <- unique(ir$reads$row[sel] * (N + 1) + e)
-  if (anyDuplicated(u %/% (N + 1))) return(NULL)
+  for (p in priors) {
+    if (!is.null(cm$row_elems[[p$decl]]) || anyNA(p$elem) || !setequal(p$elem, seq_len(N)) || anyDuplicated(p$elem)) return(NULL)
+  }
+  decls <- vapply(c(kids, priors), `[[`, integer(1), "decl")
   # 其他區塊讀到這些宣告的方式也要是固定的列（類別索引、multi_normal 的平均不處理）
   for (b in plan) {
     for (ch in b$children) if (ch$decl %in% decls && isTRUE(ch$dynamic)) return(NULL)
     for (ch in b$mvn_children) if (ch$decl %in% decls) return(NULL)
   }
-  pat <- collapse_patterns(cm, setup, kids, N)
+  pat <- collapse_cached(cm, v, kids, priors, N)
   if (is.null(pat) || pat$n_patterns >= N) return(NULL)
-  rep_unit <- pat$rep
-  is_rep <- logical(N)
-  is_rep[rep_unit] <- TRUE
   cm_c <- cm
   # 列變了，編譯過的式子不能共用
   cm_c$prog <- new.env(parent = emptyenv())
+  cm_c$memo <- NULL
   plan_c <- plan
-  for (ch in kids) {
+  units <- list()
+  for (ch in c(kids, priors)) {
     k <- ch$decl
-    keep <- is_rep[ch$elem]
+    keep <- logical(ir$decls[[k]]$n_rows)
+    keep[pat$rows[[as.character(k)]]$at] <- TRUE
     newpos <- cumsum(keep)
     grid <- ir$decls[[k]]$grid[keep, , drop = FALSE]
     cm_c$ir$decls[[k]]$grid <- grid
@@ -65,20 +79,35 @@ collapse_setup <- function(cm, plan, setup) {
     cm_c$elem_of_row[[k]] <- cm$elem_of_row[[k]][keep]
     cm_c$elem_same[k] <- FALSE
     if (length(cm$def_elems[[k]]) == length(keep)) cm_c$def_elems[[k]] <- cm$def_elems[[k]][keep]
+    units[[as.character(k)]] <- pat$pattern[ch$elem[keep]]
     for (w in names(plan_c)) {
       plan_c[[w]]$children <- lapply(plan_c[[w]]$children, \(c) if (c$decl == k) collapse_child(c, keep, newpos) else c)
     }
   }
+  # 逐列的讀取關係只有規劃時要用，合併過的模型不留
+  cm_c$ir$reads <- NULL
+  unit_of <- \(k) units[[as.character(k)]]
   setup_c <- setup
   setup_c$n_units <- pat$n_patterns
-  setup_c$unit_elems <- matrix(rep_unit)
-  # 子宣告每列讀的單位改成組型編號
-  setup_c$latent_children <- lapply(plan_c[[v]]$children, \(c) {
-    c$elem <- pat$pattern[c$elem]
-    c
-  })
+  if (joint) {
+    setup_c$parts[[1]]$unit_elems <- matrix(pat$rep)
+    setup_c$row_unit <- units
+    setup_c$prior_list <- lapply(priors, \(p) list(decl = p$decl, unit = unit_of(p$decl)))
+    setup_c$latent_children <- lapply(kids, \(c) list(decl = c$decl, elem = unit_of(c$decl)))
+    if (!is.null(setup$node_array)) setup_c$node_array <- setup$node_array[pat$rep, , , drop = FALSE]
+  } else {
+    setup_c$unit_elems <- matrix(pat$rep)
+    # 子宣告每列讀的單位改成類的編號
+    setup_c$latent_children <- lapply(plan_c[[v]]$children, \(c) {
+      c$elem <- unit_of(c$decl)
+      c
+    })
+  }
+  setup_c$row_freq <- lapply(pat$rows, `[[`, "freq")
+  setup_c$scatter <- list(elem = pat$used, unit = pat$pattern[pat$used])
   setup_c$freq <- pat$freq
   setup_c$pattern <- pat$pattern
+  setup_c$by_score <- pat$by_score
   list(cm = cm_c, plan = plan_c, setup = setup_c)
 }
 
@@ -94,11 +123,83 @@ collapse_child <- function(ch, keep, newpos) {
   ch
 }
 
-# 每個人的組型：pattern（長度 N，組型編號）、rep（每個組型的代表人）、freq（人數）。
-# 鍵全部用整數碼向量化組合，不逐列、逐人呼叫 paste()
-collapse_patterns <- function(cm, setup, kids, N) {
-  v <- setup$latent
+# 以類為單位的格點展開回每個人（cond_ecm() 回傳的 setup 以人為單位）
+expand_setup <- function(full, collapsed) {
+  p <- collapsed$pattern
+  if (!is.null(full$node_array)) full$node_array <- collapsed$node_array[p, , , drop = FALSE]
+  if (is.matrix(collapsed$log_prior_nodes)) full$log_prior_nodes <- collapsed$log_prior_nodes[p, , drop = FALSE]
+  full
+}
+
+# 分類只看資料，和起始值、固定哪些參數無關，所以同一個模型只算一次（cond_ecm() 會跑好幾個階段）
+collapse_cached <- function(cm, v, kids, priors, N) {
+  decls <- vapply(c(kids, priors), `[[`, integer(1), "decl")
+  targets <- unique(vapply(cm$ir$decls[decls], `[[`, character(1), "target"))
+  data <- cm$values[setdiff(targets, cm$est_vars)]
+  hit <- cm$memo$collapse
+  if (!is.null(hit) && identical(hit$v, v) && identical(hit$decls, decls) && identical(hit$data, data)) return(hit$pat)
+  pat <- collapse_patterns(cm, v, kids, priors, N)
+  if (!is.null(cm$memo)) cm$memo$collapse <- list(v = v, decls = decls, data = data, pat = pat)
+  pat
+}
+
+# 反應對積分變數的貢獻是不是「已知的分數 × 一個共同的倍數 × t」。是的話回傳每列的分數與基準反應，否則 NULL。
+#   部分給分：前 y - 1 個 disc 的和 × eta 對 t 的斜率，logit：y × 斜率
+# 倍數可以是要估的參數（所有題目共用一個斜率），但每題各有斜率時不行：總分的權重會隨參數變。
+# 在兩組參數值下各求一次係數，兩組要只差一個常數倍；eta 對 t 要是一次式
+row_score <- function(cm, v, k, probes) {
+  d <- cm$ir$decls[[k]]
+  args <- jaba.ir::ir_dist_args(d)
+  fam <- cm$families[[k]]
+  if (d$truncated || d$target %in% unlist(lapply(args, all.vars))) return(NULL)
+  pcm <- d$dist %in% c("dpcm", "dtppcm")
+  if (pcm) {
+    if (v %in% c(all.vars(args$cut), all.vars(args$disc))) return(NULL)
+    eta <- args$eta
+    L <- ncol(eval_decl_mat(cm, k, args$cut, cm$values))
+  } else if (fam$type == "logit" && !any(all.vars(fam$size) %in% cm$est_vars)) {
+    eta <- fam$eta
+  } else {
+    return(NULL)
+  }
+  # 每列每一類（基準類以外）的係數
+  coefs <- lapply(probes[2:3], \(vals) {
+    at <- function(t) {
+      vals[[v]][] <- t
+      eval_decl(cm, k, eta, vals)
+    }
+    a0 <- at(0)
+    b <- at(1) - a0
+    if (!all(is.finite(b)) || !near(a0 - 2.3 * b, at(-2.3))) return(NULL)
+    if (!pcm) return(matrix(b))
+    disc <- if (is.null(args$disc)) 1 else eval_decl_mat(cm, k, args$disc, vals)
+    out <- matrix(disc, d$n_rows, L) * b
+    for (h in seq_len(L)[-1]) out[, h] <- out[, h] + out[, h - 1]
+    out
+  })
+  A <- coefs[[1]]
+  B <- coefs[[2]]
+  if (is.null(A) || is.null(B)) return(NULL)
+  ref <- which.max(abs(A))
+  if (length(ref) == 0 || A[ref] == 0 || !near(B, A * (B[ref] / A[ref]))) return(NULL)
+  # 去掉捨入誤差：同樣的總分要得到同一個數
+  A <- signif(A / A[ref], 12)
+  y <- decl_target(cm, k, cm$values)
+  if (pcm) list(score = cbind(0, A)[cbind(seq_along(y), y)], base = 1) else list(score = y * A[, 1], base = 0)
+}
+
+# 每個人的類：pattern（長度 N，類的編號）、rep（每一類的代表人）、freq（人數）、rows（每個宣告留下的列
+# 與次數）、used（留下的列讀到的人）。鍵全部用整數碼向量化組合，不逐列、逐人呼叫 paste()。
+#
+# 一列的鍵：反應、讀到的估計變數元素（不含積分變數），以及積分變數設成同一個常數、其他參數取三組值時的
+# 對數概似。共變數這類只出現在式子裡的資料由後者分辨。有充分統計量的列，反應換成同一個基準值再算，
+# 真正的反應只進總分。一個人的鍵是他所有列的鍵（排序後），加上每個子宣告的總分
+collapse_patterns <- function(cm, v, kids, priors, N) {
   ir <- cm$ir
+  decls <- vapply(c(kids, priors), `[[`, integer(1), "decl")
+  if (is.null(ir$reads)) return(NULL)
+  # 一列讀到積分變數的兩個元素（例如 theta[p] - theta[q]）不處理
+  if (anyDuplicated(var_reads(cm, v)$row)) return(NULL)
   # 三組探測值：起始值與兩組擾動值，積分變數在所有元素都設成同一個常數，
   # 所以讀到哪個單位不影響結果，其他資料不同的列會得到不同的值
   probes <- keep_seed({
@@ -110,39 +211,67 @@ collapse_patterns <- function(cm, setup, kids, N) {
     })
   })
   # 子宣告的列讀到的其他估計變數（同一列重複讀到也無妨：相同的式子重複的方式相同）
-  rd <- ir$reads
-  keep <- rd$var != v & rd$var %in% cm$est_vars & ir$row_decl[rd$row] %in% vapply(kids, `[[`, integer(1), "decl")
-  other_row <- rd$row[keep]
-  other_decl <- ir$row_decl[other_row]
-  other_id <- combine_codes(cbind(match(rd$var[keep], cm$est_vars), rd$elem[keep]))
+  others <- lapply(setdiff(cm$est_vars, v), \(w) {
+    r <- var_reads(cm, w)
+    k <- ir$row_decl[r$row]
+    in_kids <- k %in% decls
+    list(var = w, decl = k[in_kids], row = r$row[in_kids], elem = r$elem[in_kids])
+  })
   unit <- integer()
   code <- numeric()
   offset <- 0
-  for (ch in kids) {
+  total <- list()
+  by_score <- list()
+  for (ch in c(kids, priors)) {
     k <- ch$decl
-    n_rows <- ir$decls[[k]]$n_rows
-    cols <- list(decl_target(cm, k, cm$values))
+    d <- ir$decls[[k]]
+    is_prior <- d$target == v
+    suff <- if (!is_prior) tryCatch(row_score(cm, v, k, probes), error = function(e) NULL)
+    if (!is.null(suff)) total <- c(total, list(round(sum_by(suff$score, ch$elem, N), 8)))
+    cols <- if (is_prior || !is.null(suff)) list() else list(decl_target(cm, k, cm$values))
     for (vals in probes) {
+      if (!is.null(suff)) vals[[d$target]][] <- suff$base
       ll <- tryCatch(decl_loglik(cm, k, vals), error = function(e) NULL)
-      if (is.null(ll) || length(ll) != n_rows) return(NULL)
+      if (is.null(ll) || length(ll) != d$n_rows) return(NULL)
       cols <- c(cols, list(ll))
     }
     # 讀到的其他估計變數元素（例如 a[item]、d[item, 1:L]），每列排序後補 0 成矩陣
-    sel <- other_decl == k
-    if (any(sel)) {
-      M <- ragged_matrix(other_row[sel] - ir$gid0[k], other_id[sel], n_rows)
+    for (r in others) {
+      sel <- r$decl == k
+      if (!any(sel)) next
+      M <- ragged_matrix(r$row[sel] - ir$gid0[k], r$elem[sel], d$n_rows)
       cols <- c(cols, lapply(seq_len(ncol(M)), \(j) M[, j]))
     }
     kk <- combine_codes(do.call(cbind, cols))
+    if (!is.null(suff)) by_score[[as.character(k)]] <- combine_codes(cbind(kk, decl_target(cm, k, cm$values)))
     # 不同宣告的列不會相同：碼加上位移
     code <- c(code, kk + offset)
     offset <- offset + max(kk, 0)
     unit <- c(unit, ch$elem)
   }
-  # 一個人的鍵：他所有列的碼（排序後），列數不同的人補 0
-  pattern <- combine_codes(ragged_matrix(unit, code, N))
+  # 一個人的鍵：他所有列的碼（排序後），列數不同的人補 0，再加上總分
+  pattern <- combine_codes(do.call(cbind, c(list(ragged_matrix(unit, code, N)), total)))
   P <- max(pattern)
-  list(pattern = pattern, rep = match(seq_len(P), pattern), freq = tabulate(pattern, P), n_patterns = P)
+  rep <- match(seq_len(P), pattern)
+  freq <- tabulate(pattern, P)
+  is_rep <- logical(N)
+  is_rep[rep] <- TRUE
+  used <- rep
+  rows <- list()
+  for (ch in c(kids, priors)) {
+    key <- as.character(ch$decl)
+    if (is.null(by_score[[key]])) {
+      rows[[key]] <- list(at = which(is_rep[ch$elem]), freq = NULL)
+      next
+    }
+    cls <- pattern[ch$elem]
+    g <- combine_codes(cbind(cls, by_score[[key]]))
+    at <- match(seq_len(max(g)), g)
+    rows[[key]] <- list(at = at, freq = tabulate(g, length(at)) / freq[cls[at]])
+    used <- c(used, ch$elem[at])
+  }
+  list(pattern = pattern, rep = rep, freq = freq, n_patterns = P, rows = rows, used = unique(used),
+    by_score = length(by_score) > 0)
 }
 
 # 每組（group 是 1..n）的值排序後排成一列，長度不同的補 0（值都 >= 1）
@@ -156,7 +285,7 @@ ragged_matrix <- function(group, x, n) {
   M
 }
 
-# 矩陣每一列（數值，可含 NaN、Inf）完全相同的給同一個碼（1 起算）
+# 矩陣每一列（數值，可含 NaN、Inf）完全相同的給同一個碼（1 起算，依第一次出現的順序）
 combine_codes <- function(M) {
   code <- rep(1, nrow(M))
   for (j in seq_len(ncol(M))) {

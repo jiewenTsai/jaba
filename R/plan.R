@@ -186,7 +186,7 @@ precision_coef <- function(cm, v, child, values) {
 # 讀到 v 的宣告，以及每一列讀的是 v 的哪個元素
 child_maps <- function(cm, v, skip = integer()) {
   ir <- cm$ir
-  reads <- unique(ir$reads[ir$reads$var == v, c("row", "elem")])
+  reads <- var_reads(cm, v)
   decl <- ir$row_decl[reads$row]
   out <- lapply(setdiff(sort(unique(decl)), skip), \(k) {
     d <- ir$decls[[k]]
@@ -317,12 +317,13 @@ plan_unit_block <- function(cm, v, prior_decl, children) {
   }
   for (ch in children) {
     if (!isTRUE(ch$multi)) next
-    for (grp in split(ch$row_elem, ch$row)) {
-      r <- find(grp[1])
-      for (e in grp[-1]) {
-        s <- find(e)
-        if (s != r) parent[s] <- r
-      }
+    # 每列的第一個元素和同列的其他元素連在一起。同一組元素會在很多列重複出現，只看不同的配對
+    first <- ch$row_elem[match(ch$row, ch$row)]
+    new <- which(!duplicated(first * (n + 1) + ch$row_elem) & first != ch$row_elem)
+    for (i in new) {
+      r <- find(first[i])
+      s <- find(ch$row_elem[i])
+      if (s != r) parent[s] <- r
     }
   }
   root <- vapply(seq_len(n), find, integer(1))

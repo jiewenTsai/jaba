@@ -22,15 +22,16 @@
 #'
 #' @param cm A `jaba_cond` object.
 #' @param plan A plan from [cond_plan()].
+#' @param collapse Group persons with the same posterior, as in [cond_ecm()].
 #' @return Starting values in the form of `cm$values`; `cm$values` itself when
 #'   the model is outside this scope.
 #' @export
-cond_start <- function(cm, plan = cond_plan(cm)) {
-  out <- tryCatch(keep_seed(start_cml(cm, plan)), error = function(e) NULL)
+cond_start <- function(cm, plan = cond_plan(cm), collapse = TRUE) {
+  out <- tryCatch(keep_seed(start_cml(cm, plan, collapse)), error = function(e) NULL)
   out %||% cm$values
 }
 
-start_cml <- function(cm, plan) {
+start_cml <- function(cm, plan, collapse = TRUE) {
   latent <- cm$latent$quadrature
   if (length(latent) != 1 || length(cm$latent$sum) > 0 || !is.null(cm$cml)) return(NULL)
   lb <- plan[[latent]]
@@ -92,7 +93,9 @@ start_cml <- function(cm, plan) {
   prior_vars <- unique(unlist(lapply(jaba.ir::ir_dist_args(cm$ir$decls[[lb$prior_decl]]), all.vars)))
   setup$params <- intersect(setup$params, prior_vars)
   setup$adaptive <- TRUE
-  fit <- ecm_phases(cm2, plan2, setup, values, adapt_setup_numeric, 3, 50, 1e-2, TRUE, FALSE, 1, still = 0.02)
+  col <- if (isTRUE(collapse)) collapse_setup(cm2, plan2, setup)
+  if (is.null(col)) col <- list(cm = cm2, plan = plan2, setup = setup)
+  fit <- ecm_phases(col$cm, col$plan, col$setup, values, adapt_setup_numeric, 3, 50, 1e-2, TRUE, FALSE, 1, still = 0.02)
   if (is.null(px)) fit$values else px$back(fit$values)
 }
 
@@ -100,7 +103,18 @@ start_cml <- function(cm, plan) {
 # 能力、難度、所有平均一起平移不改變概似，但固定住那個元素後 EM 沿這個方向每步只走一點點。
 # 所以 ML 先在放開固定的模型上跑，收斂後平移回固定值。回傳放開後的模型、計畫，以及平移的函數。
 # 平移不改變概似要用數值確認，任何一項不成立就回傳 NULL
+#
+# 檢查與放開後的計畫都要走過所有的列，而 cond_start() 與 cond_ecm() 各用一次，所以記住上次的結果
 location_relax <- function(cm, plan) {
+  key <- list(plan = plan, fixed = cm$fixed, values = cm$values)
+  hit <- cm$memo$relax
+  if (!is.null(hit) && identical(hit$key, key)) return(hit$out)
+  out <- location_relax_impl(cm, plan)
+  if (!is.null(cm$memo)) cm$memo$relax <- list(key = key, out = out)
+  out
+}
+
+location_relax_impl <- function(cm, plan) {
   latent <- cm$latent$quadrature
   if (length(latent) != 1 || length(cm$latent$sum) > 0) return(NULL)
   lb <- plan[[latent]]

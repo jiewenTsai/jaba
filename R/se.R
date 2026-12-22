@@ -35,6 +35,11 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   # 壓縮過的 fit 用組型算目標函數（值相同，快很多）
   cm <- fit$collapse$cm %||% fit$cm
   setup <- fit$collapse$setup %||% fit$setup
+  # 依總分合併的類裡，每個人的分數向量不同（答對的題目不同），外積要逐人算
+  if (method == "xpd" && isTRUE(setup$by_score)) {
+    cm <- fit$cm
+    setup <- fit$setup
+  }
   blocks <- fit$plan[setup$params]
   if (method == "xpd" && fit$prior != "ml") stop("jaba.cond: method = \"xpd\" needs prior = \"ml\"", call. = FALSE)
   if (method == "xpd" && is.null(setup$latent) && !isTRUE(setup$joint)) {

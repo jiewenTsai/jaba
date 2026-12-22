@@ -93,8 +93,8 @@ test_that("an expression that vectorizes wrongly falls back to row-by-row evalua
   expr <- quote(max(a[item[i]], theta[person[i]]))
   v <- sorted_jitter(cm)
   d <- cm$ir$decls[[k]]
-  item <- cm$ir$inputs$item %||% cm$values$item
-  person <- cm$ir$inputs$person %||% cm$values$person
+  item <- cm$input_env$item %||% cm$values$item
+  person <- cm$input_env$person %||% cm$values$person
   expect_equal(eval_decl(cm, k, expr, v), pmax(v$a[item], v$theta[person]))
   kinds <- vapply(cm$prog[[as.character(k)]], `[[`, "", "kind")
   expect_true("rows" %in% kinds)

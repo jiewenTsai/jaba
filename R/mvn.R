@@ -142,7 +142,7 @@ mvn_children <- function(cm, v, prior_decl) {
   U <- unit_elems(cm, prior_decl)
   unit_of <- integer(length(cm$values[[v]]))
   unit_of[as.vector(U)] <- as.vector(row(U))
-  reads <- unique(ir$reads[ir$reads$var == v, c("row", "elem")])
+  reads <- var_reads(cm, v)
   decl <- ir$row_decl[reads$row]
   lapply(sort(unique(decl)), \(k) {
     d <- ir$decls[[k]]
@@ -228,7 +228,7 @@ plan_mat_block <- function(cm, v, prior_decl) {
   ir <- cm$ir
   dist <- ir$decls[[prior_decl]]$dist
   arg <- if (dist == "dinvwish") "cov" else "prec"
-  decls <- sort(unique(ir$row_decl[ir$reads$row[ir$reads$var == v]]))
+  decls <- sort(unique(ir$row_decl[var_reads(cm, v)$row]))
   decls <- setdiff(decls, prior_decl)
   fail <- function() {
     stop(sprintf("jaba.cond: `%s` has a %s prior; every declaration that reads it must be multi_normal(%s = %s)",
@@ -405,7 +405,7 @@ chol_from_free <- function(u, p) {
 # 讀到 v 的 dmnorm 宣告（v 只出現在平均裡）
 mvn_mean_children <- function(cm, v) {
   ir <- cm$ir
-  decls <- unique(ir$row_decl[ir$reads$row[ir$reads$var == v]])
+  decls <- unique(ir$row_decl[var_reads(cm, v)$row])
   out <- list()
   for (k in decls) {
     d <- ir$decls[[k]]

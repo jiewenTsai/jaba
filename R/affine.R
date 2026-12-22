@@ -23,7 +23,9 @@ affine_n_units <- function(setup, values) setup$n_units %||% length(values[[setu
 set_latent_units <- function(setup, values, Tm) {
   if (isTRUE(setup$joint)) return(set_joint(setup, values, Tm))
   v <- setup$latent
-  if (is.null(setup$unit_elems)) {
+  if (!is.null(setup$scatter)) {
+    values[[v]][setup$scatter$elem] <- Tm[setup$scatter$unit, 1]
+  } else if (is.null(setup$unit_elems)) {
     values[[v]][] <- Tm[, 1]
   } else {
     for (d in seq_len(ncol(Tm))) values[[v]][setup$unit_elems[, d]] <- Tm[, d]
@@ -205,7 +207,7 @@ affine_loglik <- function(cm, setup, k, values, unit, W = NULL) {
   if (is.null(fa)) return(NULL)
   Wm <- if (is.null(W)) matrix(0, 0, 0) else dbl(W)
   out <- .affine_loglik(fa$kind, fa$y, fa$g0, fa$G, unit, affine_nodes(setup, values), fa$a1, fa$a2, fa$otype,
-    fa$cut, fa$disc, Wm, as.integer(affine_n_units(setup, values)))
+    fa$cut, fa$disc, Wm, as.integer(affine_n_units(setup, values)), row_freq(setup, k) %||% numeric(0))
   if (is.null(W)) out else as.vector(out)
 }
 
@@ -262,7 +264,7 @@ affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess
     out
   })
   .affine_score(score_kind(d$dist), base$y, base[c("g0", "G", "cut", "disc")], bumped, h, unit, affine_nodes(setup, values), dbl(W),
-    hess, as.integer(group), as.integer(n))
+    hess, as.integer(group), as.integer(n), row_freq(setup, k) %||% numeric(0))
 }
 
 # 常態區塊一個子宣告的期望貢獻（同 child_normal_part_nodes()，但不展開節點）。
@@ -339,7 +341,8 @@ child_normal_part_affine <- function(cm, setup, b, child, values, weights) {
     dbl(co$D[sel, , drop = FALSE]), dbl(x), unit[sel], affine_nodes(setup, values), dbl(weights),
     dbl(y[sel]), dbl(if (length(a1)) a1[sel] else 0))
   e <- child$elem[sel]
-  list(prec = sum_by(as.vector(p$prec), e, b$n_elem), num = sum_by(as.vector(p$num), e, b$n_elem))
+  f <- row_freq(setup, k)[sel] %||% 1
+  list(prec = sum_by(as.vector(p$prec) * f, e, b$n_elem), num = sum_by(as.vector(p$num) * f, e, b$n_elem))
 }
 
 # ---- 依賴剪枝的快取 ----------------------------------------------------------------------

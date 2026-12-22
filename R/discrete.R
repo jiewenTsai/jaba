@@ -158,7 +158,7 @@ child_at <- function(cm, child, values) {
 # Dirichlet 區塊的子宣告：每個讀到 w 的宣告都要是 dcat(prob = w)（整個向量）
 dirichlet_children <- function(cm, v) {
   ir <- cm$ir
-  decls <- sort(unique(ir$row_decl[ir$reads$row[ir$reads$var == v]]))
+  decls <- sort(unique(ir$row_decl[var_reads(cm, v)$row]))
   decls <- setdiff(decls, which(vapply(ir$decls, \(d) d$target == v, logical(1))))
   fail <- function() {
     stop(sprintf("jaba.cond: `%s` has a dirichlet prior; every declaration that reads it must be categorical(%s)", v, v),
@@ -315,7 +315,7 @@ reads_several_in_row <- function(cm, v, prior_decl) {
   x <- cm$values[[v]]
   if (length(dim(x)) != 2) return(FALSE)
   ir <- cm$ir
-  reads <- unique(ir$reads[ir$reads$var == v, c("row", "elem")])
+  reads <- var_reads(cm, v)
   reads <- reads[ir$row_decl[reads$row] != prior_decl, ]
   any(duplicated(reads$row))
 }
@@ -327,7 +327,7 @@ plan_discrete_joint <- function(cm, v, prior_decl) {
   n <- nrow(x)
   D <- ncol(x)
   unit_of <- rep(seq_len(n), D)
-  reads <- unique(ir$reads[ir$reads$var == v, c("row", "elem")])
+  reads <- var_reads(cm, v)
   decl <- ir$row_decl[reads$row]
   children <- lapply(setdiff(sort(unique(decl)), prior_decl), \(k) {
     d <- ir$decls[[k]]
