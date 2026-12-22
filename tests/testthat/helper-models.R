@@ -65,7 +65,8 @@ model_prec_q <- jaba.ir::jaba_model({
 })
 
 # 變異數加逆 Gamma 先驗（jaba.ir 的 DSL 要有 inv_gamma()，0.4.0 之後的 feat/inv-gamma 分支）
-has_inv_gamma <- "inv_gamma" %in% names(jaba.ir::dsl_dists)
+# dsl_dists 在新版 jaba.ir 是函數（加上自訂分配），舊版是清單
+has_inv_gamma <- "inv_gamma" %in% names(if (is.function(jaba.ir::dsl_dists)) jaba.ir::dsl_dists() else jaba.ir::dsl_dists)
 
 model_var <- jaba.ir::jaba_model({
   b ~ normal(0, 1.5, dim = J)
