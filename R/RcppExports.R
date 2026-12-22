@@ -49,6 +49,10 @@
     .Call(`_jaba_cond_normal_part`, kind, eta0, eta1, a1, values0, values1, y, aug, w, elem, n_elem)
 }
 
+.score_by <- function(kind, args, values, moved_args, moved_values, h, y, group, n_group) {
+    .Call(`_jaba_cond_score_by`, kind, args, values, moved_args, moved_values, h, y, group, n_group)
+}
+
 .mvn_draw_prec <- function(Q, num) {
     .Call(`_jaba_cond_mvn_draw_prec`, Q, num)
 }
@@ -79,5 +83,9 @@
 
 .sum_by <- function(x, group, n) {
     .Call(`_jaba_cond_sum_by_cpp`, x, group, n)
+}
+
+.affine_score <- function(kind, y, base, moved, h, unit, T, W, hess, group, n_group) {
+    .Call(`_jaba_cond_affine_score`, kind, y, base, moved, h, unit, T, W, hess, group, n_group)
 }
 

@@ -396,3 +396,114 @@ Rcpp::List normal_part(int kind, const Rcpp::List& eta0, const Rcpp::List& eta1,
   }
   return Rcpp::List::create(Rcpp::Named("prec") = prec, Rcpp::Named("num") = num);
 }
+
+// 類別概似與梯度一次算完（Newton 提議的 MH 用）。類別 k 的線性預測 z_k 由引數組成：
+// 部分給分是 sum_{h<=k} disc_h (eta - cut_h)，名目 logit 就是 z。第 j 個方向把每組的第 j 個參數
+// 加上 h，只重算讀到它的引數，dz_k = (z_k' - z_k) / h。z 對參數是一次式時這個差分沒有截斷誤差。
+// 每列的分數是 sum_k (1[y = k] - p_k) dz_k，指數與對數每列只算一次，和方向數無關
+struct RowScore : public RcppParallel::Worker {
+  const int kind;
+  const std::vector<Arg>& a;
+  const std::vector<std::vector<int>>& at;  // at[j][i]：方向 j 的第 i 個引數在 moved 的位置，-1 表示沒變
+  const std::vector<Arg>& moved;
+  const double* y;
+  const std::size_t n, J, K;
+  const double h;
+  double* out;                               // n × (1 + J)
+  RowScore(int kind_, const std::vector<Arg>& a_, const std::vector<std::vector<int>>& at_, const std::vector<Arg>& moved_,
+           const double* y_, std::size_t n_, std::size_t K_, double h_, double* out_)
+      : kind(kind_), a(a_), at(at_), moved(moved_), y(y_), n(n_), J(at_.size()), K(K_), h(h_), out(out_) {}
+  void logits(const double* const* v, const std::size_t* L, std::size_t m, double* z) const {
+    if (kind == 4) {
+      std::copy_n(v[0], K * BLOCK, z);
+      return;
+    }
+    std::fill_n(z, m, 0.0);
+    for (std::size_t k = 1; k < K; ++k) {
+      const double *eta = v[0], *cut = v[1] + (k - 1) * BLOCK, *disc = v[2] + (L[2] == 1 ? 0 : (k - 1) * BLOCK);
+      const double* before = z + (k - 1) * BLOCK;
+      double* now = z + k * BLOCK;
+      for (std::size_t i = 0; i < m; ++i) now[i] = before[i] + disc[i] * (eta[i] - cut[i]);
+    }
+  }
+  void operator()(std::size_t begin, std::size_t end) {
+    std::size_t depth = 1, cols = 0, L[3] = {1, 1, 1};
+    for (std::size_t i = 0; i < a.size(); ++i) { depth = std::max(depth, a[i].depth()); cols += a[i].L; L[i] = a[i].L; }
+    for (const Arg& x : moved) depth = std::max(depth, x.depth());
+    std::vector<double> stack(BLOCK * depth), base(BLOCK * cols), bump(BLOCK * cols), z(BLOCK * K), z1(BLOCK * K), p(BLOCK * K);
+    for (std::size_t b = begin; b < end; ++b) {
+      const std::size_t from = b * BLOCK, m = std::min(BLOCK, n - from);
+      const double* v[3] = {nullptr, nullptr, nullptr};
+      double* to = base.data();
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        v[i] = to;
+        for (std::size_t l = 0; l < a[i].L; ++l, to += BLOCK) a[i].block(n, l, from, m, stack.data(), to);
+      }
+      logits(v, L, m, z.data());
+      for (std::size_t i = 0; i < m; ++i) {
+        const double yi = y[from + i];
+        double top = z[i], s = 0.0;
+        for (std::size_t k = 1; k < K; ++k) top = std::max(top, z[i + k * BLOCK]);
+        for (std::size_t k = 0; k < K; ++k) s += (p[i + k * BLOCK] = std::exp(z[i + k * BLOCK] - top));
+        for (std::size_t k = 0; k < K; ++k) p[i + k * BLOCK] /= s;
+        const bool ok = std::isfinite(yi) && yi == std::floor(yi) && yi >= 1 && yi <= (double) K;
+        out[from + i] = ok ? z[i + ((std::size_t) yi - 1) * BLOCK] - top - std::log(s) : libjaba::neg_inf;
+      }
+      for (std::size_t j = 0; j < J; ++j) {
+        const double* w[3] = {v[0], v[1], v[2]};
+        to = bump.data();
+        for (std::size_t i = 0; i < a.size(); ++i) {
+          if (at[j][i] < 0) continue;
+          w[i] = to;
+          for (std::size_t l = 0; l < a[i].L; ++l, to += BLOCK) moved[at[j][i]].block(n, l, from, m, stack.data(), to);
+        }
+        logits(w, L, m, z1.data());
+        double* g = out + (j + 1) * n + from;
+        std::fill_n(g, m, 0.0);
+        for (std::size_t k = 0; k < K; ++k) {
+          const double *zk = z.data() + k * BLOCK, *z1k = z1.data() + k * BLOCK, *pk = p.data() + k * BLOCK;
+          for (std::size_t i = 0; i < m; ++i) g[i] += ((y[from + i] == (double) (k + 1)) - pk[i]) * (z1k[i] - zk[i]);
+        }
+        for (std::size_t i = 0; i < m; ++i) g[i] /= h;
+      }
+    }
+  }
+};
+
+// 回傳 n_group × (1 + J)：對數概似與各方向的導數，依 group 加總
+// [[Rcpp::export(.score_by)]]
+Rcpp::NumericMatrix score_by(int kind, const Rcpp::List& args, const Rcpp::List& values, const Rcpp::List& moved_args,
+                             const Rcpp::List& moved_values, double h, const Rcpp::NumericVector& y,
+                             const Rcpp::IntegerVector& group, int n_group) {
+  const std::size_t n = y.size(), J = moved_args.size();
+  if ((std::size_t) group.size() != n) Rcpp::stop("score_by: y and group differ in length");
+  std::vector<Arg> a, moved;
+  for (R_xlen_t i = 0; i < args.size(); ++i) a.emplace_back(Rcpp::as<Rcpp::List>(args[i]), values, n);
+  if (kind == 3 && a[2].L != 1 && a[2].L != a[1].L) Rcpp::stop("score_by: disc and cut differ in length");
+  std::vector<std::vector<int>> at(J, std::vector<int>(a.size(), -1));
+  for (std::size_t j = 0; j < J; ++j) {
+    const Rcpp::List mj = moved_args[j], vj = moved_values[j];
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      if (Rf_isNull(mj[i])) continue;
+      at[j][i] = (int) moved.size();
+      moved.emplace_back(Rcpp::as<Rcpp::List>(mj[i]), vj, n);
+      if (moved.back().L != a[i].L) Rcpp::stop("score_by: an argument changed its number of columns");
+    }
+  }
+  const std::size_t K = kind == 3 ? a[1].L + 1 : a[0].L;
+  double* rows = scratch(0, n * (1 + J));
+  RowScore w(kind, a, at, moved, y.begin(), n, K, h, rows);
+  run_rows(n, w);
+  Rcpp::NumericMatrix out(n_group, 1 + J);
+  for (std::size_t c = 0; c <= J; ++c) {
+    double* o = out.begin() + c * n_group;
+    const double* r = rows + c * n;
+    for (std::size_t i = 0; i < n; ++i) {
+      const int g = group[i];
+      if (g == NA_INTEGER) continue;
+      if (g < 1 || g > n_group) Rcpp::stop("score_by: group out of range");
+      o[g - 1] += r[i];
+    }
+  }
+  return out;
+}

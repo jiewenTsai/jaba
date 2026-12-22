@@ -301,3 +301,144 @@ Rcpp::NumericVector sum_by_cpp(const Rcpp::NumericVector& x, const Rcpp::Integer
   }
   return out;
 }
+
+// ---- 類別概似的期望值、梯度與 Hessian 一次算完（ECM 的牛頓 CM 步）--------------------------
+//
+// 每列的類別預測對積分變數是一次式：z_k(q) = A_k + sum_d B_kd t(u, q, d)。
+//   部分給分：A_k = D_k g0 - sum_{h<=k} disc_h cut_h，B_kd = D_k G_d，D_k = sum_{h<=k} disc_h
+//   名目 logit：A_k = cut_k，B_k1 = disc_k
+// 方向 j 把每組的第 j 個參數加上 h，A、B 的差除以 h 就是 dz_k 的係數，不必再算指數。
+//   f_r = sum_q W log p_y，g_rj = sum_q W (dz_yj - m_j)，
+//   H_rij = sum_q W (sum_k p_k dz_ki dz_kj - m_i m_j)，m_j = sum_k p_k dz_kj
+// z 對參數是一次式時 H 就是負的二階導數，否則是 Fisher 資訊（少掉平均為零的一項），仍是正定的方向
+struct CatCoef {
+  arma::mat A;   // n × K
+  arma::cube B;  // n × K × D
+};
+
+static CatCoef cat_coef(int kind, const Rcpp::List& p, arma::uword n) {
+  const arma::mat cut = Rcpp::as<arma::mat>(p["cut"]), disc = Rcpp::as<arma::mat>(p["disc"]);
+  CatCoef c;
+  if (kind == 4) {
+    c.A = cut;
+    c.B.set_size(n, cut.n_cols, 1);
+    c.B.slice(0) = disc;
+    return c;
+  }
+  const arma::vec g0 = Rcpp::as<arma::vec>(p["g0"]);
+  const arma::mat G = Rcpp::as<arma::mat>(p["G"]);
+  const arma::uword L = cut.n_cols;
+  const bool full = disc.n_cols == L && disc.n_rows == n, row = disc.n_cols == 1 && disc.n_rows == n;
+  c.A.zeros(n, L + 1);
+  c.B.zeros(n, L + 1, G.n_cols);
+  arma::vec D(n, arma::fill::zeros), C(n, arma::fill::zeros);
+  for (arma::uword h = 0; h < L; ++h) {
+    for (arma::uword r = 0; r < n; ++r) {
+      const double a = full ? disc(r, h) : (row ? disc(r, 0) : disc(0, disc.n_cols == L ? h : 0));
+      D[r] += a;
+      C[r] += a * cut(r, h);
+      c.A(r, h + 1) = D[r] * g0[r] - C[r];
+      for (arma::uword d = 0; d < G.n_cols; ++d) c.B(r, h + 1, d) = D[r] * G(r, d);
+    }
+  }
+  return c;
+}
+
+struct AffineScore : public RcppParallel::Worker {
+  const CatCoef& c;
+  const std::vector<CatCoef>& dc;
+  const double *y;
+  const int* unit;
+  const arma::cube& T;
+  const arma::mat& W;
+  const bool hess;
+  const arma::uword n, Q, K, D, J;
+  double* out;  // (1 + J + J(J+1)/2) × n，同一列的量相鄰
+  AffineScore(const CatCoef& c_, const std::vector<CatCoef>& dc_, const double* y_, const int* unit_, const arma::cube& T_,
+              const arma::mat& W_, bool hess_, double* out_)
+      : c(c_), dc(dc_), y(y_), unit(unit_), T(T_), W(W_), hess(hess_), n(c_.A.n_rows), Q(T_.n_cols), K(c_.A.n_cols),
+        D(c_.B.n_slices), J(dc_.size()), out(out_) {}
+  void operator()(std::size_t begin, std::size_t end) {
+    const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
+    std::vector<double> A(K), B(K * D), dA(K * J), dB(K * D * J), z(K), dz(K * J), m(J);
+    for (std::size_t r = begin; r < end; ++r) {
+      double* o = out + r * P;
+      std::fill_n(o, P, 0.0);
+      if (unit[r] == NA_INTEGER) continue;
+      const arma::uword u = (arma::uword) unit[r] - 1, ut = T.n_rows == 1 ? 0 : u;
+      const double yr = y[r];
+      if (!std::isfinite(yr) || yr != std::floor(yr) || yr < 1 || yr > (double) K) { o[0] = libjaba::neg_inf; continue; }
+      const arma::uword ky = (arma::uword) yr - 1;
+      for (arma::uword k = 0; k < K; ++k) {
+        A[k] = c.A(r, k);
+        for (arma::uword d = 0; d < D; ++d) B[k + K * d] = c.B(r, k, d);
+        for (arma::uword j = 0; j < J; ++j) {
+          dA[k + K * j] = dc[j].A(r, k);
+          for (arma::uword d = 0; d < D; ++d) dB[k + K * (d + D * j)] = dc[j].B(r, k, d);
+        }
+      }
+      for (arma::uword q = 0; q < Q; ++q) {
+        const double w = W(u, q);
+        double top = libjaba::neg_inf, s = 0.0;
+        for (arma::uword k = 0; k < K; ++k) {
+          z[k] = A[k];
+          for (arma::uword d = 0; d < D; ++d) z[k] += B[k + K * d] * T(ut, q, d);
+          top = std::max(top, z[k]);
+        }
+        const double zy = z[ky];
+        for (arma::uword k = 0; k < K; ++k) s += (z[k] = std::exp(z[k] - top));
+        o[0] += w * (zy - top - std::log(s));
+        if (J == 0) continue;
+        for (arma::uword k = 0; k < K; ++k) z[k] /= s;
+        for (arma::uword j = 0; j < J; ++j) {
+          m[j] = 0.0;
+          for (arma::uword k = 0; k < K; ++k) {
+            double v = dA[k + K * j];
+            for (arma::uword d = 0; d < D; ++d) v += dB[k + K * (d + D * j)] * T(ut, q, d);
+            dz[k + K * j] = v;
+            m[j] += z[k] * v;
+          }
+          o[1 + j] += w * (dz[ky + K * j] - m[j]);
+        }
+        if (!hess) continue;
+        double* H = o + 1 + J;
+        for (arma::uword i = 0; i < J; ++i) for (arma::uword j = 0; j <= i; ++j, ++H) {
+          double v = 0.0;
+          for (arma::uword k = 0; k < K; ++k) v += z[k] * dz[k + K * i] * dz[k + K * j];
+          *H += w * (v - m[i] * m[j]);
+        }
+      }
+    }
+  }
+};
+
+// 回傳 n_group × (1 + J + J(J+1)/2)：期望對數概似、梯度、負 Hessian 的下三角（依列排）
+// [[Rcpp::export(.affine_score)]]
+Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List& base, const Rcpp::List& moved, double h,
+                                 const Rcpp::IntegerVector& unit, const arma::cube& T, const arma::mat& W, bool hess,
+                                 const Rcpp::IntegerVector& group, int n_group) {
+  const arma::uword n = y.n_elem, J = moved.size();
+  if ((arma::uword) unit.size() != n || (arma::uword) group.size() != n) Rcpp::stop("affine_score: lengths differ");
+  for (arma::uword r = 0; r < n; ++r) {
+    if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows)) Rcpp::stop("unit index out of range");
+  }
+  const CatCoef c = cat_coef(kind, base, n);
+  std::vector<CatCoef> dc;
+  for (arma::uword j = 0; j < J; ++j) {
+    dc.push_back(cat_coef(kind, moved[j], n));
+    dc[j].A = (dc[j].A - c.A) / h;
+    dc[j].B = (dc[j].B - c.B) / h;
+  }
+  const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
+  std::vector<double> rows(n * P);
+  AffineScore w(c, dc, y.memptr(), unit.begin(), T, W, hess, rows.data());
+  RcppParallel::parallelFor(0, n, w, 1024);
+  Rcpp::NumericMatrix out(n_group, P);
+  for (arma::uword r = 0; r < n; ++r) {
+    const int g = group[r];
+    if (g == NA_INTEGER) continue;
+    if (g < 1 || g > n_group) Rcpp::stop("affine_score: group out of range");
+    for (arma::uword p = 0; p < P; ++p) out(g - 1, p) += rows[r * P + p];
+  }
+  return out;
+}

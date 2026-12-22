@@ -178,6 +178,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// score_by
+Rcpp::NumericMatrix score_by(int kind, const Rcpp::List& args, const Rcpp::List& values, const Rcpp::List& moved_args, const Rcpp::List& moved_values, double h, const Rcpp::NumericVector& y, const Rcpp::IntegerVector& group, int n_group);
+RcppExport SEXP _jaba_cond_score_by(SEXP kindSEXP, SEXP argsSEXP, SEXP valuesSEXP, SEXP moved_argsSEXP, SEXP moved_valuesSEXP, SEXP hSEXP, SEXP ySEXP, SEXP groupSEXP, SEXP n_groupSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type args(argsSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type values(valuesSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type moved_args(moved_argsSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type moved_values(moved_valuesSEXP);
+    Rcpp::traits::input_parameter< double >::type h(hSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::NumericVector& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type group(groupSEXP);
+    Rcpp::traits::input_parameter< int >::type n_group(n_groupSEXP);
+    rcpp_result_gen = Rcpp::wrap(score_by(kind, args, values, moved_args, moved_values, h, y, group, n_group));
+    return rcpp_result_gen;
+END_RCPP
+}
 // mvn_draw_prec
 arma::mat mvn_draw_prec(const arma::cube& Q, const arma::mat& num);
 RcppExport SEXP _jaba_cond_mvn_draw_prec(SEXP QSEXP, SEXP numSEXP) {
@@ -305,6 +324,27 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// affine_score
+Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List& base, const Rcpp::List& moved, double h, const Rcpp::IntegerVector& unit, const arma::cube& T, const arma::mat& W, bool hess, const Rcpp::IntegerVector& group, int n_group);
+RcppExport SEXP _jaba_cond_affine_score(SEXP kindSEXP, SEXP ySEXP, SEXP baseSEXP, SEXP movedSEXP, SEXP hSEXP, SEXP unitSEXP, SEXP TSEXP, SEXP WSEXP, SEXP hessSEXP, SEXP groupSEXP, SEXP n_groupSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type kind(kindSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type base(baseSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type moved(movedSEXP);
+    Rcpp::traits::input_parameter< double >::type h(hSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type unit(unitSEXP);
+    Rcpp::traits::input_parameter< const arma::cube& >::type T(TSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type W(WSEXP);
+    Rcpp::traits::input_parameter< bool >::type hess(hessSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::IntegerVector& >::type group(groupSEXP);
+    Rcpp::traits::input_parameter< int >::type n_group(n_groupSEXP);
+    rcpp_result_gen = Rcpp::wrap(affine_score(kind, y, base, moved, h, unit, T, W, hess, group, n_group));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_draw_gauss", (DL_FUNC) &_jaba_cond_draw_gauss, 2},
@@ -319,6 +359,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_ordinal_loglik", (DL_FUNC) &_jaba_cond_ordinal_loglik, 5},
     {"_jaba_cond_loglik_by", (DL_FUNC) &_jaba_cond_loglik_by, 7},
     {"_jaba_cond_normal_part", (DL_FUNC) &_jaba_cond_normal_part, 11},
+    {"_jaba_cond_score_by", (DL_FUNC) &_jaba_cond_score_by, 9},
     {"_jaba_cond_mvn_draw_prec", (DL_FUNC) &_jaba_cond_mvn_draw_prec, 2},
     {"_jaba_cond_pg_normal_nodes", (DL_FUNC) &_jaba_cond_pg_normal_nodes, 6},
     {"_jaba_cond_logit_loglik_nodes", (DL_FUNC) &_jaba_cond_logit_loglik_nodes, 3},
@@ -327,6 +368,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_affine_loglik", (DL_FUNC) &_jaba_cond_affine_loglik, 13},
     {"_jaba_cond_affine_normal_part", (DL_FUNC) &_jaba_cond_affine_normal_part, 11},
     {"_jaba_cond_sum_by_cpp", (DL_FUNC) &_jaba_cond_sum_by_cpp, 3},
+    {"_jaba_cond_affine_score", (DL_FUNC) &_jaba_cond_affine_score, 11},
     {NULL, NULL, 0}
 };
 

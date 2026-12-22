@@ -61,7 +61,8 @@
 #'   quadrature()` variable: each person's grid is centred at the conditional
 #'   mode with the curvature there, and the fit is rerun until the parameters
 #'   stop moving. `NULL` (default) turns it on when the covariance is estimated.
-#' @param max_phases Maximum number of adaptive phases.
+#' @param max_phases Maximum number of adaptive phases. A phase cut short because the grid no longer covers
+#'   the posteriors is not counted.
 #' @param bounds Optional box constraints for the CM steps: a named list,
 #'   `list(guess = c(-9.21, 9.21))`, in the scale of the variable. ML
 #'   estimates on the boundary of the parameter space (a probability going to
@@ -121,6 +122,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   }
   phases <- list()
   if (adaptive) setup <- adapt(cm, setup, init)
+  setup$adaptive <- adaptive
   # 反應組型壓縮（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
   col <- if (isTRUE(collapse) && !adaptive) keep_seed(collapse_setup(cm, plan, setup)) else NULL
   repeat {
@@ -130,12 +132,13 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
       ecm_run(col$cm, col$plan, col$setup, init, max_iter, tol, accelerate, newton, cm_steps)
     }
     phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
-      n_steps = fit$n_steps)
+      n_steps = fit$n_steps, stale = fit$stale)
     if (!adaptive) break
     # 適應式積分：每個人的格點移到目前的事後平均與共變數，再跑一個階段。
     # 每個階段內單調；參數不再變動（或到 max_phases）就停
     change <- max(abs(ecm_pack(plan[setup$params], fit$values) - ecm_pack(plan[setup$params], init)))
-    if (change < 1e-5 || length(phases) >= max_phases) break
+    n_full <- sum(!vapply(phases, `[[`, logical(1), "stale"))
+    if ((!fit$stale && change < 1e-5) || n_full >= max_phases || length(phases) >= 20 * max_phases) break
     setup <- adapt(cm, setup, fit$values)
     init <- fit$values
   }
@@ -168,6 +171,32 @@ ald_blocks_numeric <- function(plan) {
 }
 
 # 一個階段的 ECM（固定的節點）
+# 適應式格點過時了沒有：每個人的事後平均相對這個階段開始時移動超過半個標準差，或標準差變了 1.5 倍以上。
+# 格點固定、先驗的變異數卻一直縮小時，數值積分會失真（先驗密度集中在某個節點上，目標函數沒有上界），
+# 所以要在走遠之前換格點。只用在會移動的格點：列舉的離散變數與固定格點不換
+grid_stale <- function(setup, weights, shift = 0.5, ratio = 1.5) {
+  arr <- setup$node_array
+  if (!isTRUE(setup$adaptive) || is.null(arr) || is.null(weights) || length(dim(arr)) != 3 ||
+    !identical(dim(arr)[1:2], dim(weights))) {
+    return(\(state) FALSE)
+  }
+  moments <- function(W) {
+    lapply(seq_len(dim(arr)[3]), \(d) {
+      x <- arr[, , d]
+      m <- rowSums(W * x)
+      list(m = m, sd = sqrt(pmax(rowSums(W * x^2) - m^2, 0)))
+    })
+  }
+  first <- moments(weights)
+  function(state) {
+    now <- moments(state$weights)
+    any(mapply(\(a, b) {
+      r <- b$sd / a$sd
+      any(abs(b$m - a$m) > shift * a$sd | r > ratio | r < 1 / ratio, na.rm = TRUE)
+    }, first, now))
+  }
+}
+
 ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = TRUE, cm_steps = 1) {
   prior <- if (setup$use_prior) "map" else "ml"
   # 積分變數在所有節點上的值只由格點決定，整個 ECM 階段共用（一次求值所有節點）
@@ -220,10 +249,12 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     }
     j
   }
+  start <- evaluate(init)
+  stale <- grid_stale(setup, start$weights)
   run <- if (accelerate) {
-    ecm_squarem(evaluate(init), step, evaluate, blocks, max_iter, tol, jump)
+    ecm_squarem(start, step, evaluate, blocks, max_iter, tol, jump, stale)
   } else {
-    ecm_plain(evaluate(init), step, max_iter, tol, \(v) ecm_pack(blocks, v), jump)
+    ecm_plain(start, step, max_iter, tol, \(v) ecm_pack(blocks, v), jump, stale)
   }
   final <- run$state
   weights <- final$weights
@@ -239,6 +270,7 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     n_steps = run$n_steps,
     n_accepted = run$n_accepted,
     converged = run$converged,
+    stale = run$stale,
     drifting = if (run$converged) character() else drifting_elements(blocks, run$history),
     at_bounds = elements_at_bounds(blocks, final$values),
     toward_boundary = toward_boundary,
@@ -266,9 +298,9 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
   structure(out, class = "jaba_cond_ecm")
 }
 
-ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL) {
+ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL, stale = \(state) FALSE) {
   trace <- state$objective
-  converged <- FALSE
+  converged <- moved <- FALSE
   history <- list()
   for (it in seq_len(max_iter)) {
     new <- step(state)
@@ -284,27 +316,30 @@ ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL) {
     }
     done <- abs(new$objective - state$objective) < tol
     state <- new
+    moved <- stale(state)
+    if (moved) break
     if (done) {
       converged <- TRUE
       break
     }
   }
   list(state = state, trace = trace, n_steps = length(trace) - 1, n_accepted = 0L, converged = converged,
-    history = history)
+    stale = moved, history = history)
 }
 
 # SQUAREM（Varadhan 與 Roland，2008，S3 步長），照 birtRcpp 的 em_squarem() 改寫：
 # s0 是 x，s1 是 F(x)。每一輪先算 s2 = F(F(x))，在無界尺度上外插出 xa，
 # 再跑一步 F(xa)。F(xa) 的目標函數不低於 s2 才採用，否則保留兩步普通的 ECM。
 # 軌跡記的是 s1 的目標函數，所以不會下降。
-ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) {
+ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, stale = \(state) FALSE) {
   s1 <- step(s0)
   trace <- c(s0$objective, s1$objective)
   n_steps <- 1L
   n_accepted <- 0L
   converged <- FALSE
   history <- list()
-  for (it in seq_len(max_iter)) {
+  moved <- stale(s1)
+  for (it in seq_len(if (moved) 0 else max_iter)) {
     s2 <- step(s1)
     n_steps <- n_steps + 1L
     new_s0 <- s1
@@ -316,7 +351,8 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) 
     ok <- is.finite(u0) & is.finite(u1) & is.finite(u2)
     d1 <- (u1 - u0)[ok]
     d2 <- (u2 - 2 * u1 + u0)[ok]
-    if (any(ok) && sum(d2^2) > 0) {
+    moved <- stale(s2)
+    if (!moved && any(ok) && sum(d2^2) > 0) {
       alpha <- min(-sqrt(sum(d1^2) / sum(d2^2)), -1)
       ua <- u2
       ua[ok] <- u0[ok] - 2 * alpha * d1 + alpha^2 * d2
@@ -325,7 +361,9 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) 
         list(x = xa, fx = step(xa))
       }, error = function(e) NULL)
       if (!is.null(sa)) n_steps <- n_steps + 1L
-      if (!is.null(sa) && is.finite(sa$fx$objective) && sa$fx$objective >= s2$objective) {
+      # 外插到格點涵蓋不到的地方時，那裡的目標函數不可信：停在 s2，換格點再繼續
+      if (!is.null(sa)) moved <- stale(sa$fx)
+      if (!moved && !is.null(sa) && is.finite(sa$fx$objective) && sa$fx$objective >= s2$objective) {
         new_s0 <- sa$x
         new_s1 <- sa$fx
         n_accepted <- n_accepted + 1L
@@ -333,7 +371,7 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) 
     }
     trace <- c(trace, new_s1$objective)
     history <- c(utils::tail(history, 20), list(ecm_pack(blocks, new_s1$values)))
-    if (!is.null(jump) && it %% 25 == 0) {
+    if (!moved && !is.null(jump) && it %% 25 == 0) {
       j <- jump(new_s1, history)
       if (!is.null(j)) {
         new_s0 <- j
@@ -346,13 +384,14 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL) 
     done <- abs(new_s1$objective - s1$objective) < tol
     s0 <- new_s0
     s1 <- new_s1
+    if (moved) break
     if (done) {
       converged <- TRUE
       break
     }
   }
   list(state = s1, trace = trace, n_steps = n_steps, n_accepted = n_accepted, converged = converged,
-    history = history)
+    stale = moved, history = history)
 }
 
 # 區塊的值和無界尺度向量之間的轉換（SQUAREM 與 cond_check_ecm() 共用）
@@ -389,7 +428,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
   }
   if (length(joint_vars) > 1 && is.null(bf) ||
     any(vapply(enumerated, \(v) plan[[v]]$update == "discrete_joint", logical(1))) ||
-    (length(latent) == 1 && plan[[latent]]$update == "normal" && !constant_normal_prior(cm, plan[[latent]]))) {
+    (length(latent) == 1 && varying_normal_prior(cm, plan[[latent]]))) {
     setup <- joint_latent_setup(cm, plan, joint_vars, setup, n_nodes)
     stoch <- setdiff(stoch, vapply(setup$prior_list, `[[`, integer(1), "decl"))
     latent <- character()
@@ -550,6 +589,13 @@ stroud7 <- function(d) {
 
 # 標準常態的 Gauss–Hermite 節點與權重（Golub–Welsch：Hermite 多項式的 Jacobi 矩陣）
 # 一維常態先驗的平均與標準差是不是常數（擾動其他變數後也不變）
+# 一維常態先驗的平均或標準差隨人或參數而變（多群組、潛在迴歸）。條件分配不必是常態：
+# 多類別題的 theta 在 Gibbs 是 MH 區塊，積分時走同一條路
+varying_normal_prior <- function(cm, lb) {
+  d <- cm$ir$decls[[lb$prior_decl]]
+  lb$update %in% c("normal", "mh") && d$dist == "dnorm" && !d$truncated && !constant_normal_prior(cm, lb)
+}
+
 constant_normal_prior <- function(cm, lb) {
   a <- decl_args(cm, lb$prior_decl, cm$values)
   a_jit <- decl_args(cm, lb$prior_decl, jitter_values(cm, cm$values))
@@ -1504,11 +1550,82 @@ expected_group_target <- function(cm, setup, g, values, u, weights) {
   out
 }
 
+# 子宣告都是 softmax 類別概似時的牛頓 CM 步：期望值、梯度、Hessian 走過資料一次算完，
+# 試走一步再走一次。Hessian 每次都是新的，不必沿用舊的。不適用時回傳 NULL
+cm_newton_fused <- function(cm, setup, g, values, weights, n_steps = 1, h = 1e-6) {
+  weighted <- g$decls %in% setup$weighted_decls
+  if (!all(weighted) || !all(vapply(g$decls, \(k) is_softmax_decl(cm, k), logical(1)))) return(NULL)
+  D <- g$D
+  bump <- lapply(seq_len(D), \(k) g$tab$pos == k)
+  own <- function(values) if (setup$use_prior) group_prior(cm, g, values) else group_order(cm, g, values)
+  score <- function(u, moves = TRUE) {
+    base <- group_set(g, values, u)
+    moved <- if (moves) lapply(bump, \(b) group_set(g, values, u + h * b)) else list()
+    out <- 0
+    for (i in seq_along(g$decls)) {
+      k <- g$decls[i]
+      s <- affine_score(cm, setup, k, base, moved, h, latent_elem(setup, k), weights, g$rows[[i]], g$n_unit, moves)
+      if (is.null(s)) return(NULL)
+      out <- out + s
+    }
+    out[, 1] <- out[, 1] + own(base)
+    out
+  }
+  at <- cbind(g$tab$unit, g$tab$pos)
+  u <- group_free(g, values)
+  low <- which(lower.tri(diag(D), TRUE), arr.ind = TRUE)
+  low <- low[order(low[, 1], low[, 2]), , drop = FALSE]
+  for (s in seq_len(n_steps)) {
+    now <- score(u)
+    if (is.null(now)) return(NULL)
+    f0 <- now[, 1]
+    G <- now[, 1 + seq_len(D), drop = FALSE]
+    H <- array(0, c(g$n_unit, D, D))
+    for (r in seq_len(nrow(low))) H[, low[r, 1], low[r, 2]] <- H[, low[r, 2], low[r, 1]] <- now[, 1 + D + r]
+    if (setup$use_prior) {
+      # 先驗的導數只有參數那麼多個元素，用差分
+      h2 <- 1e-3
+      f <- function(u) group_prior(cm, g, group_set(g, values, u))
+      p0 <- f(u)
+      plus <- lapply(bump, \(b) f(u + h2 * b))
+      for (i in seq_len(D)) {
+        minus <- f(u - h2 * bump[[i]])
+        d1 <- (plus[[i]] - minus) / (2 * h2)
+        d2 <- -(plus[[i]] - 2 * p0 + minus) / h2^2
+        G[, i] <- G[, i] + ifelse(is.finite(d1), d1, 0)
+        H[, i, i] <- H[, i, i] + ifelse(is.finite(d2), d2, 0)
+      }
+    }
+    G[!is.finite(G)] <- 0
+    L <- curvature_chol(g, H)
+    step <- solve_upper(L, solve_lower(L, G))
+    # 預期的增量比捨入誤差還小的單位已經到頂，不用再試
+    left <- rowSums(step * G) > 1e-14 * (1 + abs(f0))
+    left[is.na(left)] <- FALSE
+    step <- step[at]
+    step[!is.finite(step) | !left[g$tab$unit]] <- 0
+    for (halving in 1:20) {
+      if (!any(left)) break
+      f_new <- score(u + step, FALSE)[, 1]
+      take <- left & is.finite(f_new) & f_new >= f0
+      m <- take[g$tab$unit]
+      u[m] <- u[m] + step[m]
+      left <- left & !take
+      step[m] <- 0
+      step <- step / 2
+    }
+  }
+  group_set(g, values, u)
+}
+
+
 # 一組區塊的 CM 步：每個單位對自己的所有元素走聯合牛頓步，只接受上升的步。
 # 梯度用中央差分（2 D 次求值，順便得到對角的二階差分）。非對角的二階差分要再 D (D - 1) / 2 次，
 # 所以 Hessian 存在 cache 裡，前三次每次更新，之後每 5 次更新一次（弦牛頓法）。
 # 不管 Hessian 新舊，梯度都是目前的，而且步要讓期望目標上升，所以固定點與單調性不變
 cm_newton_group <- function(cm, setup, g, values, weights, cache, n_steps = 1, h = 1e-4) {
+  fused <- cm_newton_fused(cm, setup, g, values, weights, n_steps)
+  if (!is.null(fused)) return(fused)
   key <- paste(g$vars, collapse = "+")
   D <- g$D
   u <- group_free(g, values)

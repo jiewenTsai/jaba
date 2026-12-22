@@ -208,3 +208,29 @@ expr_program <- function(e, vars, values, index, env, n) {
   walk(e)
   list(op = op, arg = arg, leaf = leaf, cons = cons, sub = sub, L = as.integer(L), depth = as.integer(depth))
 }
+
+# 類別機率是 softmax 的宣告：部分給分（PCM、GPCM、TPPCM）與名目 logit
+is_softmax_decl <- function(cm, k) {
+  d <- cm$ir$decls[[k]]
+  !d$truncated && (d$dist == "dcatlogit" || (is_ordinal_dist(d$dist) && ordinal_type(d$dist) == 0L))
+}
+
+# 宣告 k 的對數概似與各方向的導數，依 group 加總（n × (1 + 方向數)）。moved 是每個方向移動 h 之後的值，
+# 沒讀到移動變數的引數不重算
+score_by <- function(cm, k, values, moved, h, group, n) {
+  d <- cm$ir$decls[[k]]
+  if (length(group) != d$n_rows) return(NULL)
+  a <- jaba.ir::ir_dist_args(d)
+  exprs <- if (d$dist == "dcatlogit") list(a$z) else list(a$eta, a$cut, a$disc)
+  vector <- if (d$dist == "dcatlogit") TRUE else c(FALSE, TRUE, TRUE)
+  if (d$dist != "dcatlogit" && length(exprs) < 3) exprs[3] <- list(NULL)
+  arg <- function(i, v) row_arg(cm, k, exprs[[i]], v, vector[i] && !is.null(exprs[[i]]))
+  base <- lapply(seq_along(exprs), \(i) arg(i, values))
+  reads <- lapply(exprs, all.vars)
+  moved_args <- lapply(moved, \(v) {
+    changed <- names(v)[!mapply(identical, v, values[names(v)])]
+    lapply(seq_along(exprs), \(i) if (any(reads[[i]] %in% changed)) arg(i, v))
+  })
+  .score_by(if (d$dist == "dcatlogit") 4L else 3L, base, values, moved_args, moved, h, dbl(decl_target(cm, k, values)),
+    as.integer(group), as.integer(n))
+}

@@ -200,8 +200,18 @@ cat_affine_deps <- function(cm, setup, z, values, at) {
 # 子宣告 k 的對數概似。W 是 NULL 時回傳單位 × 節點的加總，否則回傳每列 sum_q W ll（長度 n_rows）。
 # unit 是每列讀的單位（1 起算）。不適用時回傳 NULL
 affine_loglik <- function(cm, setup, k, values, unit, W = NULL) {
-  if (!affine_available(setup)) return(NULL)
   unit <- as.integer(unit)
+  fa <- affine_parts(cm, setup, k, values, unit)
+  if (is.null(fa)) return(NULL)
+  Wm <- if (is.null(W)) matrix(0, 0, 0) else dbl(W)
+  out <- .affine_loglik(fa$kind, fa$y, fa$g0, fa$G, unit, affine_nodes(setup, values), fa$a1, fa$a2, fa$otype,
+    fa$cut, fa$disc, Wm, as.integer(affine_n_units(setup, values)))
+  if (is.null(W)) out else as.vector(out)
+}
+
+# 分配的資訊與線性預測式的係數。不適用時回傳 NULL
+affine_parts <- function(cm, setup, k, values, unit) {
+  if (!affine_available(setup)) return(NULL)
   # 依賴剪枝：分配的其他參數（切點、斜率）與線性預測式的係數各自依「式子讀到的變數」快取。
   # 牛頓步只改切點時，g0、G 不重算（反之亦然）
   d <- cm$ir$decls[[k]]
@@ -220,10 +230,39 @@ affine_loglik <- function(cm, setup, k, values, unit, W = NULL) {
     fa$g0 <- dbl(co$g0)
     fa$G <- dbl(co$G)
   }
-  Wm <- if (is.null(W)) matrix(0, 0, 0) else dbl(W)
-  out <- .affine_loglik(fa$kind, fa$y, fa$g0, fa$G, unit, affine_nodes(setup, values), fa$a1, fa$a2, fa$otype,
-    fa$cut, fa$disc, Wm, as.integer(affine_n_units(setup, values)))
-  if (is.null(W)) out else as.vector(out)
+  fa
+}
+
+# 類別概似在節點權重下的期望值，加上 moved 各方向的梯度與負 Hessian，依 group 加總（.affine_score）。
+# moved 是空的時候只有期望值。moved 不經過快取：移動過的值只用一次，存進去會把目前的值擠掉
+affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess) {
+  if (!is_softmax_decl(cm, k)) return(NULL)
+  unit <- as.integer(unit)
+  base <- affine_parts(cm, setup, k, values, unit)
+  if (is.null(base)) return(NULL)
+  d <- cm$ir$decls[[k]]
+  cat <- d$dist == "dcatlogit"
+  a <- jaba.ir::ir_dist_args(d)
+  bumped <- lapply(moved, \(v) {
+    changed <- names(v)[!mapply(identical, v, values[names(v)])]
+    out <- base[c("g0", "G", "cut", "disc")]
+    if (cat) {
+      n_units <- affine_n_units(setup, v)
+      z <- \(t) eval_decl_mat(cm, k, a$z, set_latent_units(setup, v, matrix(t, n_units, 1)))
+      z0 <- z(0)
+      return(utils::modifyList(out, list(cut = dbl(z0), disc = dbl(z(1) - z0))))
+    }
+    if (any(all.vars(a$cut) %in% changed)) out$cut <- dbl(eval_decl_mat(cm, k, a$cut, v))
+    if (any(all.vars(a$disc) %in% changed)) out$disc <- dbl(eval_decl_mat(cm, k, a$disc, v))
+    if (any(all.vars(a$eta) %in% changed)) {
+      co <- latent_affine_coef(cm, setup, k, a$eta, v)
+      out$g0 <- dbl(co$g0)
+      out$G <- dbl(co$G)
+    }
+    out
+  })
+  .affine_score(base$kind, base$y, base[c("g0", "G", "cut", "disc")], bumped, h, unit, affine_nodes(setup, values), dbl(W),
+    hess, as.integer(group), as.integer(n))
 }
 
 # 常態區塊一個子宣告的期望貢獻（同 child_normal_part_nodes()，但不展開節點）。

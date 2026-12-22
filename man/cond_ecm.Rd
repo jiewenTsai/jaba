@@ -46,7 +46,8 @@ quadrature()` variable: each person's grid is centred at the conditional
 mode with the curvature there, and the fit is rerun until the parameters
 stop moving. `NULL` (default) turns it on when the covariance is estimated.}
 
-\item{max_phases}{Maximum number of adaptive phases.}
+\item{max_phases}{Maximum number of adaptive phases. A phase cut short because the grid no longer covers
+the posteriors is not counted.}
 
 \item{bounds}{Optional box constraints for the CM steps: a named list,
 `list(guess = c(-9.21, 9.21))`, in the scale of the variable. ML
