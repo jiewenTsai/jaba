@@ -1,0 +1,648 @@
+# cond_code()：從計畫產生可以執行的程式 -------------------------------------------------------
+#
+# 產生的是一個 R 函數的原始碼：資料進去，抽樣值出來，裡面沒有 jaba.cond 的模型物件。每個區塊的
+# 更新式已經代入這個模型（線性預測式、分組的索引、先驗的數字）。只有 R 沒有的抽樣器
+# （Polya-Gamma、截斷常態）呼叫 jaba.cond 的 cond_draw_pg()、cond_draw_tnorm()。
+# 和 cond_gibbs(rng = "r", moves = FALSE) 用同一個種子時，抽到的值相同（差在浮點加總的順序）。
+# 目前支援的區塊：normal（子宣告是 logit、probit、常態）、gamma、invgamma。其他區塊會說明是哪一個。
+
+code_stop <- function(...) stop("jaba.cond: cond_code() cannot write this model yet: ", sprintf(...), call. = FALSE)
+
+# 式子裡的 x[i]（i 是宣告的列索引、x 是和列一樣長的資料）改寫成 x。改不掉時回報
+code_strip <- function(cm, k, e) {
+  d <- cm$ir$decls[[k]]
+  idx <- d$index_names
+  identity_grid <- length(idx) == 1 && identical(as.integer(d$grid[, 1]), seq_len(d$n_rows))
+  walk <- function(e) {
+    if (!is.call(e)) return(e)
+    if (identical(e[[1]], as.name("[")) && length(e) == 3 && is.name(e[[3]]) && as.character(e[[3]]) %in% idx &&
+      is.name(e[[2]]) && identity_grid) {
+      x <- cm$values[[as.character(e[[2]])]]
+      if (length(x) == d$n_rows) return(e[[2]])
+    }
+    for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- walk(e[[i]])
+    e
+  }
+  out <- walk(e)
+  if (any(all.vars(out) %in% idx)) code_stop("`%s` uses the row index in a way that is not a plain data lookup", deparse1(e))
+  out
+}
+
+# 小的化簡：x - 0、0 + x、1 * x、0 * x、多餘的括號
+code_simplify <- function(e) {
+  if (!is.call(e)) return(e)
+  for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- code_simplify(e[[i]])
+  f <- as.character(e[[1]])[1]
+  is0 <- function(x) is.numeric(x) && length(x) == 1 && x == 0
+  is1 <- function(x) is.numeric(x) && length(x) == 1 && x == 1
+  atom <- function(x) !is.call(x) || as.character(x[[1]])[1] %in% c("[", "(") || (is.call(x) && length(x) > 1 && is.name(x[[1]]) &&
+    !as.character(x[[1]]) %in% c("+", "-", "*", "/", "^"))
+  if (f == "(" && atom(e[[2]])) return(e[[2]])
+  if (length(e) == 3) {
+    a <- e[[2]]
+    b <- e[[3]]
+    if (f == "+" && is0(a)) return(b)
+    if (f == "+" && is0(b)) return(a)
+    if (f == "-" && is0(b)) return(a)
+    if (f == "-" && is0(a)) return(code_simplify(call("-", b)))
+    if (f == "*" && (is0(a) || is0(b))) return(0)
+    if (f == "*" && is1(a)) return(b)
+    if (f == "*" && is1(b)) return(a)
+    if (f == "/" && is1(b)) return(a)
+    if (f == "/" && is0(a)) return(0)
+    if (f == "*" && is.numeric(a) && is.numeric(b)) return(a * b)
+  }
+  if (length(e) == 2 && f == "-") {
+    a <- e[[2]]
+    if (is.numeric(a)) return(-a)
+    if (is.call(a) && identical(a[[1]], as.name("-")) && length(a) == 2) return(a[[2]])
+    if (is.call(a) && identical(a[[1]], as.name("(")) && is.call(a[[2]]) && identical(a[[2]][[1]], as.name("-")) && length(a[[2]]) == 2) {
+      return(a[[2]][[2]])
+    }
+  }
+  e
+}
+
+# 式子對區塊變數是一次式：eta = c0 + c1 * v[索引]。回傳 c0、c1（代入模型的式子）與索引
+code_affine <- function(e, v) {
+  index <- NULL
+  find <- function(e) {
+    if (is.name(e) && as.character(e) == v) return(".x")
+    if (!is.call(e)) return(NULL)
+    if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) {
+      index <<- c(index, list(as.list(e)[-(1:2)]))
+      return(".x")
+    }
+    NULL
+  }
+  # 其他有索引的項先換成暫時的名字，D() 才認得
+  temps <- list()
+  walk <- function(e) {
+    hit <- find(e)
+    if (!is.null(hit)) return(as.name(hit))
+    if (!is.call(e)) return(e)
+    if (identical(e[[1]], as.name("["))) {
+      key <- deparse1(e)
+      if (is.null(temps[[key]])) temps[[key]] <<- list(name = sprintf(".t%d", length(temps) + 1), expr = e)
+      return(as.name(temps[[key]]$name))
+    }
+    for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- walk(e[[i]])
+    e
+  }
+  flat <- walk(e)
+  if (length(unique(lapply(index, \(a) vapply(a, deparse1, "")))) > 1) return(NULL)
+  c1 <- tryCatch(stats::D(flat, ".x"), error = function(err) NULL)
+  if (is.null(c1) || ".x" %in% all.vars(c1)) return(NULL)
+  back <- function(e) {
+    if (is.name(e)) {
+      for (t in temps) if (identical(as.character(e), t$name)) return(t$expr)
+      if (identical(as.character(e), ".x")) return(0)
+      return(e)
+    }
+    if (!is.call(e)) return(e)
+    for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- back(e[[i]])
+    e
+  }
+  list(c0 = code_simplify(back(flat)), c1 = code_simplify(back(c1)), index = if (length(index) > 0) index[[1]])
+}
+
+# 區塊元素的編號（給加總分組用）：一維索引就是它自己，矩陣是 (欄 - 1) * 列數 + 列
+code_group <- function(cm, k, v, index, elem) {
+  x <- cm$values[[v]]
+  if (is.null(index)) {
+    g <- 1
+  } else if (length(index) == 1) {
+    g <- index[[1]]
+  } else if (length(index) == 2 && is.matrix(x)) {
+    g <- code_simplify(bquote((.(index[[2]]) - 1) * .(nrow(x)) + .(index[[1]])))
+  } else {
+    return(NULL)
+  }
+  got <- tryCatch(rep_len(as.integer(eval(g, cm$values, baseenv())), length(elem)), error = function(e) NULL)
+  if (is.null(got) || anyNA(elem) || !identical(got, as.integer(elem))) return(NULL)
+  g
+}
+
+code_text <- function(e) paste(deparse(e, width.cutoff = 500L), collapse = " ")
+
+# 要放進乘除或次方裡的式子：不是單一項就加括號
+code_par <- function(e) {
+  single <- !is.call(e) || (is.name(e[[1]]) && !as.character(e[[1]]) %in% c("+", "-", "*", "/", "^"))
+  if (single && !(is.numeric(e) && e < 0)) code_text(e) else sprintf("(%s)", code_text(e))
+}
+
+# 這段程式裡的名字不能和模型、資料的名字相同
+code_reserved <- c("prec", "num", "c0", "c1", "shape", "rate", "draws", "it", "data", "init", "n_iter", "n_burn", "sum_by",
+  "resid", "kept")
+
+#' Write the sampler of a model as R code
+#'
+#' Returns the source of an R function that runs the Gibbs sampler of this
+#' model: data in, draws out. The update of every block is written out for
+#' this model (its linear predictor, the index it is summed over, the numbers
+#' of its prior), so the code can be read, changed and run without the model
+#' object. Only the samplers R does not have (Pólya–Gamma, truncated normal)
+#' are calls to [cond_draw_pg()] and [cond_draw_tnorm()].
+#'
+#' With the same seed the function draws the same values as
+#' `cond_gibbs(cm, rng = "r", moves = FALSE)`, up to the order of floating
+#' point sums.
+#'
+#' Blocks that can be written so far: normal blocks whose children are logit,
+#' probit or normal rows, and gamma and inverse gamma blocks. For any other
+#' block the error names it.
+#'
+#' @param cm A model from [cond_model()].
+#' @param method `"gibbs"` for the sampler, `"ecm"` for the ECM algorithm
+#'   that finds the posterior mode with the `quadrature()` variable summed
+#'   out on a grid. The ECM function takes `data`, `max_iter`, `tol` and
+#'   `init` and returns `values`, `objective` (one value per iteration),
+#'   `weights` (persons by nodes) and `eap`. It is the plain algorithm: the
+#'   same iterations as `cond_ecm(cm, accelerate = FALSE, newton = FALSE,
+#'   collapse = FALSE)`, without the jump that [cond_ecm()] tries every 25
+#'   iterations, so it reaches the same mode in more iterations. So far for
+#'   one `quadrature()` variable with a fixed normal prior. The sizes of the
+#'   data are written into the code: it runs on data of the same shape.
+#' @param plan A plan from [cond_plan()].
+#' @param file If given, the code is also written to this file.
+#' @param name The name of the function in the code.
+#' @param n_nodes For `"ecm"`: the number of nodes, as in [cond_ecm()].
+#' @return The code, a character vector of class `jaba_cond_code` (one line
+#'   per element). `eval(parse(text = code))` defines the function, which
+#'   takes `data`, `n_iter`, `n_burn` and `init` (a list of start values) and
+#'   returns a list with `draws` and `values`.
+#' @export
+cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file = NULL, name = NULL, n_nodes = NULL) {
+  method <- match.arg(method)
+  if (!is.null(cm$cml)) code_stop("conditional likelihood models")
+  if (method == "ecm") {
+    out <- unname(code_ecm(cm, plan, name %||% "ecm_fit", n_nodes))
+    if (!is.null(file)) writeLines(out, file)
+    return(structure(out, class = "jaba_cond_code"))
+  }
+  name <- name %||% "gibbs_sampler"
+  est <- cm$est_vars
+  data_names <- ls(cm$input_env)
+  clash <- intersect(code_reserved, c(est, data_names))
+  if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
+  used_data <- character()
+  out <- character()
+  emit <- function(..., indent = 2) out <<- c(out, paste0(strrep(" ", indent), sprintf(...)))
+  note <- function(e, par = FALSE) {
+    used_data <<- union(used_data, intersect(all.vars(e), data_names))
+    if (par) code_par(e) else code_text(e)
+  }
+  n_of <- function(v) length(cm$values[[v]])
+  target_text <- function(k) {
+    d <- cm$ir$decls[[k]]
+    if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(d$n_rows)) || length(cm$values[[d$target]]) != d$n_rows) {
+      code_stop("the rows of `%s` are not its elements in order", d$target)
+    }
+    used_data <<- union(used_data, intersect(d$target, data_names))
+    d$target
+  }
+  aug <- augmented_decls(plan)
+  aug_name <- function(k) sprintf("%s_%s", if (cm$families[[k]]$type == "logit") "omega" else "z", cm$ir$decls[[k]]$target)
+  body <- character()
+  line <- function(...) body <<- c(body, paste0("    ", sprintf(...)))
+  blank <- function() body <<- c(body, "")
+  # ---- 擴充變數 ----
+  for (k in aug) {
+    fam <- cm$families[[k]]
+    y <- target_text(k)
+    eta <- note(code_strip(cm, k, fam$eta))
+    if (fam$type == "logit") {
+      line("# %s | rest ~ Polya-Gamma(size, eta), one for every row of %s", aug_name(k), y)
+      line("%s <- cond_draw_pg(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
+    } else if (fam$type == "probit") {
+      line("# %s | rest ~ N(eta, 1), positive when %s is 1 and negative when it is 0", aug_name(k), y)
+      line("%s <- cond_draw_tnorm(%s, 1, ifelse(%s > 0.5, 0, -Inf), ifelse(%s > 0.5, Inf, 0))", aug_name(k), eta, y, y)
+    } else {
+      code_stop("the asymmetric Laplace rows of `%s`", y)
+    }
+    blank()
+  }
+  fixed_lines <- function() {
+    for (v in names(cm$fixed)) {
+      hit <- which(!is.na(cm$fixed[[v]]))
+      if (length(hit) > 0) line("%s[%s] <- %s", v, code_text(hit), code_text(as.numeric(cm$fixed[[v]][hit])))
+    }
+  }
+  prior_ok <- function(b) {
+    k <- b$prior_decl
+    if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(b$n_elem))) code_stop("the prior of `%s` does not cover its elements in order", b$var)
+    k
+  }
+  # ---- 常態區塊 ----
+  for (b in plan) {
+    if (b$update != "normal") next
+    v <- b$var
+    if (length(b$mvn_children) > 0) code_stop("the normal block `%s` has a multi_normal child", v)
+    k <- prior_ok(b)
+    a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
+    line("# %s | rest ~ N(num / prec, 1 / prec): prior N(%s, %s), then one term per row that reads %s", v, code_text(a$mean), code_text(a$sd), v)
+    line("prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), b$n_elem)
+    line("num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), b$n_elem)
+    for (child in b$children) {
+      if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+      kc <- child$decl
+      fam <- cm$families[[kc]]
+      if (!fam$type %in% c("logit", "probit", "gauss")) code_stop("the %s rows of `%s` under the normal block `%s`", fam$type, child$target, v)
+      af <- code_affine(code_strip(cm, kc, fam$eta), v)
+      g <- if (!is.null(af)) code_group(cm, kc, v, af$index, child$elem)
+      if (is.null(af) || is.null(g)) code_stop("the linear predictor of `%s` as a function of `%s`", child$target, v)
+      y <- target_text(kc)
+      line("c1 <- %s", note(code_simplify(call("(", af$c1))))
+      line("c0 <- %s", note(af$c0))
+      if (fam$type == "logit") {
+        w <- aug_name(kc)
+        line("prec <- prec + sum_by(%s * (c1 * c1), %s, %d)", w, note(g), b$n_elem)
+        line("num <- num + sum_by(c1 * ((%s - %s / 2) - %s * c0), %s, %d)", y, note(code_strip(cm, kc, fam$size), TRUE), w, note(g), b$n_elem)
+      } else if (fam$type == "probit") {
+        line("prec <- prec + sum_by(rep_len(c1 * c1, %d), %s, %d)", cm$ir$decls[[kc]]$n_rows, note(g), b$n_elem)
+        line("num <- num + sum_by(c1 * (%s - c0), %s, %d)", aug_name(kc), note(g), b$n_elem)
+      } else {
+        resp <- if (fam$log_response) sprintf("log(%s)", y) else y
+        s2 <- sprintf("%s^2", note(code_strip(cm, kc, fam$scale), TRUE))
+        line("prec <- prec + sum_by(rep_len((c1 * c1) / %s, %d), %s, %d)", s2, cm$ir$decls[[kc]]$n_rows, note(g), b$n_elem)
+        line("num <- num + sum_by(c1 * (%s - c0) / %s, %s, %d)", resp, s2, note(g), b$n_elem)
+      }
+    }
+    d <- cm$ir$decls[[k]]
+    if (d$truncated) {
+      rhs <- as.list(d$rhs)
+      lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
+      up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
+      line("%s[] <- cond_draw_tnorm(num / prec, 1 / sqrt(prec), %s, %s)", v, note(lo), note(up))
+    } else {
+      line("%s[] <- num / prec + rnorm(%d) / sqrt(prec)", v, b$n_elem)
+    }
+    fixed_lines()
+    blank()
+  }
+  # ---- 精確度與變異數 ----
+  for (b in plan) {
+    if (!b$update %in% c("gamma", "invgamma")) next
+    v <- b$var
+    k <- prior_ok(b)
+    a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
+    what <- if (b$update == "gamma") v else sprintf("1 / %s", v)
+    line("# %s | rest ~ Gamma(shape, rate): prior, then 1/2 and squared residual / 2 per row", what)
+    line("shape <- rep_len(%s, %d)", note(a$shape), b$n_elem)
+    line("rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), b$n_elem)
+    for (child in b$children) {
+      if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+      kc <- child$decl
+      fam <- cm$families[[kc]]
+      if (fam$type != "gauss") code_stop("the %s rows of `%s` under the %s block `%s`", fam$type, child$target, b$update, v)
+      sc <- code_strip(cm, kc, fam$scale)
+      probe <- code_affine(sc, v)
+      index <- NULL
+      find <- function(e) {
+        if (!is.call(e)) return(invisible())
+        if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) index <<- as.list(e)[-(1:2)]
+        for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) find(e[[i]])
+      }
+      find(sc)
+      g <- code_group(cm, kc, v, index, child$elem)
+      if (is.null(g)) code_stop("the scale of `%s` as a function of `%s`", child$target, v)
+      one <- function(e) {
+        if (is.name(e) && as.character(e) == v) return(1)
+        if (!is.call(e)) return(e)
+        if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) return(1)
+        for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- one(e[[i]])
+        e
+      }
+      at1 <- one(sc)
+      c1 <- if (length(all.vars(at1)) == 0) code_text(1 / eval(at1, baseenv())^2) else sprintf("(1 / %s^2)", note(at1, TRUE))
+      y <- target_text(kc)
+      resp <- if (fam$log_response) sprintf("log(%s)", y) else y
+      rows <- cm$ir$decls[[kc]]$n_rows
+      line("resid <- rep_len(%s - %s, %d)", resp, note(code_strip(cm, kc, fam$eta), TRUE), rows)
+      line("shape <- shape + sum_by(rep_len(1 / 2, %d), %s, %d)", rows, note(g), b$n_elem)
+      line("rate <- rate + sum_by(%s * resid^2 / 2, %s, %d)", c1, note(g), b$n_elem)
+    }
+    line("%s[] <- %srgamma(%d, shape = shape, rate = rate)", v, if (b$update == "gamma") "" else "1 / ", b$n_elem)
+    blank()
+  }
+  other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma"), plan)
+  if (length(other) > 0) code_stop("the %s block `%s`", other[[1]]$update, other[[1]]$var)
+  # ---- 組起來 ----
+  model_lines <- deparse(cm$code %||% quote(NULL))
+  head <- c(
+    sprintf("# Gibbs sampler written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond")),
+    "# One sweep: augmentation variables, then every block from its full conditional.",
+    "# cond_draw_pg() and cond_draw_tnorm() are the two samplers R does not have.",
+    sprintf("%s <- function(data, n_iter = 2000, n_burn = 1000, init = list()) {", name),
+    "  cond_draw_pg <- jaba.cond::cond_draw_pg",
+    "  cond_draw_tnorm <- jaba.cond::cond_draw_tnorm",
+    "  # sum x by group g into a vector of length n",
+    "  sum_by <- function(x, g, n) {",
+    "    s <- rowsum(x, rep_len(g, length(x)))",
+    "    replace(numeric(n), as.integer(rownames(s)), s[, 1])",
+    "  }")
+  used_data <- union(used_data, character())
+  out <- c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values")
+  for (v in est) {
+    x <- cm$values[[v]]
+    start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
+    shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
+    out <- c(out, sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v))
+  }
+  cols <- unlist(lapply(est, \(v) elem_names(v, n_of(v))))
+  names_code <- paste(vapply(est, \(v) if (n_of(v) == 1) sprintf("\"%s\"", v) else sprintf("sprintf(\"%s[%%d]\", seq_len(%d))", v, n_of(v)), ""), collapse = ", ")
+  out <- c(out, "",
+    sprintf("  draws <- matrix(NA_real_, n_iter, %d, dimnames = list(NULL, c(%s)))", length(cols), names_code),
+    "  for (it in seq_len(n_burn + n_iter)) {", body,
+    sprintf("    if (it > n_burn) draws[it - n_burn, ] <- c(%s)", paste(est, collapse = ", ")),
+    "  }",
+    sprintf("  list(draws = draws, values = list(%s))", paste(sprintf("%s = %s", est, est), collapse = ", ")),
+    "}")
+  out <- unname(out)
+  if (!is.null(file)) writeLines(out, file)
+  structure(out, class = "jaba_cond_code")
+}
+
+#' @export
+print.jaba_cond_code <- function(x, ...) {
+  cat(x, sep = "\n")
+  invisible(x)
+}
+
+#' Draw from a truncated normal distribution
+#'
+#' The sampler the Gibbs steps use for truncated normal conditionals and for
+#' the latent response of a probit row. Code written by [cond_code()] calls it.
+#'
+#' @param mean,sd Mean and standard deviation before truncation.
+#' @param lower,upper Bounds (`-Inf` and `Inf` for none).
+#' @return A vector as long as `mean`.
+#' @export
+cond_draw_tnorm <- function(mean, sd = 1, lower = -Inf, upper = Inf) {
+  n <- length(mean)
+  as.vector(.draw_tnorm(as.numeric(mean), rep_len(as.numeric(sd), n), rep_len(as.numeric(lower), n), rep_len(as.numeric(upper), n)))
+}
+
+
+# ---- ECM ------------------------------------------------------------------------------------
+# 一輪：E 步（每個人在每個節點的事後權重），再依序對每個參數區塊做 CM 步（權重固定）。
+# 和 cond_ecm(prior = "map", accelerate = FALSE, newton = FALSE, collapse = FALSE) 同樣的步驟
+
+code_ecm <- function(cm, plan, name, n_nodes) {
+  setup <- keep_seed(ecm_setup(cm, plan, "map", n_nodes))
+  latent <- setup$latent
+  if (is.null(latent) || isTRUE(setup$joint) || !is.null(setup$bifactor) || isTRUE(setup$discrete) || isTRUE(setup$prior_varies) ||
+    !is.null(setup$unit_elems) || ncol(setup$nodes) != 1 || is.matrix(setup$log_prior_nodes) || is.null(setup$log_prior_nodes)) {
+    code_stop("ECM code needs one quadrature() variable with a fixed normal prior")
+  }
+  est <- setup$params
+  blocks <- plan[est]
+  data_names <- ls(cm$input_env)
+  reserved <- c(code_reserved, "nodes", "log_w", "W", "q", "w", "omega", "joint", "objective", "e_step", "pg_mean", "max_iter", "tol",
+    "top", "log_marginal", "old", "new", "eta", "state", "x")
+  clash <- intersect(reserved, c(cm$est_vars, data_names))
+  if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
+  used_data <- character()
+  note <- function(e, par = FALSE) {
+    used_data <<- union(used_data, intersect(all.vars(e), data_names))
+    if (par) code_par(e) else code_text(e)
+  }
+  n_person <- length(cm$values[[latent]])
+  Q <- nrow(setup$nodes)
+  # 積分變數換成第 q 個節點；回傳式子與每列是哪個人
+  at_node <- function(k, e) {
+    who <- NULL
+    walk <- function(e) {
+      if (is.name(e) && as.character(e) == latent) code_stop("`%s` is read without an index", latent)
+      if (!is.call(e)) return(e)
+      if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == latent) {
+        if (length(e) != 3) code_stop("`%s` is read with more than one index", latent)
+        who <<- c(who, list(e[[3]]))
+        return(quote(nodes[q]))
+      }
+      for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- walk(e[[i]])
+      e
+    }
+    out <- walk(code_strip(cm, k, e))
+    if (length(unique(vapply(who, deparse1, ""))) > 1) code_stop("a row of `%s` reads two elements of `%s`", cm$ir$decls[[k]]$target, latent)
+    list(expr = out, who = if (length(who) > 0) who[[1]])
+  }
+  person_of <- function(k) {
+    d <- cm$ir$decls[[k]]
+    who <- NULL
+    for (e in c(jaba.ir::ir_dist_args(d), list(cm$families[[k]]$eta))) {
+      if (is.null(e)) next
+      r <- at_node(k, e)
+      if (!is.null(r$who)) who <- r$who
+    }
+    elem <- latent_elem(setup, k)
+    got <- tryCatch(rep_len(as.integer(eval(who, cm$values, baseenv())), length(elem)), error = function(e) NULL)
+    if (is.null(who) || is.null(got) || anyNA(elem) || !identical(got, as.integer(elem))) {
+      code_stop("which element of `%s` a row of `%s` reads", latent, d$target)
+    }
+    who
+  }
+  target_text <- function(k) {
+    d <- cm$ir$decls[[k]]
+    if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(d$n_rows)) || length(cm$values[[d$target]]) != d$n_rows) {
+      code_stop("the rows of `%s` are not its elements in order", d$target)
+    }
+    used_data <<- union(used_data, intersect(d$target, data_names))
+    d$target
+  }
+  resp_text <- function(k) if (isTRUE(cm$families[[k]]$log_response)) sprintf("log(%s)", target_text(k)) else target_text(k)
+  on_latent <- function(k) k %in% setup$weighted_decls
+  fn <- character()
+  fline <- function(indent, ...) fn <<- c(fn, paste0(strrep(" ", indent), sprintf(...)))
+  # ---- E 步與目標函數 ----
+  fline(2, "# E step: the log-likelihood of every person at every node, then the posterior weights")
+  fline(2, "e_step <- function() {")
+  fline(4, "joint <- matrix(log_w, %d, %d, byrow = TRUE)", n_person, Q)
+  fline(4, "for (q in seq_len(%d)) {", Q)
+  for (ch in setup$latent_children) {
+    k <- ch$decl
+    fam <- cm$families[[k]]
+    y <- target_text(k)
+    who <- note(person_of(k))
+    if (fam$type == "logit") {
+      size <- code_strip(cm, k, fam$size)
+      fline(6, "eta <- %s", note(at_node(k, fam$eta)$expr))
+      choose <- if (identical(size, 1)) "" else sprintf("lchoose(%s, %s) + ", note(size), y)
+      fline(6, "joint[, q] <- joint[, q] + sum_by(%s%s * eta - %s * (pmax(eta, 0) + log1p(exp(-abs(eta)))), %s, %d)", choose, y,
+        note(size, TRUE), who, n_person)
+    } else if (fam$type == "probit") {
+      fline(6, "eta <- %s", note(at_node(k, fam$eta)$expr))
+      fline(6, "joint[, q] <- joint[, q] + sum_by(pnorm(ifelse(%s > 0.5, eta, -eta), log.p = TRUE), %s, %d)", y, who, n_person)
+    } else if (fam$type == "gauss") {
+      extra <- if (fam$log_response) sprintf(" - log(%s)", y) else ""
+      fline(6, "joint[, q] <- joint[, q] + sum_by(rep_len(dnorm(%s, %s, %s, log = TRUE)%s, %d), %s, %d)", resp_text(k),
+        note(at_node(k, fam$eta)$expr), note(at_node(k, fam$scale)$expr), extra, cm$ir$decls[[k]]$n_rows, who, n_person)
+    } else {
+      code_stop("the %s rows of `%s` in the E step", fam$type, y)
+    }
+  }
+  fline(4, "}")
+  fline(4, "top <- apply(joint, 1, max)")
+  fline(4, "log_marginal <- top + log(rowSums(exp(joint - top)))")
+  fline(4, "# the objective: marginal log-likelihood plus the log prior of the parameters")
+  fline(4, "objective <- sum(log_marginal)")
+  for (k in setup$other_decls) {
+    d <- cm$ir$decls[[k]]
+    fam <- cm$families[[k]]
+    a <- lapply(jaba.ir::ir_dist_args(d), \(e) note(code_strip(cm, k, e)))
+    x <- if (d$target %in% cm$est_vars) d$target else target_text(k)
+    dens <- switch(d$dist,
+      dnorm = sprintf("dnorm(%s, %s, %s, log = TRUE)", x, a$mean, a$sd),
+      dgamma = sprintf("dgamma(%s, shape = %s, scale = %s, log = TRUE)", x, a$shape, a$scale),
+      dinvgamma = sprintf("(dgamma(1 / %s, shape = %s, scale = %s, log = TRUE) - 2 * log(%s))", x, a$shape, a$rate, x),
+      code_stop("the density %s of `%s` in the objective", d$dist, d$target))
+    if (d$truncated) {
+      if (d$dist != "dnorm") code_stop("the truncated %s prior of `%s`", d$dist, d$target)
+      rhs <- as.list(d$rhs)
+      lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
+      up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
+      dens <- sprintf("%s - log(pnorm(%s, %s, %s) - pnorm(%s, %s, %s))", dens, note(up), a$mean, a$sd, note(lo), a$mean, a$sd)
+    }
+    fline(4, "objective <- objective + sum(rep_len(%s, %d))", dens, d$n_rows)
+  }
+  fline(4, "list(objective = objective, weights = exp(joint - log_marginal))")
+  fline(2, "}")
+  # ---- CM 步 ----
+  body <- character()
+  line <- function(indent, ...) body <<- c(body, paste0(strrep(" ", 4 + indent), sprintf(...)))
+  for (b in blocks) {
+    v <- b$var
+    n <- b$n_elem
+    k <- b$prior_decl
+    if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(n))) code_stop("the prior of `%s` does not cover its elements in order", v)
+    if (k %in% setup$weighted_decls) code_stop("the prior of `%s` reads `%s`", v, latent)
+    a <- lapply(jaba.ir::ir_dist_args(cm$ir$decls[[k]]), \(e) code_strip(cm, k, e))
+    if (b$update == "normal") {
+      if (length(b$mvn_children) > 0) code_stop("the normal block `%s` has a multi_normal child", v)
+      line(0, "# CM step for %s: maximize the expected complete-data log posterior, a quadratic in %s", v, v)
+      line(0, "prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), n)
+      line(0, "num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), n)
+      for (child in b$children) {
+        if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+        kc <- child$decl
+        fam <- cm$families[[kc]]
+        if (!fam$type %in% c("logit", "gauss")) code_stop("the %s rows of `%s` under the normal block `%s`", fam$type, child$target, v)
+        eta <- if (on_latent(kc)) at_node(kc, fam$eta)$expr else code_strip(cm, kc, fam$eta)
+        af <- code_affine(eta, v)
+        g <- if (!is.null(af)) code_group(cm, kc, v, af$index, child$elem)
+        if (is.null(af) || is.null(g)) code_stop("the linear predictor of `%s` as a function of `%s`", child$target, v)
+        y <- target_text(kc)
+        rows <- cm$ir$decls[[kc]]$n_rows
+        ind <- 0
+        w <- ""
+        if (on_latent(kc)) {
+          line(0, "for (q in seq_len(%d)) {", Q)
+          line(2, "w <- W[%s, q]", note(person_of(kc)))
+          ind <- 2
+          w <- "w * "
+        } else if (fam$type == "logit") {
+          code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
+        }
+        line(ind, "c1 <- %s", note(code_simplify(call("(", af$c1))))
+        line(ind, "c0 <- %s", note(af$c0))
+        x_row <- if (identical(g, 1)) v else sprintf("%s[%s]", v, note(g))
+        if (fam$type == "logit") {
+          size <- code_strip(cm, kc, fam$size)
+          line(ind, "omega <- pg_mean(%s, c0 + c1 * %s)   # the mean of the Polya-Gamma variable", note(size), x_row)
+          line(ind, "prec <- prec + sum_by(%somega * (c1 * c1), %s, %d)", w, note(g), n)
+          line(ind, "num <- num + sum_by(%sc1 * ((%s - %s / 2) - omega * c0), %s, %d)", w, y, note(size, TRUE), note(g), n)
+        } else {
+          sc <- if (on_latent(kc)) at_node(kc, fam$scale)$expr else code_strip(cm, kc, fam$scale)
+          s2 <- sprintf("%s^2", note(sc, TRUE))
+          line(ind, "prec <- prec + sum_by(rep_len(%s(c1 * c1) / %s, %d), %s, %d)", w, s2, rows, note(g), n)
+          line(ind, "num <- num + sum_by(rep_len(%sc1 * (%s - c0) / %s, %d), %s, %d)", w, resp_text(kc), s2, rows, note(g), n)
+        }
+        if (on_latent(kc)) line(0, "}")
+      }
+      line(0, "x <- pmin(pmax(num / prec, %s), %s)", code_text(b$support[1]), code_text(b$support[2]))
+      line(0, "%s[] <- ifelse(is.finite(x) & prec > 0, x, %s)", v, v)
+    } else if (b$update %in% c("gamma", "invgamma")) {
+      line(0, "# CM step for %s: the mode of its Gamma-shaped expected log posterior", v)
+      line(0, "shape <- rep_len(%s, %d)", note(a$shape), n)
+      line(0, "rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), n)
+      for (child in b$children) {
+        if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+        kc <- child$decl
+        fam <- cm$families[[kc]]
+        if (fam$type != "gauss") code_stop("the %s rows of `%s` under the %s block `%s`", fam$type, child$target, b$update, v)
+        sc <- code_strip(cm, kc, fam$scale)
+        index <- NULL
+        find <- function(e) {
+          if (!is.call(e)) return(invisible())
+          if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) index <<- as.list(e)[-(1:2)]
+          for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) find(e[[i]])
+        }
+        find(sc)
+        g <- code_group(cm, kc, v, index, child$elem)
+        if (is.null(g)) code_stop("the scale of `%s` as a function of `%s`", child$target, v)
+        one <- function(e) {
+          if (is.name(e) && as.character(e) == v) return(1)
+          if (!is.call(e)) return(e)
+          if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) return(1)
+          for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- one(e[[i]])
+          e
+        }
+        at1 <- one(sc)
+        c1 <- if (length(all.vars(at1)) == 0) code_text(1 / eval(at1, baseenv())^2) else sprintf("(1 / %s^2)", note(at1, TRUE))
+        rows <- cm$ir$decls[[kc]]$n_rows
+        eta <- if (on_latent(kc)) at_node(kc, fam$eta)$expr else code_strip(cm, kc, fam$eta)
+        ind <- 0
+        w <- "1"
+        if (on_latent(kc)) {
+          line(0, "for (q in seq_len(%d)) {", Q)
+          line(2, "w <- W[%s, q]", note(person_of(kc)))
+          ind <- 2
+          w <- "w"
+        }
+        line(ind, "resid <- rep_len(%s - %s, %d)", resp_text(kc), note(eta, TRUE), rows)
+        line(ind, "shape <- shape + sum_by(rep_len(%s / 2, %d), %s, %d)", w, rows, note(g), n)
+        line(ind, "rate <- rate + sum_by(%s * %s * resid^2 / 2, %s, %d)", w, c1, note(g), n)
+        if (on_latent(kc)) line(0, "}")
+      }
+      line(0, "x <- %s", if (b$update == "gamma") "(shape - 1) / rate" else "rate / (shape + 1)")
+      line(0, "%s[] <- ifelse(is.finite(x) & x > 0, x, %s)", v, v)
+    } else {
+      code_stop("the %s block `%s`", b$update, v)
+    }
+    for (fv in names(cm$fixed)) {
+      hit <- which(!is.na(cm$fixed[[fv]]))
+      if (length(hit) > 0) line(0, "%s[%s] <- %s", fv, code_text(hit), code_text(as.numeric(cm$fixed[[fv]][hit])))
+    }
+    body <- c(body, "")
+  }
+  num17 <- function(x) paste0("c(", paste(format(x, digits = 17), collapse = ", "), ")")
+  head <- c(
+    sprintf("# ECM algorithm written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond")),
+    sprintf("# %s is summed out on %d Gauss-Hermite nodes. One iteration: the E step gives every person's", latent, Q),
+    "# posterior weight on every node; then every parameter block takes one CM step with the weights held fixed.",
+    sprintf("%s <- function(data, max_iter = 1000, tol = 1e-6, init = list()) {", name),
+    "  # sum x by group g into a vector of length n",
+    "  sum_by <- function(x, g, n) {",
+    "    s <- rowsum(x, rep_len(g, length(x)))",
+    "    replace(numeric(n), as.integer(rownames(s)), s[, 1])",
+    "  }",
+    "  # the mean of a Polya-Gamma(size, eta) variable",
+    "  pg_mean <- function(size, eta) ifelse(abs(eta) < 1e-6, size / 4, size * tanh(eta / 2) / (2 * eta))",
+    sprintf("  # nodes of %s and the log of their prior weights", latent),
+    sprintf("  nodes <- %s", num17(setup$nodes[, 1])),
+    sprintf("  log_w <- %s", num17(setup$log_prior_nodes)))
+  starts <- character()
+  for (v in est) {
+    x <- cm$values[[v]]
+    start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
+    shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
+    starts <- c(starts, sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v))
+  }
+  c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values", starts, "", fn, "",
+    "  state <- e_step()", "  objective <- state$objective", "  for (it in seq_len(max_iter)) {", "    W <- state$weights", body,
+    "    new <- e_step()", "    objective <- c(objective, new$objective)", "    old <- state$objective", "    state <- new",
+    "    if (abs(new$objective - old) < tol) break", "  }",
+    sprintf("  list(values = list(%s), objective = objective, weights = state$weights, eap = as.vector(state$weights %%*%% nodes))",
+      paste(sprintf("%s = %s", est, est), collapse = ", ")),
+    "}")
+}

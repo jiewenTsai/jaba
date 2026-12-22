@@ -9,6 +9,10 @@
     .Call(`_jaba_cond_draw_tgauss`, prec, num, lower, upper)
 }
 
+.draw_tnorm <- function(mean, sd, lower, upper) {
+    .Call(`_jaba_cond_draw_tnorm`, mean, sd, lower, upper)
+}
+
 .draw_pg <- function(n, z) {
     .Call(`_jaba_cond_draw_pg`, n, z)
 }

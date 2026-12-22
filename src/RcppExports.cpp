@@ -37,6 +37,20 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// draw_tnorm
+arma::vec draw_tnorm(const arma::vec& mean, const arma::vec& sd, const arma::vec& lower, const arma::vec& upper);
+RcppExport SEXP _jaba_cond_draw_tnorm(SEXP meanSEXP, SEXP sdSEXP, SEXP lowerSEXP, SEXP upperSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type mean(meanSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type sd(sdSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type lower(lowerSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type upper(upperSEXP);
+    rcpp_result_gen = Rcpp::wrap(draw_tnorm(mean, sd, lower, upper));
+    return rcpp_result_gen;
+END_RCPP
+}
 // draw_pg
 arma::vec draw_pg(const arma::vec& n, const arma::vec& z);
 RcppExport SEXP _jaba_cond_draw_pg(SEXP nSEXP, SEXP zSEXP) {
@@ -366,6 +380,7 @@ END_RCPP
 static const R_CallMethodDef CallEntries[] = {
     {"_jaba_cond_draw_gauss", (DL_FUNC) &_jaba_cond_draw_gauss, 2},
     {"_jaba_cond_draw_tgauss", (DL_FUNC) &_jaba_cond_draw_tgauss, 4},
+    {"_jaba_cond_draw_tnorm", (DL_FUNC) &_jaba_cond_draw_tnorm, 4},
     {"_jaba_cond_draw_pg", (DL_FUNC) &_jaba_cond_draw_pg, 2},
     {"_jaba_cond_draw_probit_z", (DL_FUNC) &_jaba_cond_draw_probit_z, 2},
     {"_jaba_cond_draw_invgamma", (DL_FUNC) &_jaba_cond_draw_invgamma, 2},
