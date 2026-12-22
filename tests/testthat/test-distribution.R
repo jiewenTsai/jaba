@@ -1,7 +1,6 @@
 # cond_distribution()：使用者登記的分配
 
-skip_if(is.null(tryCatch(get("dsl_dists", asNamespace("jaba.ir")), error = function(e) NULL)) ||
-  !is.function(get("dsl_dists", asNamespace("jaba.ir"))), "jaba.ir without custom distributions")
+skip_if(!exists("dsl_dist_table", asNamespace("jaba.ir")), "jaba.ir without custom distributions")
 
 register_test_dists <- function() {
   cond_distribution("t_gumbel", c("mu", "beta"),
