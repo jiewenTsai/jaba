@@ -315,6 +315,12 @@ code_free <- function(s) {
 cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, name = NULL, n_nodes = NULL) {
   method <- match.arg(method)
   g <- NULL
+  rules <- NULL
+  if (inherits(cm, "jaba_cond_rules")) {
+    rules <- cm
+    cm <- rules$graph
+    method <- if (any(rules$nodes$act == "sum out")) "ecm" else "gibbs"
+  }
   if (inherits(cm, "jaba_cond_messages")) {
     g <- cm
     cm <- g$cm
@@ -331,6 +337,10 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   est <- cm$est_vars
   data_names <- ls(cm$input_env)
   msg_of <- code_lookup(cm, g)
+  # 規則（cond_rules()）：節點是抽樣還是取眾數，擴充變數是抽樣還是取平均。沒有規則就是 Gibbs
+  act_of <- function(v) if (is.null(rules)) "draw" else rules$nodes$act[match(v, rules$nodes$node)]
+  aug_mean <- identical(act_of("(augment)"), "mean")
+  all_mode <- !is.null(rules) && all(rules$nodes$act %in% c("mode", "mean"))
   custom <- g$custom$gibbs %||% list()
   added <- Filter(\(a) !is.null(a$gibbs), g$added %||% list())
   clash <- intersect(code_reserved, c(est, data_names, names(added)))
@@ -363,10 +373,26 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     eta <- note(code_strip(cm, k, fam$eta))
     if (fam$type == "logit") {
       line("# %s | rest ~ Polya-Gamma(size, eta), one for every row of %s", aug_name(k), y)
-      line("%s <- cond_draw_pg(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
+      if (aug_mean) {
+        body <- body[-length(body)]
+        line("# rule: %s is replaced by its mean given the rest, E[Polya-Gamma(size, eta)]", aug_name(k))
+        line("%s <- pg_mean(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
+      } else {
+        line("%s <- cond_draw_pg(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
+      }
     } else if (fam$type == "probit") {
       line("# %s | rest ~ N(eta, 1), positive when %s is 1 and negative when it is 0", aug_name(k), y)
-      line("%s <- cond_draw_tnorm(%s, 1, ifelse(%s > 0.5, 0, -Inf), ifelse(%s > 0.5, Inf, 0))", aug_name(k), eta, y, y)
+      if (aug_mean) {
+        body <- body[-length(body)]
+        line("# rule: %s is replaced by its mean given the rest, the mean of N(eta, 1) cut at 0", aug_name(k))
+        line("%s <- local({", aug_name(k))
+        line("  eta <- %s", eta)
+        line("  side <- ifelse(%s > 0.5, 1, -1)", y)
+        line("  eta + side * exp(dnorm(eta, log = TRUE) - pnorm(side * eta, log.p = TRUE))")
+        line("})")
+      } else {
+        line("%s <- cond_draw_tnorm(%s, 1, ifelse(%s > 0.5, 0, -Inf), ifelse(%s > 0.5, Inf, 0))", aug_name(k), eta, y, y)
+      }
     } else {
       code_stop("the asymmetric Laplace rows of `%s`", y)
     }
@@ -469,6 +495,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       mh_body <- c(mh_body, paste0("    ", code_custom(v, custom[[v]], own_step)))
       next
     }
+    if (act_of(v) == "mode") code_stop("the mode of `%s`: its messages have no closed form (write the step with change_node())", v)
     own_names <- c(sprintf("%s_new", v), sprintf("mh_%s", v), sprintf("log_target_%s", v), sprintf("unit_%s", v), sprintf("pos_%s", v))
     if (any(own_names %in% c(est, data_names))) code_stop("a name like `%s_new` is used by the generated code", v)
     if (!is.null(b$free)) code_stop("the mh block `%s` has fixed elements", v)
@@ -608,7 +635,15 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       rhs <- as.list(d$rhs)
       lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
       up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
-      line("%s[] <- cond_draw_tnorm(num / prec, 1 / sqrt(prec), %s, %s)", v, note(lo), note(up))
+      if (act_of(v) == "mode") {
+        line("# rule: %s takes the mode of the product of its messages, inside its bounds", v)
+        line("%s[] <- pmin(pmax(num / prec, %s), %s)", v, note(lo), note(up))
+      } else {
+        line("%s[] <- cond_draw_tnorm(num / prec, 1 / sqrt(prec), %s, %s)", v, note(lo), note(up))
+      }
+    } else if (act_of(v) == "mode") {
+      line("# rule: %s takes the mode of the product of its messages", v)
+      line("%s[] <- num / prec", v)
     } else {
       line("%s[] <- num / prec + rnorm(%d) / sqrt(prec)", v, b$n_elem)
     }
@@ -636,7 +671,12 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       line("%s", code_edge_label(m))
       for (l in code_render(m, note, y, if (cm$families[[m$decl]]$log_response) sprintf("log(%s)", y) else y)) line("%s", l)
     }
-    line("%s[] <- %srgamma(%d, shape = shape, rate = rate)", v, if (b$update == "gamma") "" else "1 / ", b$n_elem)
+    if (act_of(v) == "mode") {
+      line("# rule: %s takes the mode of the product of its messages", v)
+      line("%s[] <- %s", v, if (b$update == "gamma") "(shape - 1) / rate" else "rate / (shape + 1)")
+    } else {
+      line("%s[] <- %srgamma(%d, shape = shape, rate = rate)", v, if (b$update == "gamma") "" else "1 / ", b$n_elem)
+    }
     blank()
   }
   other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma", "mh"), plan)
@@ -683,6 +723,15 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     "    m$batch_tries[ready] <- 0",
     "    m",
     "  }")
+  if (aug_mean) head <- c(head,
+    "  # the mean of a Polya-Gamma(size, eta) variable",
+    "  pg_mean <- function(size, eta) ifelse(abs(eta) < 1e-6, size / 4, size * tanh(eta / 2) / (2 * eta))")
+  if (!is.null(rules) && (all_mode || length(rules$changed) > 0)) head[2] <- if (all_mode) {
+    "# Rules from cond_rules(): every node takes the mode of the product of its messages (no draws)."
+  } else {
+    sprintf("# Rules from cond_rules(): %s.", paste(sprintf("%s = %s", rules$nodes$node, rules$nodes$act), collapse = ", "))
+  }
+  if (all_mode) head[1] <- sprintf("# Mode finder (EM) written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond"))
   if ("logit" %in% helpers) head <- c(head,
     "  # log density of a binomial row with log-odds eta",
     "  logit_loglik <- function(y, size, eta) lchoose(size, y) + y * eta - size * (pmax(eta, 0) + log1p(exp(-abs(eta))))")
@@ -1161,5 +1210,93 @@ print.jaba_cond_messages <- function(x, ...) {
   print(if (any(x$nodes$own_step != "")) x$nodes else x$nodes[names(x$nodes) != "own_step"], row.names = FALSE, right = FALSE)
   cat("\nedges (for gamma messages c1 is the row scale at 1 and c0 the row mean)\n")
   print(if (any(x$edges$changed != "")) x$edges else x$edges[names(x$edges) != "changed"], row.names = FALSE, right = FALSE)
+  invisible(x)
+}
+
+
+#' The rules of an algorithm on the graph
+#'
+#' An algorithm is one rule per node of the graph from [cond_messages()]:
+#' what the node does with the product of the messages it receives.
+#' * `draw`: draw from it (`metropolis` when the messages have no closed form);
+#' * `mode`: take its mode;
+#' * `sum out`: put the node on a grid and weight every grid point by it. The
+#'   other nodes then receive their messages averaged over the grid.
+#'
+#' The node `(augment)` stands for the augmentation variables (Pólya–Gamma,
+#' latent probit response): `draw` them, or replace them by their `mean`.
+#'
+#' Three sets of rules are built in:
+#' * `"gibbs"`: every node draws. The Gibbs sampler.
+#' * `"em"`: augmentation at its mean, every node takes the mode. EM for the
+#'   joint posterior mode of all nodes.
+#' * `"ecm"`: the `quadrature()` node is summed out, every other node takes
+#'   the mode. ECM for the marginal posterior mode.
+#'
+#' `set_rule()` changes the rule of one node, for example a sampler in which
+#' one block is held at its conditional mode. [cond_code()] writes the
+#' program the rules describe. With `"gibbs"` and `"ecm"` it is the program
+#' `cond_code(g, "gibbs")` and `cond_code(g, "ecm")` write.
+#'
+#' A program without a summed-out node has the shape of the sampler: it runs
+#' `n_burn + n_iter` sweeps and returns the values after each of the last
+#' `n_iter` in `draws`. When every rule is `mode` that is the path of the
+#' iterations, not a sample. The rules of a set with a summed-out node cannot
+#' be changed yet. Changed rules are not checked: a mix of `draw` and `mode`
+#' is a valid program but need not be a sampler of the posterior.
+#'
+#' @param g A graph from [cond_messages()].
+#' @param method The built-in set of rules to start from.
+#' @param r Rules from `cond_rules()`.
+#' @param node A node, or `"(augment)"`.
+#' @param act `"draw"` or `"mode"`; for `"(augment)"`, `"draw"` or `"mean"`.
+#' @return An object of class `jaba_cond_rules`.
+#' @export
+cond_rules <- function(g, method = c("gibbs", "em", "ecm")) {
+  if (inherits(g, "jaba_cond")) g <- cond_messages(g)
+  stopifnot(inherits(g, "jaba_cond_messages"))
+  method <- match.arg(method)
+  plan <- g$plan
+  nodes <- names(plan)
+  closed <- vapply(plan, \(b) b$update %in% c("normal", "gamma", "invgamma"), logical(1))
+  latent <- g$cm$latent$quadrature
+  has_aug <- length(augmented_decls(plan)) > 0
+  if (method == "gibbs") {
+    tab <- data.frame(node = nodes, messages = "at the current draws", act = ifelse(closed, "draw", "metropolis"))
+    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at the current draws", act = "draw"), tab)
+  } else if (method == "em") {
+    tab <- data.frame(node = nodes, messages = "at the current values", act = "mode")
+    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at the current values", act = "mean"), tab)
+  } else {
+    if (is.null(latent)) stop("jaba.cond: the \"ecm\" rules need a quadrature() variable to sum out", call. = FALSE)
+    tab <- data.frame(node = nodes, messages = ifelse(nodes %in% latent, "at every grid point", "averaged over the grid"),
+      act = ifelse(nodes %in% latent, "sum out", "mode"))
+    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at every grid point", act = "mean"), tab)
+  }
+  rownames(tab) <- NULL
+  structure(list(graph = g, method = method, nodes = tab, changed = character()), class = "jaba_cond_rules")
+}
+
+#' @rdname cond_rules
+#' @export
+set_rule <- function(r, node, act) {
+  stopifnot(inherits(r, "jaba_cond_rules"))
+  i <- match(node, r$nodes$node)
+  if (is.na(i)) stop(sprintf("jaba.cond: there is no node `%s`", node), call. = FALSE)
+  if (any(r$nodes$act == "sum out")) stop("jaba.cond: rules with a summed-out node cannot be changed yet", call. = FALSE)
+  ok <- if (node == "(augment)") c("draw", "mean") else c("draw", "mode")
+  if (!act %in% ok) stop(sprintf("jaba.cond: the rule of `%s` is one of: %s", node, paste(ok, collapse = ", ")), call. = FALSE)
+  if (node != "(augment)" && act == "draw" && !r$graph$plan[[node]]$update %in% c("normal", "gamma", "invgamma")) act <- "metropolis"
+  r$nodes$act[i] <- act
+  r$nodes$messages <- if (any(r$nodes$act %in% c("draw", "metropolis"))) "at the current draws" else "at the current values"
+  r$changed <- union(r$changed, node)
+  r
+}
+
+#' @export
+print.jaba_cond_rules <- function(x, ...) {
+  cat(sprintf("jaba.cond rules (%s%s): what each node does with the product of its messages\n", x$method,
+    if (length(x$changed) > 0) sprintf(", changed: %s", paste(x$changed, collapse = ", ")) else ""))
+  print(x$nodes, row.names = FALSE, right = FALSE)
   invisible(x)
 }

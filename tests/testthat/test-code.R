@@ -193,3 +193,61 @@ test_that("change_node() replaces a node's update and add_node() adds a node", {
   expect_error(change_node(g, "b", gibbs = "b <- ("), "does not parse")
   expect_error(add_node(g, "theta", start = 0, gibbs = "theta <- 0"), "already used")
 })
+
+# ---- 規則 ----
+
+test_that("the built-in rules give the built-in programs", {
+  d <- sim_2pl(N = 60, J = 5)
+  for (model in list(model_2pl, model_prec)) {
+    g <- cond_messages(cond_model(model, d))
+    expect_identical(cond_code(cond_rules(g, "gibbs")), cond_code(g, "gibbs"))
+  }
+  g <- cond_messages(cond_model(model_2pl, d))
+  r <- cond_rules(g, "ecm")
+  expect_identical(r$nodes$act[r$nodes$node == "theta"], "sum out")
+  expect_identical(cond_code(r), cond_code(g, "ecm"))
+  expect_output(print(r), "sum out")
+  expect_error(set_rule(r, "b", "draw"), "cannot be changed yet")
+  expect_error(cond_rules(cond_model(model_rt, d), "ecm"), "quadrature")
+})
+
+model_probit_rasch <- jaba.ir::jaba_model({
+  b ~ normal(0, 1.5, dim = J)
+  theta ~ normal(0, 1, dim = N)
+  y ~ bernoulli(probit = theta[person] - b[item], observed = TRUE)
+})
+
+test_that("the \"em\" rules (augmentation at its mean, every node at its mode) find the joint mode cond_ecm() finds", {
+  d <- sim_2pl(N = 60, J = 5)
+  models <- list(model_rt, model_prec, model_probit_rasch)
+  if (has_inv_gamma) models <- c(models, list(model_var))
+  for (model in models) {
+    cm <- cond_model(model, d)
+    r <- cond_rules(cm, "em")
+    expect_true(all(r$nodes$act %in% c("mode", "mean")))
+    code <- cond_code(r)
+    expect_false(any(grepl("rnorm|rgamma|cond_draw_pg\\(|cond_draw_tnorm\\(", code[-(1:8)])))
+    out <- run_code(code)(d, n_iter = 1, n_burn = 3000)
+    ref <- cond_ecm(cm, prior = "map", tol = 1e-12, max_iter = 5000)
+    expect_equal(out$values, ref$values[names(out$values)], tolerance = 1e-6)
+  }
+})
+
+test_that("set_rule() changes what one node does", {
+  d <- sim_2pl(N = 60, J = 5)
+  cm <- cond_model(model_rt, d)
+  r <- set_rule(cond_rules(cm, "gibbs"), "b", "mode")
+  expect_identical(r$nodes$act[r$nodes$node == "b"], "mode")
+  code <- cond_code(r)
+  expect_true(any(grepl("b[] <- num / prec", code, fixed = TRUE) & !grepl("rnorm", code)))
+  expect_true(any(grepl("beta[] <- num / prec + rnorm(5) / sqrt(prec)", code, fixed = TRUE)))
+  set.seed(2)
+  out <- run_code(code)(d, n_iter = 50, n_burn = 50)
+  expect_true(all(is.finite(out$draws)))
+  # 全部改成眾數、擴充變數取平均，就是 "em" 的規則
+  for (v in c("b", "beta", "theta", "tau")) r <- set_rule(r, v, "mode")
+  r <- set_rule(r, "(augment)", "mean")
+  expect_identical(cond_code(r)[-(1:2)], cond_code(cond_rules(cm, "em"))[-(1:2)])
+  expect_error(set_rule(r, "b", "sum out"), "draw, mode")
+  expect_error(cond_code(set_rule(cond_rules(cond_model(model_probit_ln, d), "gibbs"), "a", "mode")), "no closed form")
+})
