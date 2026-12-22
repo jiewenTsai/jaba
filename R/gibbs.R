@@ -19,9 +19,9 @@
 #' kernel, because the augmentation variables are drawn after the MH step and
 #' do not enter it. So the sweep leaves the posterior invariant.
 #'
-#' MH steps are random walks on an unconstrained scale (log or logit of the
-#' prior support), with the Jacobian. During burn-in the step size of each
-#' element is tuned toward an acceptance rate of 0.44 every 50 sweeps.
+#' MH steps work on an unconstrained scale (log or logit of the prior
+#' support), with the Jacobian; see `mh` for the proposals. During burn-in the
+#' random walk step of each element is tuned toward an acceptance rate of 0.44.
 #'
 #' @param cm A `jaba_cond` object.
 #' @param plan A plan from [cond_plan()].
@@ -36,37 +36,41 @@
 #'   [cond_threads()]). Both are reproducible with `set.seed()`; `"stream"`
 #'   gives the same draws whatever the number of threads, but not the same
 #'   draws as `"r"`.
-#' @param adapt_joint Adaptive Metropolis for blocks whose units have several
-#'   elements (the steps or cutpoints of an item, a two-dimensional
-#'   person). During the second quarter of burn-in the sampler records each
-#'   unit's elements on the unconstrained scale. From the middle of burn-in on
-#'   it proposes all elements of a unit together from a normal with that
-#'   unit's sample covariance (Haario, Saksman & Tamminen, 2001), and tunes one
-#'   scale per unit toward an acceptance rate of 0.234 until burn-in ends.
-#'   After burn-in the proposal is fixed, so the kept draws come from a fixed
-#'   MH kernel that leaves the posterior invariant. A joint move costs two
-#'   evaluations of the unit targets, against two per element. Off by
-#'   default: on PCM, GPCM, GRM and TPPCM (N = 1000, J = 8) it halves the
-#'   time per sweep but lowers the effective sample size per element about
-#'   as much, because the covariance is learned along the chain, where the
-#'   person values move too, while each step targets the conditional given
-#'   them. On NRM it doubles the effective sample size per second.
+#' @param mh `"newton"` proposes all elements of a unit together (an item's
+#'   slope and cutpoints, a person's value), also across blocks that share the
+#'   same units, from `N(u + P^-1 g(u), P^-1)` on the unconstrained scale,
+#'   where `g` is a finite-difference gradient of the unit's log conditional
+#'   and `P` its negative Hessian, learned during burn-in and fixed after it.
+#'   Every fifth sweep uses the random walk instead, so a unit whose
+#'   conditional is far from normal cannot get stuck. `"rw"` uses the random
+#'   walk, one element at a time, in every sweep. Burn-in shorter than 200
+#'   sweeps always means `"rw"`.
+#' @param moves Add group moves (Liu & Sabatti, 2000) at the end of each sweep: a
+#'   shift or a rescaling of a whole vector such as `theta`, with the
+#'   change of the other parameters that leaves the likelihood unchanged
+#'   (`theta + d` with `cutpoints + a * d`; `theta * k` with `a / k`;
+#'   `speed + d * theta` with `rho - d`). The sampler finds these by a
+#'   numerical check of the likelihood, and draws the size of the move by
+#'   slice sampling, so only the priors are evaluated.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("r", "stream"),
-                       adapt_joint = FALSE) {
+                       mh = c("newton", "rw"), moves = TRUE) {
   rng <- match.arg(rng)
+  mh <- match.arg(mh)
   old <- options(jaba.cond.rng = rng)
   on.exit(options(old), add = TRUE)
   state <- gibbs_state(cm, plan, init)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(init[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
-  state$n_burn <- if (adapt_joint) n_burn else 0
+  if (moves) state$moves <- keep_seed(group_moves(cm, plan))
+  if (mh == "newton" && n_burn >= 200) state$groups <- mh_groups(cm, plan)
   for (it in seq_len(n_burn + n_iter)) {
     state$it <- it
     state <- gibbs_sweep(cm, plan, state)
+    if (it <= n_burn) state <- newton_learn(cm, state, it, n_burn)
     if (it <= n_burn && it %% 50 == 0) state <- adapt_steps(state)
     if (it > n_burn) draws[it - n_burn, ] <- unlist(state$values[monitor], use.names = FALSE)
   }
@@ -88,7 +92,7 @@ gibbs_state <- function(cm, plan, values) {
   steps <- lapply(n, \(k) rep(0.5, k))
   zeros <- lapply(n, \(k) numeric(k))
   list(values = values, step = steps, accepted = zeros, tries = zeros,
-    batch_accepted = zeros, batch_tries = zeros, am = list())
+    batch_accepted = zeros, batch_tries = zeros)
 }
 
 #' @rdname cond_gibbs
@@ -105,7 +109,12 @@ gibbs_sweep <- function(cm, plan, state) {
       beta = beta_draw(cm, b, state$values),
       state$values)
   }
+  # 每 5 次掃描有一次改用隨機漫步（固定的排程，不看狀態，所以不影響不變分配）
+  newton <- if ((state$it %||% 1) %% 5 == 0) list() else Filter(\(g) !is.null(g$L), state$groups)
+  for (g in newton) state <- newton_step(cm, g, state)
+  done <- unlist(lapply(newton, `[[`, "vars"))
   for (b in plan) {
+    if (b$var %in% done) next
     if (b$update == "mh") state <- mh_step(cm, b, state)
     if (b$update == "mvnormal" && isFALSE(b$conjugate)) state <- mh_unit_step(cm, b, state)
     if (b$update == "cml") state <- cml_step(cm, b, state)
@@ -120,6 +129,7 @@ gibbs_sweep <- function(cm, plan, state) {
     if (b$update %in% c("gamma", "invgamma")) state$values <- gamma_draw(cm, b, state$values)
     if (b$update %in% c("invwishart", "wishart")) state$values <- mat_draw(cm, b, state$values)
   }
+  for (m in state$moves) state$values <- move_draw(cm, plan, m, state$values)
   state
 }
 
@@ -185,7 +195,7 @@ gamma_logq <- function(b, part, x) {
 augmented_decls <- function(plan) {
   kids <- unlist(lapply(plan, \(b) {
     if (!b$update %in% c("normal", "lasso", "mvnormal") || isFALSE(b$conjugate)) return(NULL)
-    vapply(Filter(\(ch) ch$type %in% c("logit", "probit"), b$children), `[[`, integer(1), "decl")
+    vapply(Filter(\(ch) ch$type %in% c("logit", "probit", "ald"), b$children), `[[`, integer(1), "decl")
   }))
   sort(unique(kids))
 }
@@ -202,10 +212,28 @@ augment <- function(cm, plan, values) {
       return(.draw_pg(size, eta))
     }
     y <- decl_target(cm, k, values)
+    if (fam$type == "ald") return(ald_draw_v(y - eta, ald_terms(cm, k, values)))
     if (stream) return(.draw_aug_stream(1L, dbl(y), eta, stream_seed(), stream_seed()))
     .draw_probit_z(y, eta)
   })
   stats::setNames(out, as.character(decls))
+}
+
+# ALD(mu, sigma, tau) = mu + shift v + sqrt(k2 sigma v) z，v ~ Exp(平均 sigma)，z ~ N(0, 1)，
+# shift = (1 - 2 tau) / (tau (1 - tau))，k2 = 2 / (tau (1 - tau))（Kozumi & Kobayashi, 2011）
+ald_terms <- function(cm, k, values) {
+  fam <- cm$families[[k]]
+  n <- cm$ir$decls[[k]]$n_rows
+  tau <- rep_len(eval_decl(cm, k, fam$tau, values), n)
+  list(sigma = rep_len(eval_decl(cm, k, fam$scale, values), n),
+    shift = (1 - 2 * tau) / (tau * (1 - tau)), k2 = 2 / (tau * (1 - tau)))
+}
+
+# 給定殘差 r，1 / v ~ 逆高斯(平均 sqrt(g / d), shape = g)，d = r^2 / (k2 sigma)，g = 2 / sigma + shift^2 / (k2 sigma)
+ald_draw_v <- function(r, a) {
+  g <- 2 / a$sigma + a$shift^2 / (a$k2 * a$sigma)
+  d <- pmax(abs(r), 1e-10 * a$sigma)^2 / (a$k2 * a$sigma)
+  1 / as.vector(.draw_invgauss(sqrt(g / d), g))
 }
 
 # ---- 常態區塊 -----------------------------------------------------------------
@@ -229,6 +257,13 @@ child_normal_part <- function(cm, b, child, values, aug_k, weight = 1) {
     z <- aug_k[rows]
     prec_row <- w * coef$c1^2
     num_row <- w * coef$c1 * (z - coef$c0)
+  } else if (fam$type == "ald") {
+    a <- ald_terms(cm, child$decl, values)
+    v <- aug_k[rows]
+    s2 <- (a$k2 * a$sigma)[rows] * v
+    resp <- decl_target(cm, child$decl, values)[rows] - a$shift[rows] * v
+    prec_row <- w * coef$c1^2 / s2
+    num_row <- w * coef$c1 * (resp - coef$c0) / s2
   } else {
     resp <- decl_target(cm, child$decl, values)[rows]
     if (fam$log_response) resp <- log(resp)
@@ -399,13 +434,15 @@ mh_step <- function(cm, b, state) {
   state
 }
 
-# 每 50 次掃描調一次步長：接受率高於 0.44 就放大，低於就縮小
+# 每 50 次掃描調一次步長：接受率高於 0.44 就放大，低於就縮小。
+# 提議不到 20 次的元素先累積（Newton 提議開始後，隨機漫步只佔五分之一）
 adapt_steps <- function(state) {
   for (v in names(state$step)) {
-    rate <- state$batch_accepted[[v]] / pmax(state$batch_tries[[v]], 1)
-    state$step[[v]] <- state$step[[v]] * exp(rate - 0.44)
-    state$batch_accepted[[v]][] <- 0
-    state$batch_tries[[v]][] <- 0
+    ready <- state$batch_tries[[v]] >= 20
+    rate <- state$batch_accepted[[v]][ready] / state$batch_tries[[v]][ready]
+    state$step[[v]][ready] <- state$step[[v]][ready] * exp(rate - 0.44)
+    state$batch_accepted[[v]][ready] <- 0
+    state$batch_tries[[v]][ready] <- 0
   }
   state
 }
@@ -413,10 +450,9 @@ adapt_steps <- function(state) {
 
 # 單位區塊的 MH：每次只提議每個單位的第 h 個元素，依單位的目標比接受。
 # 單位的目標只看自己的元素，所以拒絕的單位沿用舊目標、接受的單位換成新目標，
-# 下一個位置不必重算目前的目標。燒入期中段以後改成整個單位一起提議（mh_unit_joint()）
+# 下一個位置不必重算目前的目標
 mh_unit_step <- function(cm, b, state) {
   v <- b$var
-  if (!is.null(state$am[[v]]$groups)) return(mh_unit_joint(cm, b, state))
   cur <- NULL
   for (h in seq_len(max(b$pos))) {
     sel <- b$pos == h & (b$free %||% TRUE)
@@ -442,92 +478,5 @@ mh_unit_step <- function(cm, b, state) {
     state$batch_accepted[[v]] <- state$batch_accepted[[v]] + accept
     state$batch_tries[[v]] <- state$batch_tries[[v]] + sel
   }
-  am_collect(b, state)
-}
-
-# ---- 適應式 Metropolis（Haario et al., 2001）-----------------------------------------------
-# 燒入期第二個四分之一記錄無界尺度上的值；到燒入期一半時估每個單位的共變異數。
-# 單位依元素個數 d 分組，提議 z = scale * L e 對整組向量化（L 是共變異數的 Cholesky）
-
-am_collect <- function(b, state) {
-  n_burn <- state$n_burn %||% 0
-  it <- state$it %||% 0
-  if (max(b$pos) < 2 || n_burn < 200 || it > n_burn %/% 2) return(state)
-  v <- b$var
-  if (it > n_burn %/% 4) {
-    u <- as.vector(to_free(state$values[[v]], b$support))
-    state$am[[v]]$samples <- rbind(state$am[[v]]$samples, u, deparse.level = 0)
-  }
-  if (it == n_burn %/% 2) state$am[[v]] <- am_setup(b, state$am[[v]]$samples)
-  state
-}
-
-am_setup <- function(b, X) {
-  free <- b$free %||% rep(TRUE, b$n_elem)
-  Xc <- sweep(X, 2, colMeans(X))
-  n_s <- nrow(X)
-  # 每個單位的自由元素，依位置排
-  idx <- split(which(free), b$unit[free])
-  idx <- lapply(idx, \(i) i[order(b$pos[i])])
-  units <- as.integer(names(idx))
-  d <- lengths(idx)
-  groups <- lapply(sort(unique(d)), \(dd) {
-    sel <- which(d == dd)
-    I <- matrix(unlist(idx[sel]), ncol = dd, byrow = TRUE)
-    L <- array(0, c(length(sel), dd, dd))
-    for (j in seq_along(sel)) {
-      C <- crossprod(Xc[, I[j, ], drop = FALSE]) / (n_s - 1)
-      C <- C + diag(pmax(diag(C), 1e-8) * 1e-3 + 1e-10, dd)
-      R <- tryCatch(chol(C), error = function(e) diag(sqrt(diag(C)), dd))
-      L[j, , ] <- t(R)
-    }
-    list(units = units[sel], idx = I, L = L, d = dd, scale = rep(2.38 / sqrt(dd), length(sel)),
-      acc = numeric(length(sel)), tries = 0)
-  })
-  list(groups = groups)
-}
-
-mh_unit_joint <- function(cm, b, state) {
-  v <- b$var
-  am <- state$am[[v]]
-  values <- state$values
-  u <- to_free(values[[v]], b$support)
-  u_new <- u
-  sel <- logical(length(u))
-  for (g in am$groups) {
-    e <- matrix(stats::rnorm(length(g$units) * g$d), ncol = g$d)
-    for (r in seq_len(g$d)) {
-      z <- numeric(length(g$units))
-      for (cc in seq_len(r)) z <- z + g$L[, r, cc] * e[, cc]
-      u_new[g$idx[, r]] <- u[g$idx[, r]] + g$scale * z
-      sel[g$idx[, r]] <- TRUE
-    }
-  }
-  values_new <- values
-  values_new[[v]][] <- from_free(u_new, b$support)
-  jac <- sum_by(log_jacobian(u_new[sel], b$support) - log_jacobian(u[sel], b$support), b$unit[sel], b$n_unit)
-  log_ratio <- unit_logtarget(cm, b, values_new) - unit_logtarget(cm, b, values) + jac
-  accept_unit <- log(stats::runif(b$n_unit)) < log_ratio
-  accept_unit[is.na(accept_unit)] <- FALSE
-  accept <- sel & accept_unit[b$unit]
-  values[[v]][accept] <- values_new[[v]][accept]
-  state$values <- values
-  state$accepted[[v]] <- state$accepted[[v]] + accept
-  state$tries[[v]] <- state$tries[[v]] + sel
-  # 燒入期剩下的部分：每 50 次掃描依各單位的接受率調 scale（目標 0.234），燒入期後固定
-  adapting <- (state$it %||% Inf) <= (state$n_burn %||% 0)
-  for (k in seq_along(am$groups)) {
-    g <- am$groups[[k]]
-    if (!adapting) break
-    g$acc <- g$acc + accept_unit[g$units]
-    g$tries <- g$tries + 1
-    if (g$tries >= 50) {
-      g$scale <- g$scale * exp(g$acc / g$tries - 0.234)
-      g$acc[] <- 0
-      g$tries <- 0
-    }
-    am$groups[[k]] <- g
-  }
-  state$am[[v]] <- am
   state
 }

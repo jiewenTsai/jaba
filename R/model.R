@@ -167,20 +167,25 @@ eval_decl <- function(cm, k, expr, values) {
 # 多維索引 x[i, j] 在向量化求值時要逐列配對：改寫成 x[cbind(i, j)]。
 # 有切片（不含迴圈變數的範圍，例如 alpha[person[i], 1:3]）時改寫成 .jc_slice()，
 # 每一列取整段，得到「列數 × 切片長度」的矩陣。sum()、prod() 這類化簡函數的引數含切片時，
-# 改成逐列化簡（DINA 的 prod(alpha[person[i], ]^Q[item[i], ])）
-matrix_index <- function(e, idx = character()) {
+# 改成逐列化簡（DINA 的 prod(alpha[person[i], ]^Q[item[i], ])）。
+# 向量的切片 g[1:L] 和逐列的量相乘時，R 會沿著列循環，每列配到錯的元素。所以式子裡有迴圈變數時
+# 改寫成 .jc_rows()：每一列都是整段 g[1:L]（row 是迴圈變數，用來取列數）
+matrix_index <- function(e, idx = character(), row = intersect(idx, all.vars(e))) {
   if (!is.call(e)) return(e)
+  if (length(row) > 0 && identical(e[[1]], as.name("[")) && length(e) == 3 && is_slice_arg(e[[3]], idx)) {
+    return(call(".jc_rows", e, as.name(row[1])))
+  }
   if (identical(e[[1]], as.name("[")) && length(e) > 3) {
     args <- as.list(e)[-(1:2)]
     if (!any(vapply(args, \(a) identical(a, quote(expr = )), logical(1)))) {
-      args <- lapply(args, matrix_index, idx = idx)
+      args <- lapply(args, matrix_index, idx = idx, row = row)
       slice <- vapply(args, \(a) is_slice_arg(a, idx), logical(1))
       if (any(slice) && !all(slice)) return(as.call(c(as.name(".jc_slice"), e[[2]], list(slice), args)))
       if (!any(slice)) return(call("[", e[[2]], as.call(c(as.name("cbind"), args))))
     }
   }
   for (i in seq_along(e)[-1]) {
-    if (!identical(e[[i]], quote(expr = ))) e[[i]] <- matrix_index(e[[i]], idx)
+    if (!identical(e[[i]], quote(expr = ))) e[[i]] <- matrix_index(e[[i]], idx, row)
   }
   if (is.name(e[[1]]) && as.character(e[[1]]) %in% c("sum", "prod", "max", "min", "mean") && length(e) == 2 &&
     has_slice(e[[2]])) {
@@ -195,13 +200,14 @@ is_slice_arg <- function(a, idx) {
 
 has_slice <- function(e) {
   if (!is.call(e)) return(FALSE)
-  if (identical(e[[1]], as.name(".jc_slice"))) return(TRUE)
+  if (identical(e[[1]], as.name(".jc_slice")) || identical(e[[1]], as.name(".jc_rows"))) return(TRUE)
   any(vapply(as.list(e)[-1], has_slice, logical(1)))
 }
 
 # 求值環境：jaba.ir 的函數，加上切片與逐列化簡
 cond_fun_env <- function() {
   env <- new.env(parent = jaba.ir::ir_fun_env())
+  env$.jc_rows <- function(x, row) matrix(x, length(row), length(x), byrow = TRUE)
   env$.jc_slice <- function(x, slice, ...) {
     a <- list(...)
     n <- max(lengths(a[!slice]))
@@ -294,6 +300,10 @@ decl_family <- function(d) {
   }
   if (d$dist == "dlnorm" && !d$truncated) {
     return(list(type = "gauss", eta = args$meanlog, scale = args$sdlog, log_response = TRUE))
+  }
+  # 非對稱 Laplace：Gibbs 用常態的混合（Kozumi & Kobayashi, 2011），所以平均是仿射時區塊可以共軛
+  if (d$dist == "dald" && !d$truncated) {
+    return(list(type = "ald", eta = args$mu, scale = args$sigma, tau = args$tau))
   }
   list(type = "general")
 }

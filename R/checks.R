@@ -186,6 +186,10 @@ augmented_target <- function(cm, b, values, aug) {
         (y - size / 2) * eta - a * eta^2 / 2
       },
       probit = -(a - eta)^2 / 2,
+      ald = {
+        t <- ald_terms(cm, child$decl, values)
+        stats::dnorm(y, eta + t$shift[rows] * a, sqrt((t$k2 * t$sigma)[rows] * a), log = TRUE)
+      },
       gauss = {
         resp <- if (fam$log_response) log(y) else y
         s <- eval_decl(cm, child$decl, fam$scale, values)[rows]
@@ -249,10 +253,12 @@ sort_along <- function(x, axis = NULL) {
 #' @param n_forward Number of forward draws.
 #' @param n_warmup Sweeps used to tune the MH steps before the chain starts.
 #' @param max_elem Blocks larger than this are tested through their average.
+#' @param mh,moves As in [cond_gibbs()].
 #' @return A data frame of moments with their z statistics.
 #' @export
 cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20000,
-                        n_warmup = 1000, max_elem = 10) {
+                        n_warmup = 1000, max_elem = 10, mh = c("newton", "rw"), moves = TRUE) {
+  mh <- match.arg(mh)
   g <- function(values) {
     unlist(lapply(cm$est_vars, \(v) {
       x <- values[[v]]
@@ -263,13 +269,18 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   }
   forward <- t(replicate(n_forward, g(cond_simulate(cm, cm$values, "all"))))
   state <- gibbs_state(cm, plan, cond_simulate(cm, cm$values, "all"))
+  if (moves) state$moves <- keep_seed(group_moves(cm, plan))
+  if (mh == "newton" && n_warmup >= 200) state$groups <- mh_groups(cm, plan)
   for (it in seq_len(n_warmup)) {
+    state$it <- it
     state <- gibbs_sweep(cm, plan, state)
+    state <- newton_learn(cm, state, it, n_warmup)
     state$values <- cond_simulate(cm, state$values, "data")
     if (it %% 50 == 0) state <- adapt_steps(state)
   }
   chain <- matrix(NA_real_, n_iter, ncol(forward))
   for (it in seq_len(n_iter)) {
+    state$it <- it
     state <- gibbs_sweep(cm, plan, state)
     state$values <- cond_simulate(cm, state$values, "data")
     chain[it, ] <- g(state$values)

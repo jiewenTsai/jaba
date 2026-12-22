@@ -17,6 +17,11 @@
 #' have variance `sd^2 = c * x`, as in `y ~ normal(mu, sqrt(s2))`, gets an exact
 #' inverse gamma draw (`"invgamma"`).
 #'
+#' An asymmetric Laplace likelihood (`asymmetric_laplace()`, quantile
+#' regression) also gives exact normal draws in [cond_gibbs()], through its
+#' normal mixture (Kozumi & Kobayashi, 2011). [cond_ecm()] treats those blocks
+#' as numerical ones.
+#'
 #' Otherwise the block gets random-walk Metropolis–Hastings
 #' (`"mh"`), one independent proposal per element.
 #'
@@ -109,7 +114,7 @@ plan_block <- function(cm, v) {
   }
   child_types <- vapply(children, `[[`, character(1), "type")
   normal_ok <- prior$dist == "dnorm" &&
-    all(child_types %in% c("logit", "probit", "gauss")) &&
+    all(child_types %in% c("logit", "probit", "gauss", "ald")) &&
     all(vapply(children, \(ch) is_affine(cm, v, ch), logical(1)))
   scale_ok <- function(dist, power) {
     !normal_ok && prior$dist == dist && !prior$truncated && length(children) > 0 &&
@@ -243,8 +248,7 @@ is_affine <- function(cm, v, child) {
     pred <- coef$c0 + coef$c1 * u[child$elem[rows]]
     if (!all(is.finite(eta_u)) || !all(is.finite(pred))) return(FALSE)
     if (max(abs(eta_u - pred)) > 1e-8 * (1 + max(abs(eta_u)))) return(FALSE)
-    scale_expr <- if (fam$type == "gauss") fam$scale else fam$size
-    if (!is.null(scale_expr)) {
+    for (scale_expr in Filter(Negate(is.null), list(fam$scale, fam$size, fam$tau))) {
       s0 <- eval_decl(cm, child$decl, scale_expr, values)
       s_u <- eval_decl(cm, child$decl, scale_expr, values_u)
       if (max(abs(s0 - s_u)) > 0) return(FALSE)

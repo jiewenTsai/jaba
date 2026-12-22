@@ -10,7 +10,9 @@ cond_geweke(
   n_iter = 20000,
   n_forward = 20000,
   n_warmup = 1000,
-  max_elem = 10
+  max_elem = 10,
+  mh = c("newton", "rw"),
+  moves = TRUE
 )
 }
 \arguments{
@@ -25,6 +27,8 @@ cond_geweke(
 \item{n_warmup}{Sweeps used to tune the MH steps before the chain starts.}
 
 \item{max_elem}{Blocks larger than this are tested through their average.}
+
+\item{mh, moves}{As in [cond_gibbs()].}
 }
 \value{
 A data frame of moments with their z statistics.

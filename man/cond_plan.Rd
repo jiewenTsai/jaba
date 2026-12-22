@@ -29,6 +29,11 @@ same way a block with an untruncated inverse gamma prior whose children
 have variance `sd^2 = c * x`, as in `y ~ normal(mu, sqrt(s2))`, gets an exact
 inverse gamma draw (`"invgamma"`).
 
+An asymmetric Laplace likelihood (`asymmetric_laplace()`, quantile
+regression) also gives exact normal draws in [cond_gibbs()], through its
+normal mixture (Kozumi & Kobayashi, 2011). [cond_ecm()] treats those blocks
+as numerical ones.
+
 Otherwise the block gets random-walk Metropolis–Hastings
 (`"mh"`), one independent proposal per element.
 

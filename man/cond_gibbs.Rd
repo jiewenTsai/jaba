@@ -13,7 +13,8 @@ cond_gibbs(
   init = cm$values,
   monitor = setdiff(cm$est_vars, cm$cml$excluded),
   rng = c("r", "stream"),
-  adapt_joint = FALSE
+  mh = c("newton", "rw"),
+  moves = TRUE
 )
 
 gibbs_sweep(cm, plan, state)
@@ -39,21 +40,23 @@ R's generator, and draws the batches on several threads (see
 gives the same draws whatever the number of threads, but not the same
 draws as `"r"`.}
 
-\item{adapt_joint}{Adaptive Metropolis for blocks whose units have several
-elements (the steps or cutpoints of an item, a two-dimensional
-person). During the second quarter of burn-in the sampler records each
-unit's elements on the unconstrained scale. From the middle of burn-in on
-it proposes all elements of a unit together from a normal with that
-unit's sample covariance (Haario, Saksman & Tamminen, 2001), and tunes one
-scale per unit toward an acceptance rate of 0.234 until burn-in ends.
-After burn-in the proposal is fixed, so the kept draws come from a fixed
-MH kernel that leaves the posterior invariant. A joint move costs two
-evaluations of the unit targets, against two per element. Off by
-default: on PCM, GPCM, GRM and TPPCM (N = 1000, J = 8) it halves the
-time per sweep but lowers the effective sample size per element about
-as much, because the covariance is learned along the chain, where the
-person values move too, while each step targets the conditional given
-them. On NRM it doubles the effective sample size per second.}
+\item{mh}{`"newton"` proposes all elements of a unit together (an item's
+slope and cutpoints, a person's value), also across blocks that share the
+same units, from `N(u + P^-1 g(u), P^-1)` on the unconstrained scale,
+where `g` is a finite-difference gradient of the unit's log conditional
+and `P` its negative Hessian, learned during burn-in and fixed after it.
+Every fifth sweep uses the random walk instead, so a unit whose
+conditional is far from normal cannot get stuck. `"rw"` uses the random
+walk, one element at a time, in every sweep. Burn-in shorter than 200
+sweeps always means `"rw"`.}
+
+\item{moves}{Add group moves (Liu & Sabatti, 2000) at the end of each sweep: a
+shift or a rescaling of a whole vector such as `theta`, with the
+change of the other parameters that leaves the likelihood unchanged
+(`theta + d` with `cutpoints + a * d`; `theta * k` with `a / k`;
+`speed + d * theta` with `rho - d`). The sampler finds these by a
+numerical check of the likelihood, and draws the size of the move by
+slice sampling, so only the priors are evaluated.}
 
 \item{state}{A sampler state (internal).}
 }
@@ -80,7 +83,7 @@ Steps 1 and 2 together draw (block, augmentation) from a valid joint
 kernel, because the augmentation variables are drawn after the MH step and
 do not enter it. So the sweep leaves the posterior invariant.
 
-MH steps are random walks on an unconstrained scale (log or logit of the
-prior support), with the Jacobian. During burn-in the step size of each
-element is tuned toward an acceptance rate of 0.44 every 50 sweeps.
+MH steps work on an unconstrained scale (log or logit of the prior
+support), with the Jacobian; see `mh` for the proposals. During burn-in the
+random walk step of each element is tuned toward an acceptance rate of 0.44.
 }

@@ -103,6 +103,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      collapse = TRUE) {
   prior <- match.arg(prior)
   if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
+  plan <- ald_blocks_numeric(plan)
   plan <- apply_bounds(plan, bounds, init)
   setup <- keep_seed(ecm_setup(cm, plan, prior, n_nodes))
   adaptive <- adaptive %||% (isTRUE(setup$prior_varies) && !is.null(setup$grid_z) && length(setup$disc_cols) == 0)
@@ -151,6 +152,18 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
     fit$setup <- setup
   }
   fit
+}
+
+# ECM 沒有用 ALD 的常態混合：有 ALD 子宣告的常態區塊改用數值牛頓步。
+# ALD 的密度有折點，對積分變數做 Gauss-Hermite 積分時誤差不會隨節點數快速變小
+ald_blocks_numeric <- function(plan) {
+  has_ald <- vapply(plan, \(b) any(vapply(b$children, \(ch) identical(ch$type, "ald"), logical(1))), logical(1))
+  for (v in names(plan)[has_ald]) if (plan[[v]]$update == "normal") plan[[v]]$update <- "mh"
+  if (any(has_ald)) {
+    warning("jaba.cond: an asymmetric Laplace likelihood has kinks, so quadrature over a variable it reads is ",
+      "inaccurate; compare several `n_nodes`, or use cond_gibbs()", call. = FALSE)
+  }
+  plan
 }
 
 # 一個階段的 ECM（固定的節點）
