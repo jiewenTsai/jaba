@@ -16,7 +16,9 @@ cond_geweke(
 )
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A `jaba_cond` object, or a setup from [cond_setup()] (method
+`"gibbs"`): then the sweep under test is the one of the setup, your own
+steps included, with its `mh` and `moves` settings.}
 
 \item{plan}{A plan from [cond_plan()].}
 

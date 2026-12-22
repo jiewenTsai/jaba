@@ -485,6 +485,8 @@ move_draw <- function(cm, plan, move, values) {
 slice_draw <- function(f, width, max_out = 20) {
   f_na <- \(x) { y <- f(x); if (is.na(y)) -Inf else y }
   level <- f_na(0) - stats::rexp(1)
+  # 目前的狀態密度是 0（例如使用者的步驟把參數推到很遠）：沒有切片可抽，不移動
+  if (!is.finite(level)) return(0)
   lo <- -width * stats::runif(1)
   hi <- lo + width
   left <- floor(max_out * stats::runif(1))
@@ -495,6 +497,7 @@ slice_draw <- function(f, width, max_out = 20) {
     x <- stats::runif(1, lo, hi)
     if (f_na(x) > level) return(x)
     if (x < 0) lo <- x else hi <- x
+    if (hi - lo < 1e-14 * width) return(0)
   }
 }
 

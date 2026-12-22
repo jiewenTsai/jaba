@@ -63,24 +63,55 @@
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
                        mh = c("newton", "rw"), moves = TRUE) {
-  rng <- match.arg(rng)
-  mh <- match.arg(mh)
+  gibbs_run(cm, plan, n_iter, n_burn, init, monitor, match.arg(rng), match.arg(mh), moves)
+}
+
+# cond_gibbs() 與 cond_fit() 共用的迴圈。custom：使用者的步驟（R/fit.R），callbacks：回呼。
+# 兩者都沒有時不建 ctx，和原本的迴圈完全相同
+gibbs_run <- function(cm, plan, n_iter, n_burn, init, monitor, rng, mh, moves, custom = list(), callbacks = list()) {
   old <- options(jaba.cond.rng = rng)
   on.exit(options(old), add = TRUE)
-  state <- gibbs_state(cm, plan, init)
+  own <- own_blocks(plan, custom)
+  state <- gibbs_state(cm, own, init)
+  state$steps <- gibbs_steps(cm, plan, custom)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(init[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
   if (moves) state <- add_moves(cm, plan, state)
-  if (mh == "newton" && n_burn >= 200) state$groups <- mh_groups(cm, plan)
+  if (mh == "newton" && n_burn >= 200) state$groups <- mh_groups(cm, own)
+  ctx <- NULL
+  if (length(custom) > 0 || length(callbacks) > 0) {
+    ctx <- new_ctx(cm, plan, "gibbs", callbacks)
+    ctx$n_iter <- n_iter
+    ctx$n_burn <- n_burn
+    state$ctx <- ctx
+  }
+  state <- ctx_call(state, "on_fit_begin")
+  kept <- 0L
   for (it in seq_len(n_burn + n_iter)) {
     state$it <- it
+    if (!is.null(ctx)) {
+      ctx$iter <- it
+      ctx$burn <- it <= n_burn
+    }
+    state <- ctx_call(state, "on_iter_begin")
     state <- gibbs_sweep(cm, plan, state)
     if (it <= n_burn) state <- link_learn(cm, newton_learn(cm, state, it, n_burn), it, n_burn)
     if (it <= n_burn && it %% 50 == 0) state <- adapt_steps(state)
-    if (it > n_burn) draws[it - n_burn, ] <- unlist(state$values[monitor], use.names = FALSE)
+    state <- ctx_call(state, "on_iter_end")
+    if (it > n_burn) {
+      kept <- it - n_burn
+      draws[kept, ] <- unlist(state$values[monitor], use.names = FALSE)
+    }
+    if (isTRUE(ctx$stop)) break
   }
   accept <- vapply(names(state$tries), \(v) sum(state$accepted[[v]]) / sum(state$tries[[v]]), numeric(1))
-  list(draws = draws, accept = accept, values = state$values, plan = plan)
+  out <- list(draws = draws[seq_len(kept), , drop = FALSE], accept = accept, values = state$values, plan = plan)
+  if (!is.null(ctx)) {
+    ctx$fit <- out
+    state <- ctx_call(state, "on_fit_end")
+    out$records <- ctx_records(ctx)
+  }
+  out
 }
 
 # 平行亂數流的種子：由 R 的亂數決定，所以 set.seed() 照樣能重現
@@ -104,43 +135,115 @@ gibbs_state <- function(cm, plan, values) {
 #' @param state A sampler state (internal).
 #' @export
 gibbs_sweep <- function(cm, plan, state) {
-  for (b in plan) {
-    if (b$update == "discrete") state$values <- discrete_draw(cm, b, state$values)
-    if (b$update == "discrete_joint") state$values <- discrete_joint_draw(cm, b, state$values)
+  steps <- state$steps %||% gibbs_steps(cm, plan)
+  for (s in steps) {
+    if (is.null(state$ctx)) {
+      state <- s$run(state)
+      next
+    }
+    state$ctx$step <- s$name
+    state <- ctx_call(state, "on_step_begin")
+    state <- ctx_call(s$run(state), "on_step_end")
   }
-  for (b in plan) {
-    state$values <- switch(b$update,
-      dirichlet = dirichlet_draw(cm, b, state$values),
-      beta = beta_draw(cm, b, state$values),
-      state$values)
+  # 擴充變數與「這次掃描已經更新過的區塊」只在一次掃描內有效
+  state$aug <- NULL
+  state$done <- NULL
+  state
+}
+
+# 一次掃描的步驟，照執行順序排好。每個步驟是 list(name, update, vars, run)，run(state) 回傳新的狀態。
+# 順序（和 cond_gibbs() 的說明相同）：離散 → Dirichlet 與 Beta → MH（先整組的 Newton 提議，再逐區塊）
+# → 使用者的步驟 → 擴充變數 → 常態類 → 精確度、變異數與共變數矩陣 → 連動群組 → 群移動。
+# custom：使用者的步驟（R/fit.R 的 set_step()、add_step()）。它們取代的區塊不再有內建步驟，
+# 而且排在擴充變數之前：使用者的步驟不讀擴充變數，所以和 MH 區塊一樣要先做，掃描才保持不變分配
+gibbs_steps <- function(cm, plan, custom = list()) {
+  own <- own_blocks(plan, custom)
+  steps <- list()
+  add <- function(name, update, run, vars = name) {
+    steps[[length(steps) + 1]] <<- list(name = name, update = update, vars = vars, run = run)
   }
-  # 每 5 次掃描有一次改用隨機漫步（固定的排程，不看狀態，所以不影響不變分配）
-  newton <- if ((state$it %||% 1) %% 5 == 0) list() else Filter(\(g) !is.null(g$L), state$groups)
-  for (g in newton) state <- newton_step(cm, g, state)
-  done <- unlist(lapply(newton, `[[`, "vars"))
-  for (b in plan) {
-    if (b$var %in% done) next
-    if (b$update == "mh") state <- mh_step(cm, b, state)
-    if (b$update == "mvnormal" && isFALSE(b$conjugate)) state <- mh_unit_step(cm, b, state)
-    if (b$update == "cml") state <- cml_step(cm, b, state)
+  on_values <- function(draw, b) {
+    force(b)
+    \(state) {
+      state$values <- draw(cm, b, state$values)
+      state
+    }
   }
-  aug <- augment(cm, plan, state$values)
-  for (b in plan) {
-    if (b$update == "normal") state$values <- enforce_fixed(cm, normal_draw(cm, b, state$values, aug))
-    if (b$update == "lasso") state <- lasso_draw(cm, b, state, aug)
-    if (b$update == "mvnormal" && !isFALSE(b$conjugate)) state$values <- mvn_draw(cm, b, state$values, aug)
+  for (b in own) {
+    if (b$update == "discrete") add(b$var, b$update, on_values(discrete_draw, b))
+    if (b$update == "discrete_joint") add(b$var, b$update, on_values(discrete_joint_draw, b))
   }
-  for (b in plan) {
-    if (b$update %in% c("gamma", "invgamma")) state$values <- gamma_draw(cm, b, state$values)
-    if (b$update %in% c("invwishart", "wishart")) state$values <- mat_draw(cm, b, state$values)
+  for (b in own) {
+    if (b$update == "dirichlet") add(b$var, b$update, on_values(dirichlet_draw, b))
+    if (b$update == "beta") add(b$var, b$update, on_values(beta_draw, b))
   }
-  if (length(state$link$dirs) > 0) {
+  is_unit_mh <- \(b) b$update == "mvnormal" && isFALSE(b$conjugate)
+  mh <- Filter(\(b) b$update == "mh" || is_unit_mh(b), own)
+  if (length(mh) > 0) {
+    # 每 5 次掃描有一次改用隨機漫步（固定的排程，不看狀態，所以不影響不變分配）
+    add("(joint proposals)", "newton", vars = names(mh), run = function(state) {
+      newton <- if ((state$it %||% 1) %% 5 == 0) list() else Filter(\(g) !is.null(g$L), state$groups)
+      for (g in newton) state <- newton_step(cm, g, state)
+      state$done <- unlist(lapply(newton, `[[`, "vars"))
+      state
+    })
+  }
+  for (b in own) {
+    local({
+      b <- b
+      skip <- \(state, draw) if (b$var %in% state$done) state else draw(cm, b, state)
+      if (b$update == "mh") add(b$var, "mh", \(state) skip(state, mh_step))
+      if (is_unit_mh(b)) add(b$var, "mh", \(state) skip(state, mh_unit_step))
+      if (b$update == "cml") add(b$var, "cml", \(state) cml_step(cm, b, state), vars = b$vars)
+    })
+  }
+  for (s in custom) steps[[length(steps) + 1]] <- custom_gibbs_step(cm, plan, s)
+  if (length(augmented_decls(own)) > 0) {
+    targets <- vapply(cm$ir$decls[augmented_decls(own)], `[[`, character(1), "target")
+    add("(augment)", "augment", vars = unique(targets), run = function(state) {
+      state$aug <- augment(cm, own, state$values)
+      state
+    })
+  }
+  for (b in own) {
+    local({
+      b <- b
+      if (b$update == "normal") {
+        add(b$var, "normal", function(state) {
+          state$values <- enforce_fixed(cm, normal_draw(cm, b, state$values, state$aug))
+          state
+        })
+      }
+      if (b$update == "lasso") add(b$var, "lasso", \(state) lasso_draw(cm, b, state, state$aug))
+      if (b$update == "mvnormal" && !isFALSE(b$conjugate)) {
+        add(b$var, "mvnormal", function(state) {
+          state$values <- mvn_draw(cm, b, state$values, state$aug)
+          state
+        })
+      }
+    })
+  }
+  for (b in own) {
+    if (b$update %in% c("gamma", "invgamma")) add(b$var, b$update, on_values(gamma_draw, b))
+    if (b$update %in% c("invwishart", "wishart")) add(b$var, b$update, on_values(mat_draw, b))
+  }
+  add("(linked groups)", "link", vars = character(), run = function(state) {
+    if (length(state$link$dirs) == 0) return(state)
     s <- link_step(cm, plan, state$link, state$values)
     state$values <- s$values
     state$link <- s$link
-  }
-  for (m in state$moves) state$values <- move_draw(cm, plan, m, state$values)
-  state
+    state
+  })
+  add("(group moves)", "moves", vars = character(), run = function(state) {
+    for (m in state$moves) state$values <- move_draw(cm, plan, m, state$values)
+    state
+  })
+  steps
+}
+
+# 使用者沒有取代的區塊
+own_blocks <- function(plan, custom = list()) {
+  plan[setdiff(names(plan), unlist(lapply(custom, `[[`, "replaces")))]
 }
 
 # ---- 精確度與變異數區塊（Gamma、逆 Gamma 共軛）-----------------------------------------------------

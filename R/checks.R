@@ -247,7 +247,9 @@ sort_along <- function(x, axis = NULL) {
 #' and the mean square of every element (for blocks of up to `max_elem`
 #' elements) or of the block average (larger blocks).
 #'
-#' @param cm A `jaba_cond` object.
+#' @param cm A `jaba_cond` object, or a setup from [cond_setup()] (method
+#'   `"gibbs"`): then the sweep under test is the one of the setup, your own
+#'   steps included, with its `mh` and `moves` settings.
 #' @param plan A plan from [cond_plan()].
 #' @param n_iter Length of the successive-conditional chain.
 #' @param n_forward Number of forward draws.
@@ -258,7 +260,17 @@ sort_along <- function(x, axis = NULL) {
 #' @export
 cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20000,
                         n_warmup = 1000, max_elem = 10, mh = c("newton", "rw"), moves = TRUE) {
+  custom <- list()
+  if (inherits(cm, "jaba_cond_setup")) {
+    if (cm$method != "gibbs") stop("jaba.cond: cond_geweke() needs a setup with method \"gibbs\"", call. = FALSE)
+    custom <- cm$custom
+    plan <- cm$plan
+    if (missing(mh) && !is.null(cm$options$mh)) mh <- cm$options$mh
+    if (missing(moves) && !is.null(cm$options$moves)) moves <- cm$options$moves
+    cm <- cm$cm
+  }
   mh <- match.arg(mh)
+  own <- own_blocks(plan, custom)
   g <- function(values) {
     unlist(lapply(cm$est_vars, \(v) {
       x <- values[[v]]
@@ -268,9 +280,10 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
     }))
   }
   forward <- t(replicate(n_forward, g(cond_simulate(cm, cm$values, "all"))))
-  state <- gibbs_state(cm, plan, cond_simulate(cm, cm$values, "all"))
+  state <- gibbs_state(cm, own, cond_simulate(cm, cm$values, "all"))
+  state$steps <- gibbs_steps(cm, plan, custom)
   if (moves) state <- add_moves(cm, plan, state)
-  if (mh == "newton" && n_warmup >= 200) state$groups <- mh_groups(cm, plan)
+  if (mh == "newton" && n_warmup >= 200) state$groups <- mh_groups(cm, own)
   for (it in seq_len(n_warmup)) {
     state$it <- it
     state <- gibbs_sweep(cm, plan, state)

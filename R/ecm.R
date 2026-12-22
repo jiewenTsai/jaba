@@ -112,11 +112,24 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,
                      adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
                      collapse = TRUE) {
-  prior <- match.arg(prior)
-  if (!is.null(cm$cml)) return(cml_mode(cm, plan, prior, init, max_iter))
-  if (missing(init)) init <- cond_start(cm, plan, collapse)
+  ecm_fit(cm, plan, match.arg(prior), n_nodes, max_iter, tol, if (missing(init)) NULL else init, accelerate,
+    adaptive, max_phases, bounds, newton, cm_steps, collapse)
+}
+
+# cond_ecm() 與 cond_fit() 共用。init 是 NULL 時用 cond_start() 的起始值。
+# custom：使用者的 CM 步（R/fit.R），callbacks：回呼。有使用者的步驟時不合併相同的人、也不先跑放開位置的模型，
+# 因為使用者的步驟是照原來的資料寫的
+ecm_fit <- function(cm, plan, prior, n_nodes, max_iter, tol, init, accelerate, adaptive, max_phases, bounds, newton,
+                    cm_steps, collapse, custom = list(), callbacks = list()) {
+  hooked <- length(custom) > 0 || length(callbacks) > 0
+  if (!is.null(cm$cml)) {
+    if (hooked) stop("jaba.cond: steps and callbacks are not available for conditional ML (cml = )", call. = FALSE)
+    return(cml_mode(cm, plan, prior, init %||% cm$values, max_iter))
+  }
+  if (length(custom) > 0) collapse <- FALSE
+  if (is.null(init)) init <- cond_start(cm, plan, collapse)
   # ML：先在放開位置限制的等價模型上收斂，再回到原來的模型收尾（見 location_relax()）
-  px <- if (prior == "ml" && is.null(bounds) && accelerate) location_relax(cm, plan)
+  px <- if (prior == "ml" && is.null(bounds) && accelerate && length(custom) == 0) location_relax(cm, plan)
   if (!is.null(px)) {
     first <- cond_ecm(px$cm, px$plan, "ml", n_nodes, max_iter, tol, init, accelerate, adaptive, max_phases, NULL, newton,
       cm_steps, collapse)
@@ -137,6 +150,12 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
   if (adaptive && is.null(setup$grid_z)) {
     stop("jaba.cond: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
   }
+  if (adaptive && length(custom) > 0) {
+    stop("jaba.cond: your own CM steps need a fixed grid; adaptive quadrature moves it for every person", call. = FALSE)
+  }
+  ctx <- if (hooked) new_ctx(cm, plan, "ecm", callbacks)
+  setup$custom <- custom
+  setup$ctx <- ctx
   # 相同情況的合併（R/collapse.R）：不在範圍內時是 NULL，照原本的路徑跑
   setup$adaptive <- adaptive
   col <- if (isTRUE(collapse)) keep_seed(collapse_setup(cm, plan, setup)) else NULL
@@ -144,6 +163,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
     fit <- ecm_phases(cm, plan, setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps)
     setup <- fit$setup
   } else {
+    col$setup$ctx <- ctx
     fit <- ecm_phases(col$cm, col$plan, col$setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps)
   }
   fit$adaptive <- adaptive
@@ -159,6 +179,14 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
     fit$cm <- cm
     fit$plan <- plan
     fit$setup <- setup
+  }
+  if (hooked) {
+    ctx$fit <- fit
+    ctx_hook(ctx, "on_fit_end")
+    fit$records <- ctx_records(ctx)
+    # 環境不留在結果裡（裡面有整個模型）
+    fit$setup$ctx <- NULL
+    if (!is.null(fit$collapse)) fit$collapse$setup$ctx <- NULL
   }
   fit
 }
@@ -180,12 +208,18 @@ ald_blocks_numeric <- function(plan) {
 # 每個階段內單調；參數不再變動（或到 max_phases）就停。不是適應式時只有一個階段
 ecm_phases <- function(cm, plan, setup, init, adapt, max_phases, max_iter, tol, accelerate, newton, cm_steps, still = 1e-5) {
   phases <- list()
+  if (!is.null(setup$ctx)) {
+    setup$ctx$nodes <- setup$nodes
+    setup$ctx$latent <- setup$latent
+    ctx_hook(setup$ctx, "on_fit_begin", init)
+  }
   repeat {
     if (isTRUE(setup$adaptive)) setup <- adapt(cm, setup, init)
+    if (!is.null(setup$ctx)) setup$ctx$phase <- length(phases) + 1L
     fit <- ecm_run(cm, plan, setup, init, max_iter, tol, accelerate, newton, cm_steps)
     phases[[length(phases) + 1]] <- list(objective = utils::tail(fit$objective, 1), iterations = fit$iterations,
       n_steps = fit$n_steps, stale = fit$stale)
-    if (!isTRUE(setup$adaptive)) break
+    if (!isTRUE(setup$adaptive) || isTRUE(setup$ctx$stop)) break
     change <- max(abs(ecm_pack(plan[setup$params], fit$values) - ecm_pack(plan[setup$params], init)))
     n_full <- sum(!vapply(phases, `[[`, logical(1), "stale"))
     if ((!fit$stale && change < still) || n_full >= max_phases || length(phases) >= 20 * max_phases) break
@@ -231,40 +265,38 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
     setup$stack_init <- init
   }
   blocks <- plan[setup$params]
-  # 同一題的斜率與截距（切點）合成一組，一步解完整的牛頓方程（cm_newton_group()）
-  groups <- Filter(\(g) g$D > 1, mh_groups(cm, blocks))
-  grouped <- unlist(lapply(groups, `[[`, "vars"))
-  curvature <- new.env(parent = emptyenv())
+  ctx <- setup$ctx
   # 一個狀態：值、目標函數、節點權重（下一次 E 步直接用）
   evaluate <- function(values) {
     o <- ecm_objective(cm, setup, values)
     list(values = values, objective = o$value, weights = o$weights)
   }
+  cm_list <- ecm_steps(cm, setup, blocks, cm_steps)
   # 一輪 ECM：用狀態裡的權重做 E 步，依計畫順序跑 CM 步
   step <- function(state) {
     values <- state$values
-    for (b in blocks) {
-      if (b$var %in% grouped) {
-        g <- Filter(\(g) g$vars[1] == b$var, groups)
-        for (g in g) values <- cm_newton_group(cm, setup, g, values, state$weights, curvature, cm_steps)
-        next
-      }
-      values <- switch(b$update,
-        normal = cm_normal(cm, setup, b, values, state$weights),
-        lasso = cm_lasso(cm, setup, b, values, state$weights),
-        gamma = ,
-        invgamma = cm_gamma(cm, setup, b, values, state$weights),
-        dirichlet = cm_dirichlet(cm, setup, b, values, state$weights),
-        mvnormal = cm_mvnormal(cm, setup, b, values, state$weights),
-        invwishart = ,
-        wishart = cm_mat(cm, setup, b, values, state$weights),
-        beta = cm_beta(cm, setup, b, values, state$weights),
-        cm_newton(cm, setup, b, values, state$weights, n_steps = cm_steps)
-      )
-      values <- enforce_fixed(cm, values)
+    if (is.null(ctx)) {
+      for (s in cm_list) values <- s$run(values, state$weights)
+      return(evaluate(values))
     }
-    evaluate(values)
+    ctx$iter <- ctx$iter + 1L
+    ctx$weights <- state$weights
+    ctx$objective <- state$objective
+    values <- ctx_hook(ctx, "on_iter_begin", values)
+    for (s in cm_list) {
+      ctx$step <- s$name
+      values <- ctx_hook(ctx, "on_step_begin", values)
+      values <- ctx_hook(ctx, "on_step_end", s$run(values, state$weights))
+    }
+    new <- evaluate(values)
+    ctx$step <- "(E)"
+    ctx$weights <- new$weights
+    ctx$objective <- new$objective
+    # 回呼改了值就要重算權重與目標函數
+    after <- ctx_hook(ctx, "on_iter_end", values)
+    if (identical(after, values)) new else evaluate(after)
   }
+  halt <- function() isTRUE(ctx$stop)
   toward_boundary <- character()
   jump <- function(state, history) {
     j <- jump_to_bounds(blocks, state, history, evaluate)
@@ -277,9 +309,9 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
   start <- evaluate(init)
   stale <- grid_stale(setup, start$weights)
   run <- if (accelerate) {
-    ecm_squarem(start, step, evaluate, blocks, max_iter, tol, jump, stale)
+    ecm_squarem(start, step, evaluate, blocks, max_iter, tol, jump, stale, halt)
   } else {
-    ecm_plain(start, step, max_iter, tol, \(v) ecm_pack(blocks, v), jump, stale)
+    ecm_plain(start, step, max_iter, tol, \(v) ecm_pack(blocks, v), jump, stale, halt)
   }
   final <- run$state
   # 壓縮過：權重除掉人數。以類為單位算完平均與標準差，最後才展開回每個人
@@ -325,7 +357,48 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
   structure(out, class = "jaba_cond_ecm")
 }
 
-ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL, stale = \(state) FALSE) {
+# 一輪 ECM 的 CM 步，照執行順序排好。每個步驟是 list(name, update, vars, run)，run(values, weights) 回傳新的值。
+# 同一題的斜率與截距（切點）合成一組，一步解完整的牛頓方程（cm_newton_group()），排在組裡第一個區塊的位置。
+# 使用者的步驟（setup$custom）排在它取代的第一個區塊的位置；沒有取代任何區塊的排在最後
+closed_cm <- c("normal", "lasso", "gamma", "invgamma", "dirichlet", "mvnormal", "invwishart", "wishart", "beta")
+
+ecm_steps <- function(cm, setup, blocks, cm_steps = 1) {
+  custom <- setup$custom %||% list()
+  own <- own_blocks(blocks, custom)
+  groups <- Filter(\(g) g$D > 1, mh_groups(cm, own))
+  grouped <- unlist(lapply(groups, `[[`, "vars"))
+  curvature <- new.env(parent = emptyenv())
+  first <- vapply(custom, \(s) (s$replaces %||% NA_character_)[1], character(1))
+  steps <- list()
+  add <- function(name, update, run, vars = name) {
+    steps[[length(steps) + 1]] <<- list(name = name, update = update, vars = vars, run = run)
+  }
+  add_group <- function(g) {
+    add(paste(g$vars, collapse = "+"), "newton_group", vars = g$vars,
+      run = \(values, weights) cm_newton_group(cm, setup, g, values, weights, curvature, cm_steps))
+  }
+  add_block <- function(b) {
+    update <- switch(b$update,
+      normal = cm_normal, lasso = cm_lasso, gamma = , invgamma = cm_gamma, dirichlet = cm_dirichlet,
+      mvnormal = cm_mvnormal, invwishart = , wishart = cm_mat, beta = cm_beta,
+      \(cm, setup, b, values, weights) cm_newton(cm, setup, b, values, weights, n_steps = cm_steps))
+    add(b$var, if (b$update %in% closed_cm) b$update else "newton",
+      run = \(values, weights) enforce_fixed(cm, update(cm, setup, b, values, weights)))
+  }
+  for (b in blocks) {
+    for (s in custom[!is.na(first) & first == b$var]) steps[[length(steps) + 1]] <- custom_ecm_step(cm, setup, s)
+    if (!b$var %in% names(own)) next
+    if (b$var %in% grouped) {
+      for (g in Filter(\(g) g$vars[1] == b$var, groups)) add_group(g)
+    } else {
+      add_block(b)
+    }
+  }
+  for (s in custom[is.na(first)]) steps[[length(steps) + 1]] <- custom_ecm_step(cm, setup, s)
+  steps
+}
+
+ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL, stale = \(state) FALSE, halt = \() FALSE) {
   trace <- state$objective
   converged <- moved <- FALSE
   history <- list()
@@ -344,7 +417,7 @@ ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL, stale = \(s
     done <- abs(new$objective - state$objective) < tol
     state <- new
     moved <- stale(state)
-    if (moved) break
+    if (moved || halt()) break
     if (done) {
       converged <- TRUE
       break
@@ -358,7 +431,8 @@ ecm_plain <- function(state, step, max_iter, tol, pack, jump = NULL, stale = \(s
 # s0 是 x，s1 是 F(x)。每一輪先算 s2 = F(F(x))，在無界尺度上外插出 xa，
 # 再跑一步 F(xa)。F(xa) 的目標函數不低於 s2 才採用，否則保留兩步普通的 ECM。
 # 軌跡記的是 s1 的目標函數，所以不會下降。
-ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, stale = \(state) FALSE) {
+ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, stale = \(state) FALSE,
+                        halt = \() FALSE) {
   s1 <- step(s0)
   trace <- c(s0$objective, s1$objective)
   n_steps <- 1L
@@ -366,7 +440,7 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, 
   converged <- FALSE
   history <- list()
   moved <- stale(s1)
-  for (it in seq_len(if (moved) 0 else max_iter)) {
+  for (it in seq_len(if (moved || halt()) 0 else max_iter)) {
     s2 <- step(s1)
     n_steps <- n_steps + 1L
     new_s0 <- s1
@@ -416,7 +490,7 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, 
     done <- abs(new_s1$objective - s1$objective) < tol
     s0 <- new_s0
     s1 <- new_s1
-    if (moved) break
+    if (moved || halt()) break
     if (done) {
       converged <- TRUE
       break
@@ -1351,7 +1425,7 @@ expected_block_target <- function(cm, setup, b, values, weights) {
         rows <- !is.na(ch$elem)
         w <- node_weight(setup, weights, child$decl, q)[rows]
         ll <- decl_loglik(cm, child$decl, values_q)[rows]
-        out <- out + sum_by(w * ll, ch$elem[rows], b$n_elem)
+        out <- out + sum_by(weighted_ll(w, ll), ch$elem[rows], b$n_elem)
       }
     } else {
       ch <- child_at(cm, child, values)
@@ -1363,6 +1437,23 @@ expected_block_target <- function(cm, setup, b, values, weights) {
   out
 }
 
+# 權重乘上對數概似。權重是 0 的節點不算：機率在數值上到了 0 或 1 時那裡的對數概似是 -Inf，
+# 0 * -Inf 是 NaN，整個區塊的期望值就壞了（CM 步完全不動，卻看起來像收斂）
+weighted_ll <- function(w, ll) {
+  out <- w * ll
+  if (anyNA(out)) out[w == 0] <- 0
+  out
+}
+
+# 期望值算不出來的區塊不會更新。只警告一次，不要讓它看起來像收斂
+warn_not_number <- function(cm, v, f) {
+  key <- paste0("nan_", v)
+  if (!anyNA(f) || is.null(cm$memo) || !is.null(cm$memo[[key]])) return(invisible())
+  cm$memo[[key]] <- TRUE
+  warning(sprintf("jaba.cond: the expected log likelihood of `%s` is not a number at the current values; these elements are not updated", v),
+    call. = FALSE)
+}
+
 cm_newton <- function(cm, setup, b, values, weights, n_steps = 10, h = 1e-4) {
   if (!is.null(b$unit)) return(cm_newton_unit(cm, setup, b, values, weights, min(n_steps, 3), h))
   f <- function(u) {
@@ -1371,6 +1462,7 @@ cm_newton <- function(cm, setup, b, values, weights, n_steps = 10, h = 1e-4) {
   }
   u <- to_free(values[[b$var]], b$support)
   f0 <- f(u)
+  warn_not_number(cm, b$var, f0)
   for (s in seq_len(n_steps)) {
     f_plus <- f(u + h)
     f_minus <- f(u - h)
@@ -1584,12 +1676,13 @@ expected_children_target <- function(cm, setup, b, values, weights) {
       }
       ll <- if (!is.null(stacked_of(setup))) decl_loglik_nodes(cm, setup, ch$decl, values, stacked_of(setup))
       if (!is.null(ll)) {
-        out <- out + sum_by(rowSums(weights[le, , drop = FALSE] * freq_rows(setup, ch$decl, ll)[rows, , drop = FALSE]), ch$unit_row[rows], b$n_unit)
+        wl <- weighted_ll(weights[le, , drop = FALSE], freq_rows(setup, ch$decl, ll)[rows, , drop = FALSE])
+        out <- out + sum_by(rowSums(wl), ch$unit_row[rows], b$n_unit)
       } else {
         for (q in seq_len(nrow(setup$nodes))) {
           values_q <- set_node(setup, values, q)
           ll <- freq_rows(setup, ch$decl, decl_loglik(cm, ch$decl, values_q))[rows]
-          out <- out + sum_by(weights[le, q] * ll, ch$unit_row[rows], b$n_unit)
+          out <- out + sum_by(weighted_ll(weights[le, q], ll), ch$unit_row[rows], b$n_unit)
         }
       }
     } else {

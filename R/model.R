@@ -443,12 +443,12 @@ dist_table <- list(
     center = \(a) a$location
   ),
   dbern = list(
-    logd = \(x, a) stats::dbinom(x, 1, a$prob, log = TRUE),
+    logd = \(x, a) stats::dbinom(x, 1, clamp_prob(a$prob), log = TRUE),
     rand = \(n, a) stats::rbinom(n, 1, a$prob),
     support = c(0, 1)
   ),
   dbin = list(
-    logd = \(x, a) stats::dbinom(x, a$size, a$prob, log = TRUE),
+    logd = \(x, a) stats::dbinom(x, a$size, clamp_prob(a$prob), log = TRUE),
     rand = \(n, a) stats::rbinom(n, a$size, a$prob),
     support = c(0, Inf)
   ),
@@ -468,6 +468,18 @@ dist_table <- list(
     center = \(a) 1
   )
 )
+
+# 寫成一般式子的機率（不是 logit = 或 probit =）在數值上會正好到 0 或 1，例如 1 - exp(-exp(eta))。
+# 那時對數概似是 -Inf，數值微分得到 NaN，ECM 的牛頓步與 MH 的提議就停在原地。
+# 把 [0, 1] 內的機率收進 [eps, 1 - eps]（eps 是 2.2e-16，同 GDINA、mirt 的做法）；超出 [0, 1] 的照舊是錯誤
+clamp_prob <- function(p) {
+  eps <- .Machine$double.eps
+  low <- !is.na(p) & p >= 0 & p < eps
+  high <- !is.na(p) & p <= 1 & p > 1 - eps
+  if (any(low)) p[low] <- eps
+  if (any(high)) p[high] <- 1 - eps
+  p
+}
 
 dist_entry <- function(dist) {
   entry <- dist_table[[dist]]

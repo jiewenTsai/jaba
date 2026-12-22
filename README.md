@@ -39,6 +39,60 @@ fit_gibbs <- cond_gibbs(cm, plan, n_iter = 2000, n_burn = 1000)
 fit_ecm <- cond_ecm(cm, plan, prior = "ml")
 ```
 
+## 看步驟、換步驟、掛回呼（仿 luz）
+
+luz 把訓練迴圈固定下來，使用者只換其中一步，或在固定的時間點掛回呼。這裡照同樣的分工，給教學和自訂用。
+
+```r
+s <- cond_setup(cm, "gibbs")        # 或 "ecm"；方法的設定也放這裡，例如 prior = "ml"
+s                                   # 一次掃描的每一步：名稱、種類、它抽的條件分配
+fit <- cond_fit(s, n_iter = 2000, n_burn = 1000)
+```
+
+沒有換步驟、沒有回呼時，`cond_fit()` 和 `cond_gibbs()`、`cond_ecm()` 用同一個種子的結果完全相同，因為跑的是同一串步驟。
+
+**換掉一步**。步驟是 `ctx` 的函數：從 `ctx$values` 讀目前的值，把新的值寫回去。`ctx$data` 是資料與常數。
+
+```r
+# 自己寫 Rasch 難度的 Polya-Gamma 抽樣
+my_b <- function(ctx) {
+  v <- ctx$values; person <- ctx$data$person; item <- ctx$data$item
+  omega <- cond_draw_pg(1, v$theta[person] - v$b[item])
+  prec <- 1 / 1.5^2 + rowsum(omega, item)[, 1]
+  num <- rowsum(omega * v$theta[person] - (v$y - 0.5), item)[, 1]
+  ctx$values$b <- rnorm(length(prec), num / prec, 1 / sqrt(prec))
+}
+s2 <- set_step(s, "b", my_b)
+cond_geweke(s2)                     # 檢查整個掃描還對不對
+```
+
+- Gibbs：自己的步驟要讓那個區塊的全條件分配不變（精確抽樣或 MH）。它排在擴充變數之前，看不到擴充變數，和內建的 MH 區塊一樣。寫錯時 `cond_geweke()` 的 z 值會很大。
+- `cond_log_conditional(ctx, "b", values)` 給每個元素的對數全條件密度（差一個常數），寫 MH 只要幾行。
+- ECM：步驟從 `ctx$weights`（單位 × 節點的事後權重）和 `ctx$nodes` 算新的參數，用 `cond_check_ecm()` 檢查。有自己的 CM 步時不合併相同的人，也不用適應式格點。
+- `add_step()` 多加一步，不取代內建的。
+- 步驟改了資料、改了長度、或給出無限大的值，會馬上報錯並說是哪一步。
+
+**回呼**。`cond_callback()` 在六個時間點呼叫：`on_fit_begin`、`on_iter_begin`、`on_step_begin`、`on_step_end`、`on_iter_end`、`on_fit_end`。
+
+```r
+# 看 EM 怎麼收斂：每一輪記下難度與目標函數
+e <- cond_setup(cm, "ecm", prior = "ml", accelerate = FALSE)
+fit <- cond_fit(e, callbacks = cond_callback_history())
+matplot(fit$records$b, type = "l")
+
+# 自己寫：提早停
+stop_early <- cond_callback(on_iter_end = function(ctx) if (ctx$iter >= 50) ctx$stop <- TRUE)
+```
+
+`ctx$log(name, value)` 存的值會在 `fit$records`。內建的回呼有 `cond_callback_progress()` 與 `cond_callback_history()`。`accelerate = TRUE` 時 SQUAREM 會從外插的值多跑幾輪，回呼看到的目標函數可能暫時下降，教學時用 `accelerate = FALSE`。
+
+### 可以自訂到哪裡
+
+- **式子與連結函數**：模型裡可以寫任何 R 式子，或自己的函數（`options(jaba.ir.custom_funs = list(f = ...))`，或直接用呼叫環境裡的函數）。規劃器認不出的形式用 MH（Gibbs）與數值牛頓（ECM）。
+- **更新方式**：`set_step()`、`add_step()`。
+- **過程中的觀察與控制**：`cond_callback()`。
+- **新的分配**：還不行。分配表在 jaba.ir（`dsl_dists`）與 jaba.cond（`dist_table`）裡，要改套件才能加。
+
 ## 規劃器怎麼決定
 
 每個要估的變數是一個區塊。區塊要同時符合下面三個條件，才用精確的常態抽樣（`normal`）。
@@ -266,6 +320,8 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 
 ## 0.2.0 新增
 
+- **步驟、ctx 與回呼**：`cond_setup()`、`set_step()`、`add_step()`、`cond_fit()`、`cond_callback()`，仿 luz（見上面）。Gibbs 的一次掃描與 ECM 的一輪改成一串有名字的步驟，內建的抽樣與估計結果不變。
+- **修正**：ECM 遇到某些節點上機率在數值上是 0 或 1 的式子（例如把互補 log-log 連結寫成 `1 - exp(-exp(eta))`），權重 0 乘上 −Inf 變成 NaN，CM 步不動卻回報收斂。現在這些節點不計入；期望值算不出來時會警告。
 - **仿射快速路徑**：線性預測式對積分變數是仿射時，E 步與 CM 步在 C++ 裡展開節點（`R/affine.R`、`src/nodes.cpp`），多類別模型快 3 到 4 倍，二元與常態模型快 2 到 3 倍。
 - **多緒**：`cond_threads(n)`。ECM 的核心用 RcppParallel，結果和執行緒數無關。`cond_gibbs(rng = "stream")` 讓 PG 與 probit 擴充變數平行抽，每 4096 列一條 xoshiro256++ 亂數流，種子由 `set.seed()` 決定。
 - **概似與梯度一次算完**：PCM、GPCM、TPPCM、NRM 與 GRM（logit、probit）的 Newton 提議（Gibbs）與牛頓 CM 步（ECM），值、梯度、Hessian 走過資料一次就算好（`.score_by`、`.affine_score`），不用逐方向差分。二元與常態模型照舊。
