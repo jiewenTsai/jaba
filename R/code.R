@@ -133,7 +133,45 @@ code_par <- function(e) {
 
 # 這段程式裡的名字不能和模型、資料的名字相同
 code_reserved <- c("prec", "num", "c0", "c1", "shape", "rate", "draws", "it", "data", "init", "n_iter", "n_burn", "sum_by",
-  "resid", "kept")
+  "resid", "kept", "u", "u_new", "log_ratio", "accept", "ok", "cur", "new", "sel", "h", "out", "mh_new", "mh_count", "mh_adapt",
+  "logit_loglik", "pcm_loglik", "ordered_loglik")
+
+# 式子裡 v[...] 的索引（每次出現一組）；v 不帶索引出現時是 list()
+code_indices <- function(exprs, v) {
+  found <- list()
+  walk <- function(e) {
+    if (is.name(e) && as.character(e) == v) found[[length(found) + 1]] <<- list()
+    if (!is.call(e)) return(invisible())
+    if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) {
+      found[[length(found) + 1]] <<- as.list(e)[-(1:2)]
+      for (i in seq_along(e)[-(1:2)]) if (!identical(e[[i]], quote(expr = ))) walk(e[[i]])
+      return(invisible())
+    }
+    for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) walk(e[[i]])
+  }
+  for (e in exprs) walk(e)
+  found
+}
+
+# 無界尺度的轉換（R/gibbs.R 的 to_free()、from_free()、log_jacobian()）寫成程式文字
+code_free <- function(s) {
+  num <- function(x) code_par(x)
+  if (is.finite(s[1]) && is.finite(s[2])) {
+    return(list(scale = "logit", to = \(x) sprintf("qlogis((%s - %s) / %s)", x, num(s[1]), num(s[2] - s[1])),
+      from = \(u) sprintf("%s + %s * plogis(%s)", num(s[1]), num(s[2] - s[1]), u),
+      jac = \(u) sprintf("(plogis(%s, log.p = TRUE) + plogis(-%s, log.p = TRUE))", u, u)))
+  }
+  if (is.finite(s[1])) {
+    lo <- if (s[1] == 0) "" else sprintf(" - %s", num(s[1]))
+    return(list(scale = "log", to = \(x) if (lo == "") sprintf("log(%s)", x) else sprintf("log(%s%s)", x, lo),
+      from = \(u) if (lo == "") sprintf("exp(%s)", u) else sprintf("%s + exp(%s)", num(s[1]), u), jac = \(u) u))
+  }
+  if (is.finite(s[2])) {
+    return(list(scale = "log", to = \(x) sprintf("log(%s - %s)", num(s[2]), x), from = \(u) sprintf("%s - exp(%s)", num(s[2]), u),
+      jac = \(u) u))
+  }
+  list(scale = NULL, to = \(x) x, from = \(u) u, jac = NULL)
+}
 
 #' Write the sampler of a model as R code
 #'
@@ -145,12 +183,15 @@ code_reserved <- c("prec", "num", "c0", "c1", "shape", "rate", "draws", "it", "d
 #' are calls to [cond_draw_pg()] and [cond_draw_tnorm()].
 #'
 #' With the same seed the function draws the same values as
-#' `cond_gibbs(cm, rng = "r", moves = FALSE)`, up to the order of floating
-#' point sums.
+#' `cond_gibbs(cm, rng = "r", mh = "rw", moves = FALSE)`, up to the order of
+#' floating point sums.
 #'
 #' Blocks that can be written so far: normal blocks whose children are logit,
-#' probit or normal rows, and gamma and inverse gamma blocks. For any other
-#' block the error names it.
+#' probit or normal rows, gamma and inverse gamma blocks, and Metropolis
+#' blocks (random walk, with the step sizes tuned during burn-in) whose
+#' children are logit, probit, normal, lognormal, partial credit or ordered
+#' rows. For any other block the error names it. With Metropolis blocks the
+#' function also returns `accept`, the acceptance rate of each.
 #'
 #' @param cm A model from [cond_model()].
 #' @param method `"gibbs"` for the sampler, `"ecm"` for the ECM algorithm
@@ -232,6 +273,197 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     k <- b$prior_decl
     if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(b$n_elem))) code_stop("the prior of `%s` does not cover its elements in order", b$var)
     k
+  }
+  # ---- MH 區塊（隨機漫步，和 cond_gibbs(mh = "rw") 相同）----
+  mh_blocks <- Filter(\(b) b$update == "mh", plan)
+  mh_setup <- character()
+  mh_body <- character()
+  helpers <- character()
+  setup <- function(...) mh_setup <<- c(mh_setup, paste0("  ", sprintf(...)))
+  mline <- function(...) mh_body <<- c(mh_body, paste0("    ", sprintf(...)))
+  # 一個宣告每一列的對數密度（程式文字）
+  row_loglik <- function(kc, who) {
+    d <- cm$ir$decls[[kc]]
+    fam <- cm$families[[kc]]
+    if (d$truncated) code_stop("the truncated rows of `%s` under the mh block `%s`", d$target, who)
+    y <- if (d$target %in% est) {
+      if (!identical(as.integer(cm$elem_of_row[[kc]]), seq_len(d$n_rows))) code_stop("the rows of `%s` are not its elements in order", d$target)
+      d$target
+    } else {
+      target_text(kc)
+    }
+    arg <- function(e, par = FALSE) note(code_strip(cm, kc, e), par)
+    if (fam$type == "logit") {
+      helpers <<- union(helpers, "logit")
+      return(sprintf("logit_loglik(%s, %s, %s)", y, arg(fam$size), arg(fam$eta)))
+    }
+    if (fam$type == "probit") return(sprintf("pnorm(ifelse(%s > 0.5, 1, -1) * %s, log.p = TRUE)", y, arg(fam$eta, TRUE)))
+    if (fam$type == "gauss") {
+      if (fam$log_response) return(sprintf("dlnorm(%s, %s, %s, log = TRUE)", y, arg(fam$eta), arg(fam$scale)))
+      return(sprintf("dnorm(%s, %s, %s, log = TRUE)", y, arg(fam$eta), arg(fam$scale)))
+    }
+    a <- jaba.ir::ir_dist_args(d)
+    if (is_ordinal_dist(d$dist)) {
+      # 切點要是「列 × 步驟」的矩陣
+      cut <- code_strip(cm, kc, a$cut)
+      val <- tryCatch(eval(cut, cm$values, cm$input_env), error = function(e) NULL)
+      cut_text <- if (is.matrix(val) && nrow(val) == d$n_rows) {
+        note(cut)
+      } else if (!is.null(val) && !is.matrix(val) && length(code_indices(list(a$cut), d$index_names[1])) == 0) {
+        sprintf("matrix(%s, %d, %d, byrow = TRUE)", note(cut), d$n_rows, length(val))
+      } else {
+        code_stop("the cutpoints of `%s`", d$target)
+      }
+      L <- if (is.matrix(val)) ncol(val) else length(val)
+      if (d$dist %in% c("dpcm", "dtppcm")) {
+        disc <- if (is.null(a$disc)) 1 else code_strip(cm, kc, a$disc)
+        dv <- tryCatch(eval(disc, cm$values, cm$input_env), error = function(e) NULL)
+        if (is.null(dv) || !(length(dv) %in% c(1, d$n_rows) || (is.matrix(dv) && identical(dim(dv), c(d$n_rows, L))))) {
+          code_stop("the discrimination of `%s`", d$target)
+        }
+        helpers <<- union(helpers, "pcm")
+        return(sprintf("pcm_loglik(%s, %s, %s, %s)", y, arg(a$eta), cut_text, note(disc)))
+      }
+      helpers <<- union(helpers, "ordered")
+      return(sprintf("ordered_loglik(%s, %s, %s, %s)", y, arg(a$eta), cut_text, if (d$dist == "dordlogit") "plogis" else "pnorm"))
+    }
+    code_stop("the %s rows of `%s` under the mh block `%s`", d$dist, d$target, who)
+  }
+  # 區塊自己的先驗，每個元素一個值。截斷常態的正規化常數在接受比裡消掉，不寫
+  prior_text <- function(b) {
+    k <- b$prior_decl
+    d <- cm$ir$decls[[k]]
+    v <- b$var
+    args <- lapply(jaba.ir::ir_dist_args(d), \(e) code_strip(cm, k, e))
+    # 元素的順序和宣告的列不同（矩陣）時，先驗的參數要每個元素都一樣
+    in_order <- identical(as.integer(cm$elem_of_row[[k]]), seq_len(b$n_elem))
+    same <- all(vapply(args, \(e) length(tryCatch(eval(e, cm$values, cm$input_env), error = function(err) 1:2)) == 1, logical(1)))
+    if (!in_order && !(same && identical(sort(as.integer(cm$elem_of_row[[k]])), seq_len(b$n_elem)))) {
+      code_stop("the prior of `%s` does not cover its elements in order", v)
+    }
+    a <- lapply(args, note)
+    if (d$truncated && (d$dist != "dnorm" || any(all.vars(d$rhs) %in% est))) code_stop("the truncated %s prior of `%s`", d$dist, v)
+    switch(d$dist,
+      dnorm = sprintf("dnorm(%s, %s, %s, log = TRUE)", v, a$mean, a$sd),
+      dlnorm = sprintf("dlnorm(%s, %s, %s, log = TRUE)", v, a$meanlog, a$sdlog),
+      dgamma = sprintf("dgamma(%s, shape = %s, scale = %s, log = TRUE)", v, a$shape, a$scale),
+      dinvgamma = sprintf("(dgamma(1 / %s, shape = %s, scale = %s, log = TRUE) - 2 * log(%s))", v, a$shape, a$rate, v),
+      code_stop("the %s prior of the mh block `%s`", d$dist, v))
+  }
+  for (b in mh_blocks) {
+    v <- b$var
+    n <- b$n_elem
+    own_names <- c(sprintf("%s_new", v), sprintf("mh_%s", v), sprintf("log_target_%s", v), sprintf("unit_%s", v), sprintf("pos_%s", v))
+    if (any(own_names %in% c(est, data_names))) code_stop("a name like `%s_new` is used by the generated code", v)
+    if (!is.null(b$free)) code_stop("the mh block `%s` has fixed elements", v)
+    unit <- !is.null(b$unit)
+    n_out <- if (unit) b$n_unit else n
+    x <- cm$values[[v]]
+    if (unit) {
+      unit_text <- if (is.matrix(x) && identical(as.integer(b$unit), as.integer(row(x)))) {
+        sprintf("row(%s)", v)
+      } else if (is.matrix(x) && identical(as.integer(b$unit), as.integer(col(x)))) {
+        sprintf("col(%s)", v)
+      } else {
+        code_text(as.integer(b$unit))
+      }
+      pos_text <- if (is.matrix(x) && identical(as.integer(b$pos), as.integer(col(x)))) {
+        sprintf("col(%s)", v)
+      } else if (is.matrix(x) && identical(as.integer(b$pos), as.integer(row(x)))) {
+        sprintf("row(%s)", v)
+      } else {
+        code_text(as.integer(b$pos))
+      }
+      setup("# %s is updated one unit at a time: unit_%s says which unit an element belongs to, pos_%s its place in the unit", v, v, v)
+      setup("unit_%s <- as.vector(%s)", v, unit_text)
+      setup("pos_%s <- as.vector(%s)", v, pos_text)
+    }
+    what <- if (unit) sprintf("every unit of %s", v) else if (n == 1) v else sprintf("every element of %s", v)
+    setup("# log conditional density of %s, up to a constant: its prior plus the rows that read it", what)
+    setup("log_target_%s <- function(%s) {", v, v)
+    prior <- prior_text(b)
+    if (unit) setup("  out <- sum_by(rep_len(%s, %d), unit_%s, %d)", prior, n, v, n_out) else setup("  out <- rep_len(%s, %d)", prior, n)
+    ord <- cm$ordered[[v]]
+    if (!is.null(ord)) {
+      grp <- if (unit) b$unit else ord$slice
+      one_to_one <- all(tapply(grp, ord$slice, \(g) length(unique(g))) == 1) && length(unique(grp)) == length(unique(ord$slice))
+      if (!unit || !one_to_one) code_stop("the ordered() constraint of the mh block `%s`", v)
+      setup("  # ordered(): a unit whose elements are not increasing has density 0")
+      setup("  out <- out + sum_by(ifelse(%s[%s] > %s[%s], 0, -Inf), %s, %d)", v, code_text(as.integer(ord$hi)), v, code_text(as.integer(ord$lo)),
+        code_text(as.integer(b$unit[ord$lo])), n_out)
+    }
+    for (child in b$children) {
+      if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+      kc <- child$decl
+      d <- cm$ir$decls[[kc]]
+      want <- if (unit) child$unit_row else child$elem
+      if (is.null(want) || anyNA(want) || length(want) != d$n_rows) code_stop("which rows of `%s` read `%s`", child$target, v)
+      exprs <- lapply(c(jaba.ir::ir_dist_args(d), list(cm$families[[kc]]$eta, cm$families[[kc]]$scale)), \(e) if (is.null(e)) NULL else
+        tryCatch(code_strip(cm, kc, e), error = function(err) NULL))
+      cand <- list(1)
+      for (ix in code_indices(Filter(Negate(is.null), exprs), v)) {
+        cand <- c(cand, Filter(\(e) !identical(e, quote(expr = )), ix))
+        if (!unit && length(ix) > 0) cand <- c(list(code_group(cm, kc, v, ix, child$elem)), cand)
+      }
+      g <- NULL
+      for (e in Filter(Negate(is.null), cand)) {
+        got <- tryCatch(rep_len(as.integer(eval(e, cm$values, cm$input_env)), d$n_rows), error = function(err) NULL)
+        if (!is.null(got) && identical(got, as.integer(want))) {
+          g <- e
+          break
+        }
+      }
+      if (is.null(g)) code_stop("which rows of `%s` read `%s`", child$target, v)
+      setup("  out <- out + sum_by(rep_len(%s, %d), %s, %d)", row_loglik(kc, v), d$n_rows, note(g), n_out)
+    }
+    setup("  out")
+    setup("}")
+    setup("mh_%s <- mh_new(%d)", v, n)
+    f <- code_free(b$support)
+    on <- if (is.null(f$scale)) "" else sprintf(" on the %s scale (u = %s; the change of variable adds %s to the log density)", f$scale,
+      f$to(v), if (f$scale == "log") "u" else "log(p) + log(1 - p)")
+    if (!unit) {
+      mline("# %s | rest: random-walk Metropolis%s, every element on its own", v, on)
+      mline("u <- %s", f$to(v))
+      mline("u_new <- u + mh_%s$step * rnorm(%d)", v, n)
+      mline("%s_new <- %s", v, v)
+      mline("%s_new[] <- %s", v, f$from("u_new"))
+      if (is.null(f$jac)) {
+        mline("log_ratio <- log_target_%s(%s_new) - log_target_%s(%s)", v, v, v, v)
+      } else {
+        mline("log_ratio <- log_target_%s(%s_new) + %s - log_target_%s(%s) - %s", v, v, f$jac("u_new"), v, v, f$jac("u"))
+      }
+      mline("accept <- log(runif(%d)) < log_ratio", n)
+      mline("accept[is.na(accept)] <- FALSE")
+      mline("%s[accept] <- %s_new[accept]", v, v)
+      mline("mh_%s <- mh_count(mh_%s, accept, 1)", v, v)
+    } else {
+      mline("# %s | rest: random-walk Metropolis%s. Units do not share rows, so all units move at once,", v, on)
+      mline("# one element of each unit at a time")
+      mline("cur <- log_target_%s(%s)", v, v)
+      mline("for (h in seq_len(%d)) {", max(b$pos))
+      mline("  sel <- pos_%s == h", v)
+      mline("  u <- %s", f$to(v))
+      mline("  u_new <- u")
+      mline("  u_new[sel] <- u[sel] + mh_%s$step[sel] * rnorm(sum(sel))", v)
+      mline("  %s_new <- %s", v, v)
+      mline("  %s_new[] <- %s", v, f$from("u_new"))
+      mline("  new <- log_target_%s(%s_new)", v, v)
+      if (is.null(f$jac)) {
+        mline("  log_ratio <- new - cur")
+      } else {
+        mline("  log_ratio <- new - cur + sum_by(%s - %s, unit_%s[sel], %d)", f$jac("u_new[sel]"), f$jac("u[sel]"), v, b$n_unit)
+      }
+      mline("  ok <- log(runif(%d)) < log_ratio", b$n_unit)
+      mline("  ok[is.na(ok)] <- FALSE")
+      mline("  cur[ok] <- new[ok]")
+      mline("  accept <- sel & ok[unit_%s]", v)
+      mline("  %s[accept] <- %s_new[accept]", v, v)
+      mline("  mh_%s <- mh_count(mh_%s, accept, sel)", v, v)
+      mline("}")
+    }
+    mh_body <- c(mh_body, "")
+    mh_setup <- c(mh_setup, "")
   }
   # ---- 常態區塊 ----
   for (b in plan) {
@@ -325,13 +557,14 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     line("%s[] <- %srgamma(%d, shape = shape, rate = rate)", v, if (b$update == "gamma") "" else "1 / ", b$n_elem)
     blank()
   }
-  other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma"), plan)
+  other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma", "mh"), plan)
   if (length(other) > 0) code_stop("the %s block `%s`", other[[1]]$update, other[[1]]$var)
   # ---- 組起來 ----
   model_lines <- deparse(cm$code %||% quote(NULL))
   head <- c(
     sprintf("# Gibbs sampler written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond")),
-    "# One sweep: augmentation variables, then every block from its full conditional.",
+    if (length(mh_blocks) > 0) "# One sweep: the Metropolis blocks, augmentation variables, then every other block from its full conditional." else
+      "# One sweep: augmentation variables, then every block from its full conditional.",
     "# cond_draw_pg() and cond_draw_tnorm() are the two samplers R does not have.",
     sprintf("%s <- function(data, n_iter = 2000, n_burn = 1000, init = list()) {", name),
     "  cond_draw_pg <- jaba.cond::cond_draw_pg",
@@ -341,6 +574,58 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     "    s <- rowsum(x, rep_len(g, length(x)))",
     "    replace(numeric(n), as.integer(rownames(s)), s[, 1])",
     "  }")
+  if (length(mh_blocks) > 0) head <- c(head,
+    "  # Metropolis bookkeeping for one block: step sizes, and how often each element was proposed and accepted",
+    "  mh_new <- function(n) list(step = rep(0.5, n), accepted = numeric(n), tries = numeric(n), batch_accepted = numeric(n), batch_tries = numeric(n))",
+    "  mh_count <- function(m, accept, tried) {",
+    "    m$accepted <- m$accepted + accept",
+    "    m$tries <- m$tries + tried",
+    "    m$batch_accepted <- m$batch_accepted + accept",
+    "    m$batch_tries <- m$batch_tries + tried",
+    "    m",
+    "  }",
+    "  # tune the steps: larger where more than 44% of the proposals were accepted, smaller where fewer",
+    "  mh_adapt <- function(m) {",
+    "    ready <- m$batch_tries >= 20",
+    "    m$step[ready] <- m$step[ready] * exp(m$batch_accepted[ready] / m$batch_tries[ready] - 0.44)",
+    "    m$batch_accepted[ready] <- 0",
+    "    m$batch_tries[ready] <- 0",
+    "    m",
+    "  }")
+  if ("logit" %in% helpers) head <- c(head,
+    "  # log density of a binomial row with log-odds eta",
+    "  logit_loglik <- function(y, size, eta) lchoose(size, y) + y * eta - size * (pmax(eta, 0) + log1p(exp(-abs(eta))))")
+  if ("pcm" %in% helpers) head <- c(head,
+    "  # log P(y) in the partial credit model. cut is rows by steps; going from category h to h + 1 adds disc * (eta - cut[, h])",
+    "  pcm_loglik <- function(y, eta, cut, disc) {",
+    "    steps <- disc * (eta - cut)",
+    "    lp <- cbind(0, steps)",
+    "    for (h in seq_len(ncol(steps))[-1]) lp[, h + 1] <- lp[, h] + steps[, h]",
+    "    top <- apply(lp, 1, max)",
+    "    lp[cbind(seq_along(y), y)] - (top + log(rowSums(exp(lp - top))))",
+    "  }")
+  if ("ordered" %in% helpers) head <- c(head,
+    "  # log P(y) in the cumulative model: P(y <= h) = cdf(cut[, h] - eta). cut is rows by steps",
+    "  ordered_loglik <- function(y, eta, cut, cdf) {",
+    "    z <- cbind(-Inf, cut - eta, Inf)",
+    "    a <- z[cbind(seq_along(y), y)]",
+    "    b <- z[cbind(seq_along(y), y + 1)]",
+    "    right <- a > 0 & b > a   # both ends in the right tail: subtract upper tail probabilities",
+    "    lower <- function(q) cdf(q, log.p = TRUE)",
+    "    upper <- function(q) cdf(q, lower.tail = FALSE, log.p = TRUE)",
+    "    out <- numeric(length(y))",
+    "    out[right] <- upper(a[right]) + log1p(-exp(upper(b[right]) - upper(a[right])))",
+    "    left <- !right & b > a",
+    "    out[left] <- lower(b[left]) + log1p(-exp(lower(a[left]) - lower(b[left])))",
+    "    out[!(b > a)] <- -Inf   # cutpoints out of order",
+    "    out",
+    "  }")
+  body <- c(mh_body, body)
+  if (length(mh_blocks) > 0) body <- c(body,
+    "    # during burn-in, tune the Metropolis steps every 50 sweeps",
+    "    if (it <= n_burn && it %% 50 == 0) {",
+    sprintf("      mh_%s <- mh_adapt(mh_%s)", names(mh_blocks), names(mh_blocks)),
+    "    }", "")
   used_data <- union(used_data, character())
   out <- c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values")
   for (v in est) {
@@ -349,6 +634,9 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
     out <- c(out, sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v))
   }
+  if (length(mh_setup) > 0) out <- c(out, "", mh_setup[-length(mh_setup)])
+  accept_text <- if (length(mh_blocks) == 0) "" else sprintf(", accept = c(%s)",
+    paste(sprintf("%s = sum(mh_%s$accepted) / sum(mh_%s$tries)", names(mh_blocks), names(mh_blocks), names(mh_blocks)), collapse = ", "))
   cols <- unlist(lapply(est, \(v) elem_names(v, n_of(v))))
   names_code <- paste(vapply(est, \(v) if (n_of(v) == 1) sprintf("\"%s\"", v) else sprintf("sprintf(\"%s[%%d]\", seq_len(%d))", v, n_of(v)), ""), collapse = ", ")
   out <- c(out, "",
@@ -356,7 +644,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     "  for (it in seq_len(n_burn + n_iter)) {", body,
     sprintf("    if (it > n_burn) draws[it - n_burn, ] <- c(%s)", paste(est, collapse = ", ")),
     "  }",
-    sprintf("  list(draws = draws, values = list(%s))", paste(sprintf("%s = %s", est, est), collapse = ", ")),
+    sprintf("  list(draws = draws, values = list(%s)%s)", paste(sprintf("%s = %s", est, est), collapse = ", "), accept_text),
     "}")
   out <- unname(out)
   if (!is.null(file)) writeLines(out, file)

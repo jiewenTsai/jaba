@@ -51,10 +51,13 @@ are calls to [cond_draw_pg()] and [cond_draw_tnorm()].
 }
 \details{
 With the same seed the function draws the same values as
-`cond_gibbs(cm, rng = "r", moves = FALSE)`, up to the order of floating
-point sums.
+`cond_gibbs(cm, rng = "r", mh = "rw", moves = FALSE)`, up to the order of
+floating point sums.
 
 Blocks that can be written so far: normal blocks whose children are logit,
-probit or normal rows, and gamma and inverse gamma blocks. For any other
-block the error names it.
+probit or normal rows, gamma and inverse gamma blocks, and Metropolis
+blocks (random walk, with the step sizes tuned during burn-in) whose
+children are logit, probit, normal, lognormal, partial credit or ordered
+rows. For any other block the error names it. With Metropolis blocks the
+function also returns `accept`, the acceptance rate of each.
 }

@@ -40,8 +40,24 @@ test_that("the written code stands alone: no model object, start values and a fi
   expect_named(out$values, c("a", "b", "theta"))
 })
 
+test_that("the written Metropolis blocks take the same steps as cond_gibbs(mh = \"rw\")", {
+  dp <- sim_poly(N = 80, J = 4, K = 4)
+  cases <- list(list(model_probit_ln, sim_2pl(N = 60, J = 5)), list(model_pcm, sim_poly(N = 80, J = 4, K = 3)),
+    list(model_gpcm, dp), list(model_tppcm, dp), list(model_grm, dp))
+  for (case in cases) {
+    cm <- cond_model(case[[1]], case[[2]])
+    f <- run_code(cond_code(cm))
+    set.seed(11)
+    a <- cond_gibbs(cm, n_iter = 100, n_burn = 250, rng = "r", mh = "rw", moves = FALSE)
+    set.seed(11)
+    b <- expect_no_warning(f(case[[2]], n_iter = 100, n_burn = 250))
+    expect_equal(b$draws, a$draws, tolerance = 1e-10)
+    expect_equal(b$accept, a$accept[names(b$accept)], tolerance = 1e-12)
+  }
+})
+
 test_that("blocks that cannot be written yet are named", {
-  expect_error(cond_code(cond_model(model_pcm, sim_poly(N = 60, J = 3, K = 3))), "the mh block `s`")
+  expect_error(cond_code(cond_model(model_nrm, sim_poly(N = 60, J = 3, K = 3))), "the mh block `sl` has fixed elements")
   expect_error(cond_code(cond_model(model_lca, sim_lca())), "the dirichlet block `w`")
   expect_error(cond_code(cond_model(model_rt, sim_2pl(N = 30, J = 3)), "ecm"), "quadrature")
 })
