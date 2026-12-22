@@ -209,11 +209,14 @@ expr_program <- function(e, vars, values, index, env, n) {
   list(op = op, arg = arg, leaf = leaf, cons = cons, sub = sub, L = as.integer(L), depth = as.integer(depth))
 }
 
-# 類別機率是 softmax 的宣告：部分給分（PCM、GPCM、TPPCM）與名目 logit
-is_softmax_decl <- function(cm, k) {
+# 梯度可以和概似一起算的類別宣告：部分給分（PCM、GPCM、TPPCM）、名目 logit、累積 logit 與 probit（GRM）
+has_score <- function(cm, k) {
   d <- cm$ir$decls[[k]]
-  !d$truncated && (d$dist == "dcatlogit" || (is_ordinal_dist(d$dist) && ordinal_type(d$dist) == 0L))
+  !d$truncated && (d$dist == "dcatlogit" || is_ordinal_dist(d$dist))
 }
+
+# C++ 核心的代碼：3 部分給分，4 名目 logit，5 累積 logit，6 累積 probit
+score_kind <- function(dist) if (dist == "dcatlogit") 4L else c(3L, 5L, 6L)[ordinal_type(dist) + 1L]
 
 # 宣告 k 的對數概似與各方向的導數，依 group 加總（n × (1 + 方向數)）。moved 是每個方向移動 h 之後的值，
 # 沒讀到移動變數的引數不重算
@@ -231,6 +234,6 @@ score_by <- function(cm, k, values, moved, h, group, n) {
     changed <- names(v)[!mapply(identical, v, values[names(v)])]
     lapply(seq_along(exprs), \(i) if (any(reads[[i]] %in% changed)) arg(i, v))
   })
-  .score_by(if (d$dist == "dcatlogit") 4L else 3L, base, values, moved_args, moved, h, dbl(decl_target(cm, k, values)),
+  .score_by(score_kind(d$dist), base, values, moved_args, moved, h, dbl(decl_target(cm, k, values)),
     as.integer(group), as.integer(n))
 }

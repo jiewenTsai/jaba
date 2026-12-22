@@ -236,7 +236,7 @@ affine_parts <- function(cm, setup, k, values, unit) {
 # 類別概似在節點權重下的期望值，加上 moved 各方向的梯度與負 Hessian，依 group 加總（.affine_score）。
 # moved 是空的時候只有期望值。moved 不經過快取：移動過的值只用一次，存進去會把目前的值擠掉
 affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess) {
-  if (!is_softmax_decl(cm, k)) return(NULL)
+  if (!has_score(cm, k)) return(NULL)
   unit <- as.integer(unit)
   base <- affine_parts(cm, setup, k, values, unit)
   if (is.null(base)) return(NULL)
@@ -261,7 +261,7 @@ affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess
     }
     out
   })
-  .affine_score(base$kind, base$y, base[c("g0", "G", "cut", "disc")], bumped, h, unit, affine_nodes(setup, values), dbl(W),
+  .affine_score(score_kind(d$dist), base$y, base[c("g0", "G", "cut", "disc")], bumped, h, unit, affine_nodes(setup, values), dbl(W),
     hess, as.integer(group), as.integer(n))
 }
 

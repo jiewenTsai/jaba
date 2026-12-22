@@ -6,6 +6,7 @@
 #include <RcppParallel.h>
 #include <cmath>
 #include <libjaba.hpp>
+#include "cumulative.h"
 
 using PM = libjaba::PureMath;
 
@@ -470,6 +471,63 @@ struct RowScore : public RcppParallel::Worker {
   }
 };
 
+// 累積模型（kind 5：logit，6：probit）：每列只用到上下兩個切點。引數是 eta、cut
+struct RowCum : public RcppParallel::Worker {
+  const bool logit;
+  const std::vector<Arg>& a;
+  const std::vector<std::vector<int>>& at;
+  const std::vector<Arg>& moved;
+  const double* y;
+  const std::size_t n, J, L;
+  const double h;
+  double* out;
+  RowCum(int kind, const std::vector<Arg>& a_, const std::vector<std::vector<int>>& at_, const std::vector<Arg>& moved_,
+         const double* y_, std::size_t n_, double h_, double* out_)
+      : logit(kind == 5), a(a_), at(at_), moved(moved_), y(y_), n(n_), J(at_.size()), L(a_[1].L), h(h_), out(out_) {}
+  void operator()(std::size_t begin, std::size_t end) {
+    std::size_t depth = 1;
+    for (const Arg& x : a) depth = std::max(depth, x.depth());
+    for (const Arg& x : moved) depth = std::max(depth, x.depth());
+    std::vector<double> stack(BLOCK * depth), base(BLOCK * (1 + L)), bump(BLOCK * (1 + L)), sa(BLOCK), sb(BLOCK);
+    std::vector<int> k(BLOCK);
+    for (std::size_t b = begin; b < end; ++b) {
+      const std::size_t from = b * BLOCK, m = std::min(BLOCK, n - from);
+      double *eta = base.data(), *cut = eta + BLOCK;
+      a[0].block(n, 0, from, m, stack.data(), eta);
+      for (std::size_t l = 0; l < L; ++l) a[1].block(n, l, from, m, stack.data(), cut + l * BLOCK);
+      for (std::size_t i = 0; i < m; ++i) {
+        const double yi = y[from + i];
+        const bool ok = std::isfinite(yi) && yi == std::floor(yi) && yi >= 1 && yi <= (double) (L + 1);
+        k[i] = ok ? (int) yi : 0;
+        sa[i] = sb[i] = 0.0;
+        if (!ok) { out[from + i] = libjaba::neg_inf; continue; }
+        const bool ha = k[i] > 1, hb = k[i] <= (int) L;
+        const CumTerms t = cum_terms<PM>(logit, ha, hb, ha ? cut[i + (k[i] - 2) * BLOCK] - eta[i] : 0.0,
+                                         hb ? cut[i + (k[i] - 1) * BLOCK] - eta[i] : 0.0);
+        out[from + i] = t.logp;
+        sa[i] = t.sa;
+        sb[i] = t.sb;
+      }
+      for (std::size_t j = 0; j < J; ++j) {
+        double* g = out + (j + 1) * n + from;
+        std::fill_n(g, m, 0.0);
+        if (at[j][0] >= 0) {
+          moved[at[j][0]].block(n, 0, from, m, stack.data(), bump.data());
+          for (std::size_t i = 0; i < m; ++i) g[i] -= (sa[i] + sb[i]) * (bump[i] - eta[i]);
+        }
+        if (at[j][1] >= 0) {
+          for (std::size_t l = 0; l < L; ++l) moved[at[j][1]].block(n, l, from, m, stack.data(), bump.data() + l * BLOCK);
+          for (std::size_t i = 0; i < m; ++i) {
+            if (k[i] > 1) g[i] += sa[i] * (bump[i + (k[i] - 2) * BLOCK] - cut[i + (k[i] - 2) * BLOCK]);
+            if (k[i] >= 1 && k[i] <= (int) L) g[i] += sb[i] * (bump[i + (k[i] - 1) * BLOCK] - cut[i + (k[i] - 1) * BLOCK]);
+          }
+        }
+        for (std::size_t i = 0; i < m; ++i) g[i] /= h;
+      }
+    }
+  }
+};
+
 // 回傳 n_group × (1 + J)：對數概似與各方向的導數，依 group 加總
 // [[Rcpp::export(.score_by)]]
 Rcpp::NumericMatrix score_by(int kind, const Rcpp::List& args, const Rcpp::List& values, const Rcpp::List& moved_args,
@@ -490,10 +548,14 @@ Rcpp::NumericMatrix score_by(int kind, const Rcpp::List& args, const Rcpp::List&
       if (moved.back().L != a[i].L) Rcpp::stop("score_by: an argument changed its number of columns");
     }
   }
-  const std::size_t K = kind == 3 ? a[1].L + 1 : a[0].L;
   double* rows = scratch(0, n * (1 + J));
-  RowScore w(kind, a, at, moved, y.begin(), n, K, h, rows);
-  run_rows(n, w);
+  if (kind >= 5) {
+    RowCum w(kind, a, at, moved, y.begin(), n, h, rows);
+    run_rows(n, w);
+  } else {
+    RowScore w(kind, a, at, moved, y.begin(), n, kind == 3 ? a[1].L + 1 : a[0].L, h, rows);
+    run_rows(n, w);
+  }
   Rcpp::NumericMatrix out(n_group, 1 + J);
   for (std::size_t c = 0; c <= J; ++c) {
     double* o = out.begin() + c * n_group;

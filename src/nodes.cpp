@@ -7,6 +7,7 @@
 #include <cmath>
 #include <libjaba.hpp>
 #include <libjaba/backend_r.hpp>
+#include "cumulative.h"
 
 using B = libjaba::RBackend;
 // 多緒 worker 裡只用純 C++ 的分配函數（libjaba/math_pure.hpp），不呼叫 R 的 Rmath
@@ -412,6 +413,61 @@ struct AffineScore : public RcppParallel::Worker {
   }
 };
 
+// 累積模型的版本：每列的上下切點減 eta 對積分變數是一次式，
+//   b(q) = b0 - sum_d G_d t_d，a(q) = a0 - sum_d G_d t_d，方向 j 的導數也是一次式
+struct CumScore : public RcppParallel::Worker {
+  const bool logit;
+  const arma::vec& g0;
+  const arma::mat &G, &cut;
+  const std::vector<arma::vec>& dg0;
+  const std::vector<arma::mat>&dG, &dcut;
+  const double* y;
+  const int* unit;
+  const arma::cube& T;
+  const arma::mat& W;
+  const bool hess;
+  const arma::uword Q, L, D, J;
+  double* out;
+  CumScore(int kind, const arma::vec& g0_, const arma::mat& G_, const arma::mat& cut_, const std::vector<arma::vec>& dg0_,
+           const std::vector<arma::mat>& dG_, const std::vector<arma::mat>& dcut_, const double* y_, const int* unit_,
+           const arma::cube& T_, const arma::mat& W_, bool hess_, double* out_)
+      : logit(kind == 5), g0(g0_), G(G_), cut(cut_), dg0(dg0_), dG(dG_), dcut(dcut_), y(y_), unit(unit_), T(T_), W(W_),
+        hess(hess_), Q(T_.n_cols), L(cut_.n_cols), D(G_.n_cols), J(dg0_.size()), out(out_) {}
+  void operator()(std::size_t begin, std::size_t end) {
+    const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
+    std::vector<double> da(J), db(J);
+    for (std::size_t r = begin; r < end; ++r) {
+      double* o = out + r * P;
+      std::fill_n(o, P, 0.0);
+      if (unit[r] == NA_INTEGER) continue;
+      const arma::uword u = (arma::uword) unit[r] - 1, ut = T.n_rows == 1 ? 0 : u;
+      const double yr = y[r];
+      if (!std::isfinite(yr) || yr != std::floor(yr) || yr < 1 || yr > (double) (L + 1)) { o[0] = libjaba::neg_inf; continue; }
+      const arma::uword k = (arma::uword) yr;
+      const bool ha = k > 1, hb = k <= L;
+      for (arma::uword q = 0; q < Q; ++q) {
+        const double w = W(u, q);
+        double eta = g0[r];
+        for (arma::uword d = 0; d < D; ++d) eta += G(r, d) * T(ut, q, d);
+        const CumTerms t = cum_terms<PM>(logit, ha, hb, ha ? cut(r, k - 2) - eta : 0.0, hb ? cut(r, k - 1) - eta : 0.0);
+        o[0] += w * t.logp;
+        for (arma::uword j = 0; j < J; ++j) {
+          double de = dg0[j][r];
+          for (arma::uword d = 0; d < D; ++d) de += dG[j](r, d) * T(ut, q, d);
+          da[j] = ha ? dcut[j](r, k - 2) - de : 0.0;
+          db[j] = hb ? dcut[j](r, k - 1) - de : 0.0;
+          o[1 + j] += w * (t.sa * da[j] + t.sb * db[j]);
+        }
+        if (!hess) continue;
+        double* H = o + 1 + J;
+        for (arma::uword i = 0; i < J; ++i) for (arma::uword j = 0; j <= i; ++j, ++H) {
+          *H -= w * (t.haa * da[i] * da[j] + t.hbb * db[i] * db[j] + t.hab * (da[i] * db[j] + db[i] * da[j]));
+        }
+      }
+    }
+  }
+};
+
 // 回傳 n_group × (1 + J + J(J+1)/2)：期望對數概似、梯度、負 Hessian 的下三角（依列排）
 // [[Rcpp::export(.affine_score)]]
 Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List& base, const Rcpp::List& moved, double h,
@@ -422,17 +478,33 @@ Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List&
   for (arma::uword r = 0; r < n; ++r) {
     if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows)) Rcpp::stop("unit index out of range");
   }
-  const CatCoef c = cat_coef(kind, base, n);
+  const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
+  std::vector<double> rows(n * P);
+  CatCoef c;
   std::vector<CatCoef> dc;
+  if (kind >= 5) {
+    const arma::vec g0 = Rcpp::as<arma::vec>(base["g0"]);
+    const arma::mat G = Rcpp::as<arma::mat>(base["G"]), cut = Rcpp::as<arma::mat>(base["cut"]);
+    std::vector<arma::vec> dg0;
+    std::vector<arma::mat> dG, dcut;
+    for (arma::uword j = 0; j < J; ++j) {
+      const Rcpp::List mj = moved[j];
+      dg0.push_back((Rcpp::as<arma::vec>(mj["g0"]) - g0) / h);
+      dG.push_back((Rcpp::as<arma::mat>(mj["G"]) - G) / h);
+      dcut.push_back((Rcpp::as<arma::mat>(mj["cut"]) - cut) / h);
+    }
+    CumScore w(kind, g0, G, cut, dg0, dG, dcut, y.memptr(), unit.begin(), T, W, hess, rows.data());
+    RcppParallel::parallelFor(0, n, w, 1024);
+  } else {
+  c = cat_coef(kind, base, n);
   for (arma::uword j = 0; j < J; ++j) {
     dc.push_back(cat_coef(kind, moved[j], n));
     dc[j].A = (dc[j].A - c.A) / h;
     dc[j].B = (dc[j].B - c.B) / h;
   }
-  const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
-  std::vector<double> rows(n * P);
   AffineScore w(c, dc, y.memptr(), unit.begin(), T, W, hess, rows.data());
   RcppParallel::parallelFor(0, n, w, 1024);
+  }
   Rcpp::NumericMatrix out(n_group, P);
   for (arma::uword r = 0; r < n; ++r) {
     const int g = group[r];

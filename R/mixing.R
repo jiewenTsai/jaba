@@ -156,10 +156,10 @@ group_gradient <- function(cm, g, values, u, h = 1e-4) {
   list(f = f0, G = G)
 }
 
-# 部分給分與名目 logit 的概似：值與梯度走過資料一次就算完（src/expr.cpp 的 .score_by）。
+# 類別概似（部分給分、名目 logit、GRM）：值與梯度走過資料一次就算完（src/expr.cpp 的 .score_by）。
 # 先驗、次序限制與 Jacobian 只有參數那麼多個元素，照舊用差分。有任何子宣告不適用就回傳 NULL
 group_score <- function(cm, g, values, u, h = 1e-6) {
-  if (is.null(cm$prog) || !all(vapply(g$decls, \(k) is_softmax_decl(cm, k), logical(1)))) return(NULL)
+  if (!all(vapply(g$decls, \(k) has_score(cm, k), logical(1)))) return(NULL)
   own <- function(u, values) {
     out <- group_prior(cm, g, values)
     for (i in seq_along(g$vars)) {

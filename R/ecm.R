@@ -1583,11 +1583,11 @@ expected_group_target <- function(cm, setup, g, values, u, weights) {
   out
 }
 
-# 子宣告都是 softmax 類別概似時的牛頓 CM 步：期望值、梯度、Hessian 走過資料一次算完，
+# 子宣告都是類別概似（部分給分、名目 logit、GRM）時的牛頓 CM 步：期望值、梯度、Hessian 走過資料一次算完，
 # 試走一步再走一次。Hessian 每次都是新的，不必沿用舊的。不適用時回傳 NULL
 cm_newton_fused <- function(cm, setup, g, values, weights, n_steps = 1, h = 1e-6) {
   weighted <- g$decls %in% setup$weighted_decls
-  if (!all(weighted) || !all(vapply(g$decls, \(k) is_softmax_decl(cm, k), logical(1)))) return(NULL)
+  if (!all(weighted) || !all(vapply(g$decls, \(k) has_score(cm, k), logical(1)))) return(NULL)
   D <- g$D
   bump <- lapply(seq_len(D), \(k) g$tab$pos == k)
   own <- function(values) if (setup$use_prior) group_prior(cm, g, values) else group_order(cm, g, values)
