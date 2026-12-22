@@ -131,6 +131,84 @@ code_par <- function(e) {
   if (single && !(is.numeric(e) && e < 0)) code_text(e) else sprintf("(%s)", code_text(e))
 }
 
+# ---- 訊息 --------------------------------------------------------------------------------------
+# 圖的一條邊：子宣告（因子節點）送給區塊（變數節點）的訊息。Gibbs 和 ECM 的程式都從同一個訊息寫出來：
+# Gibbs 用抽到的擴充變數算訊息，ECM 把訊息對節點權重取期望。
+#   normal：對區塊是二次式，訊息是 (prec, num)。列的線性預測式 eta = c0 + c1 * x[group]
+#   gamma ：對精確度或變異數是 Gamma 形，訊息是 (shape, rate)
+# expr(k, e)：宣告 k 的式子 e 換成程式用的式子（ECM 會把積分變數換成節點）
+code_message <- function(cm, b, child, expr = \(k, e) code_strip(cm, k, e)) {
+  v <- b$var
+  if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
+  kc <- child$decl
+  fam <- cm$families[[kc]]
+  m <- list(from = child$target, to = v, decl = kc, family = fam$type, rows = cm$ir$decls[[kc]]$n_rows, n = b$n_elem)
+  if (b$update == "normal") {
+    if (!fam$type %in% c("logit", "probit", "gauss")) code_stop("the %s rows of `%s` under the normal block `%s`", fam$type, child$target, v)
+    af <- code_affine(expr(kc, fam$eta), v)
+    g <- if (!is.null(af)) code_group(cm, kc, v, af$index, child$elem)
+    if (is.null(af) || is.null(g)) code_stop("the linear predictor of `%s` as a function of `%s`", child$target, v)
+    m$kind <- "normal"
+    m$c1 <- code_simplify(call("(", af$c1))
+    m$c0 <- af$c0
+    m$group <- g
+    if (fam$type == "logit") m$size <- code_strip(cm, kc, fam$size)
+    if (fam$type == "gauss") m$scale <- expr(kc, fam$scale)
+    return(m)
+  }
+  if (fam$type != "gauss") code_stop("the %s rows of `%s` under the %s block `%s`", fam$type, child$target, b$update, v)
+  sc <- code_strip(cm, kc, fam$scale)
+  ix <- code_indices(list(sc), v)
+  g <- code_group(cm, kc, v, if (length(ix) > 0 && length(ix[[length(ix)]]) > 0) ix[[length(ix)]], child$elem)
+  if (is.null(g)) code_stop("the scale of `%s` as a function of `%s`", child$target, v)
+  # 尺度在 v = 1 的值：列的精確度是 v（或 1 / v）乘上 1 / scale1^2
+  one <- function(e) {
+    if (is.name(e) && as.character(e) == v) return(1)
+    if (!is.call(e)) return(e)
+    if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) return(1)
+    for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- one(e[[i]])
+    e
+  }
+  m$kind <- "gamma"
+  m$scale1 <- one(sc)
+  m$eta <- expr(kc, fam$eta)
+  m$group <- g
+  m
+}
+
+# 訊息寫成程式（不含縮排）。y、resp：子宣告的資料與反應（對數常態是 log(y)）。
+# aug：Gibbs 的擴充變數名字。w：ECM 的節點權重名字（有給就是取期望）
+code_render <- function(m, note, y, resp, aug = NULL, w = NULL) {
+  W <- if (is.null(w)) "" else paste0(w, " * ")
+  g <- note(m$group)
+  n <- m$n
+  if (m$kind == "gamma") {
+    c1 <- if (length(all.vars(m$scale1)) == 0) code_text(1 / eval(m$scale1, baseenv())^2) else sprintf("(1 / %s^2)", note(m$scale1, TRUE))
+    return(c(sprintf("resid <- rep_len(%s - %s, %d)", resp, note(m$eta, TRUE), m$rows),
+      sprintf("shape <- shape + sum_by(rep_len(%s / 2, %d), %s, %d)", w %||% "1", m$rows, g, n),
+      sprintf("rate <- rate + sum_by(%s%s * resid^2 / 2, %s, %d)", W, c1, g, n)))
+  }
+  out <- c(sprintf("c1 <- %s", note(m$c1)), sprintf("c0 <- %s", note(m$c0)))
+  if (m$family == "logit") {
+    if (is.null(aug)) {
+      x_row <- if (identical(m$group, 1)) m$to else sprintf("%s[%s]", m$to, g)
+      out <- c(out, sprintf("omega <- pg_mean(%s, c0 + c1 * %s)   # the mean of the Polya-Gamma variable", note(m$size), x_row))
+      aug <- "omega"
+    }
+    return(c(out, sprintf("prec <- prec + sum_by(%s%s * (c1 * c1), %s, %d)", W, aug, g, n),
+      sprintf("num <- num + sum_by(%sc1 * ((%s - %s / 2) - %s * c0), %s, %d)", W, y, note(m$size, TRUE), aug, g, n)))
+  }
+  if (m$family == "probit") {
+    return(c(out, sprintf("prec <- prec + sum_by(rep_len(c1 * c1, %d), %s, %d)", m$rows, g, n),
+      sprintf("num <- num + sum_by(c1 * (%s - c0), %s, %d)", aug, g, n)))
+  }
+  s2 <- sprintf("%s^2", note(m$scale, TRUE))
+  c(out, sprintf("prec <- prec + sum_by(rep_len(%s(c1 * c1) / %s, %d), %s, %d)", W, s2, m$rows, g, n),
+    sprintf("num <- num + sum_by(rep_len(%sc1 * (%s - c0) / %s, %d), %s, %d)", W, resp, s2, m$rows, g, n))
+}
+
+code_edge_label <- function(m) sprintf("# message %s -> %s (%s rows)", m$from, m$to, m$family)
+
 # 這段程式裡的名字不能和模型、資料的名字相同
 code_reserved <- c("prec", "num", "c0", "c1", "shape", "rate", "draws", "it", "data", "init", "n_iter", "n_burn", "sum_by",
   "resid", "kept", "u", "u_new", "log_ratio", "accept", "ok", "cur", "new", "sel", "h", "out", "mh_new", "mh_count", "mh_adapt",
@@ -476,29 +554,11 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     line("prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), b$n_elem)
     line("num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), b$n_elem)
     for (child in b$children) {
-      if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
-      kc <- child$decl
-      fam <- cm$families[[kc]]
-      if (!fam$type %in% c("logit", "probit", "gauss")) code_stop("the %s rows of `%s` under the normal block `%s`", fam$type, child$target, v)
-      af <- code_affine(code_strip(cm, kc, fam$eta), v)
-      g <- if (!is.null(af)) code_group(cm, kc, v, af$index, child$elem)
-      if (is.null(af) || is.null(g)) code_stop("the linear predictor of `%s` as a function of `%s`", child$target, v)
-      y <- target_text(kc)
-      line("c1 <- %s", note(code_simplify(call("(", af$c1))))
-      line("c0 <- %s", note(af$c0))
-      if (fam$type == "logit") {
-        w <- aug_name(kc)
-        line("prec <- prec + sum_by(%s * (c1 * c1), %s, %d)", w, note(g), b$n_elem)
-        line("num <- num + sum_by(c1 * ((%s - %s / 2) - %s * c0), %s, %d)", y, note(code_strip(cm, kc, fam$size), TRUE), w, note(g), b$n_elem)
-      } else if (fam$type == "probit") {
-        line("prec <- prec + sum_by(rep_len(c1 * c1, %d), %s, %d)", cm$ir$decls[[kc]]$n_rows, note(g), b$n_elem)
-        line("num <- num + sum_by(c1 * (%s - c0), %s, %d)", aug_name(kc), note(g), b$n_elem)
-      } else {
-        resp <- if (fam$log_response) sprintf("log(%s)", y) else y
-        s2 <- sprintf("%s^2", note(code_strip(cm, kc, fam$scale), TRUE))
-        line("prec <- prec + sum_by(rep_len((c1 * c1) / %s, %d), %s, %d)", s2, cm$ir$decls[[kc]]$n_rows, note(g), b$n_elem)
-        line("num <- num + sum_by(c1 * (%s - c0) / %s, %s, %d)", resp, s2, note(g), b$n_elem)
-      }
+      m <- code_message(cm, b, child)
+      y <- target_text(m$decl)
+      line("%s", code_edge_label(m))
+      for (l in code_render(m, note, y, if (cm$families[[m$decl]]$log_response) sprintf("log(%s)", y) else y,
+        aug = if (m$family != "gauss") aug_name(m$decl))) line("%s", l)
     }
     d <- cm$ir$decls[[k]]
     if (d$truncated) {
@@ -523,36 +583,10 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), file
     line("shape <- rep_len(%s, %d)", note(a$shape), b$n_elem)
     line("rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), b$n_elem)
     for (child in b$children) {
-      if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
-      kc <- child$decl
-      fam <- cm$families[[kc]]
-      if (fam$type != "gauss") code_stop("the %s rows of `%s` under the %s block `%s`", fam$type, child$target, b$update, v)
-      sc <- code_strip(cm, kc, fam$scale)
-      probe <- code_affine(sc, v)
-      index <- NULL
-      find <- function(e) {
-        if (!is.call(e)) return(invisible())
-        if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) index <<- as.list(e)[-(1:2)]
-        for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) find(e[[i]])
-      }
-      find(sc)
-      g <- code_group(cm, kc, v, index, child$elem)
-      if (is.null(g)) code_stop("the scale of `%s` as a function of `%s`", child$target, v)
-      one <- function(e) {
-        if (is.name(e) && as.character(e) == v) return(1)
-        if (!is.call(e)) return(e)
-        if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) return(1)
-        for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- one(e[[i]])
-        e
-      }
-      at1 <- one(sc)
-      c1 <- if (length(all.vars(at1)) == 0) code_text(1 / eval(at1, baseenv())^2) else sprintf("(1 / %s^2)", note(at1, TRUE))
-      y <- target_text(kc)
-      resp <- if (fam$log_response) sprintf("log(%s)", y) else y
-      rows <- cm$ir$decls[[kc]]$n_rows
-      line("resid <- rep_len(%s - %s, %d)", resp, note(code_strip(cm, kc, fam$eta), TRUE), rows)
-      line("shape <- shape + sum_by(rep_len(1 / 2, %d), %s, %d)", rows, note(g), b$n_elem)
-      line("rate <- rate + sum_by(%s * resid^2 / 2, %s, %d)", c1, note(g), b$n_elem)
+      m <- code_message(cm, b, child)
+      y <- target_text(m$decl)
+      line("%s", code_edge_label(m))
+      for (l in code_render(m, note, y, if (cm$families[[m$decl]]$log_response) sprintf("log(%s)", y) else y)) line("%s", l)
     }
     line("%s[] <- %srgamma(%d, shape = shape, rate = rate)", v, if (b$update == "gamma") "" else "1 / ", b$n_elem)
     blank()
@@ -740,6 +774,8 @@ code_ecm <- function(cm, plan, name, n_nodes) {
   }
   resp_text <- function(k) if (isTRUE(cm$families[[k]]$log_response)) sprintf("log(%s)", target_text(k)) else target_text(k)
   on_latent <- function(k) k %in% setup$weighted_decls
+  # 讀到積分變數的宣告，式子裡的積分變數換成第 q 個節點
+  ecm_expr <- function(k, e) if (on_latent(k)) at_node(k, e)$expr else code_strip(cm, k, e)
   fn <- character()
   fline <- function(indent, ...) fn <<- c(fn, paste0(strrep(" ", indent), sprintf(...)))
   # ---- E 步與目標函數 ----
@@ -811,40 +847,19 @@ code_ecm <- function(cm, plan, name, n_nodes) {
       line(0, "prec <- rep_len(1 / %s^2, %d)", note(a$sd, TRUE), n)
       line(0, "num <- rep_len(%s / %s^2, %d)", note(a$mean, TRUE), note(a$sd, TRUE), n)
       for (child in b$children) {
-        if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
-        kc <- child$decl
-        fam <- cm$families[[kc]]
-        if (!fam$type %in% c("logit", "gauss")) code_stop("the %s rows of `%s` under the normal block `%s`", fam$type, child$target, v)
-        eta <- if (on_latent(kc)) at_node(kc, fam$eta)$expr else code_strip(cm, kc, fam$eta)
-        af <- code_affine(eta, v)
-        g <- if (!is.null(af)) code_group(cm, kc, v, af$index, child$elem)
-        if (is.null(af) || is.null(g)) code_stop("the linear predictor of `%s` as a function of `%s`", child$target, v)
+        m <- code_message(cm, b, child, ecm_expr)
+        kc <- m$decl
+        if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
+        if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         y <- target_text(kc)
-        rows <- cm$ir$decls[[kc]]$n_rows
         ind <- 0
-        w <- ""
+        line(0, "%s%s", code_edge_label(m), if (on_latent(kc)) sprintf(", averaged over the nodes of %s", latent) else "")
         if (on_latent(kc)) {
           line(0, "for (q in seq_len(%d)) {", Q)
           line(2, "w <- W[%s, q]", note(person_of(kc)))
           ind <- 2
-          w <- "w * "
-        } else if (fam$type == "logit") {
-          code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         }
-        line(ind, "c1 <- %s", note(code_simplify(call("(", af$c1))))
-        line(ind, "c0 <- %s", note(af$c0))
-        x_row <- if (identical(g, 1)) v else sprintf("%s[%s]", v, note(g))
-        if (fam$type == "logit") {
-          size <- code_strip(cm, kc, fam$size)
-          line(ind, "omega <- pg_mean(%s, c0 + c1 * %s)   # the mean of the Polya-Gamma variable", note(size), x_row)
-          line(ind, "prec <- prec + sum_by(%somega * (c1 * c1), %s, %d)", w, note(g), n)
-          line(ind, "num <- num + sum_by(%sc1 * ((%s - %s / 2) - omega * c0), %s, %d)", w, y, note(size, TRUE), note(g), n)
-        } else {
-          sc <- if (on_latent(kc)) at_node(kc, fam$scale)$expr else code_strip(cm, kc, fam$scale)
-          s2 <- sprintf("%s^2", note(sc, TRUE))
-          line(ind, "prec <- prec + sum_by(rep_len(%s(c1 * c1) / %s, %d), %s, %d)", w, s2, rows, note(g), n)
-          line(ind, "num <- num + sum_by(rep_len(%sc1 * (%s - c0) / %s, %d), %s, %d)", w, resp_text(kc), s2, rows, note(g), n)
-        }
+        for (l in code_render(m, note, y, resp_text(kc), w = if (on_latent(kc)) "w")) line(ind, "%s", l)
         if (on_latent(kc)) line(0, "}")
       }
       line(0, "x <- pmin(pmax(num / prec, %s), %s)", code_text(b$support[1]), code_text(b$support[2]))
@@ -854,42 +869,19 @@ code_ecm <- function(cm, plan, name, n_nodes) {
       line(0, "shape <- rep_len(%s, %d)", note(a$shape), n)
       line(0, "rate <- rep_len(1 / %s, %d)", note(if (b$update == "gamma") a$scale else a$rate, TRUE), n)
       for (child in b$children) {
-        if (isTRUE(child$dynamic)) code_stop("the rows of `%s` that read `%s` change with a discrete variable", child$target, v)
-        kc <- child$decl
-        fam <- cm$families[[kc]]
-        if (fam$type != "gauss") code_stop("the %s rows of `%s` under the %s block `%s`", fam$type, child$target, b$update, v)
-        sc <- code_strip(cm, kc, fam$scale)
-        index <- NULL
-        find <- function(e) {
-          if (!is.call(e)) return(invisible())
-          if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) index <<- as.list(e)[-(1:2)]
-          for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) find(e[[i]])
-        }
-        find(sc)
-        g <- code_group(cm, kc, v, index, child$elem)
-        if (is.null(g)) code_stop("the scale of `%s` as a function of `%s`", child$target, v)
-        one <- function(e) {
-          if (is.name(e) && as.character(e) == v) return(1)
-          if (!is.call(e)) return(e)
-          if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && as.character(e[[2]]) == v) return(1)
-          for (i in seq_along(e)[-1]) if (!identical(e[[i]], quote(expr = ))) e[[i]] <- one(e[[i]])
-          e
-        }
-        at1 <- one(sc)
-        c1 <- if (length(all.vars(at1)) == 0) code_text(1 / eval(at1, baseenv())^2) else sprintf("(1 / %s^2)", note(at1, TRUE))
-        rows <- cm$ir$decls[[kc]]$n_rows
-        eta <- if (on_latent(kc)) at_node(kc, fam$eta)$expr else code_strip(cm, kc, fam$eta)
+        m <- code_message(cm, b, child, ecm_expr)
+        kc <- m$decl
+        if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
+        if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
+        y <- target_text(kc)
         ind <- 0
-        w <- "1"
+        line(0, "%s%s", code_edge_label(m), if (on_latent(kc)) sprintf(", averaged over the nodes of %s", latent) else "")
         if (on_latent(kc)) {
           line(0, "for (q in seq_len(%d)) {", Q)
           line(2, "w <- W[%s, q]", note(person_of(kc)))
           ind <- 2
-          w <- "w"
         }
-        line(ind, "resid <- rep_len(%s - %s, %d)", resp_text(kc), note(eta, TRUE), rows)
-        line(ind, "shape <- shape + sum_by(rep_len(%s / 2, %d), %s, %d)", w, rows, note(g), n)
-        line(ind, "rate <- rate + sum_by(%s * %s * resid^2 / 2, %s, %d)", w, c1, note(g), n)
+        for (l in code_render(m, note, y, resp_text(kc), w = if (on_latent(kc)) "w")) line(ind, "%s", l)
         if (on_latent(kc)) line(0, "}")
       }
       line(0, "x <- %s", if (b$update == "gamma") "(shape - 1) / rate" else "rate / (shape + 1)")
@@ -933,4 +925,59 @@ code_ecm <- function(cm, plan, name, n_nodes) {
     sprintf("  list(values = list(%s), objective = objective, weights = state$weights, eap = as.vector(state$weights %%*%% nodes))",
       paste(sprintf("%s = %s", est, est), collapse = ", ")),
     "}")
+}
+
+#' The messages of a model
+#'
+#' The model as a graph for computing: one variable node per block of the
+#' plan, one factor node per declaration, and one edge for every declaration
+#' that reads a block. Each edge carries a message, what the rows of the
+#' declaration say about the block:
+#' * `normal`: quadratic in the block, `(prec, num)`, from a row with linear
+#'   predictor `c0 + c1 * x[group]`;
+#' * `gamma`: `(shape, rate)` for a precision or a variance;
+#' * `density`: no closed form, the log density of the rows (Metropolis).
+#'
+#' [cond_code()] writes both programs from these messages. The Gibbs sampler
+#' computes a message at the drawn augmentation variables and draws the block
+#' from the product of its messages; the ECM algorithm averages the same
+#' message over the nodes of the `quadrature()` variable and takes the mode.
+#'
+#' @param cm A model from [cond_model()].
+#' @param plan A plan from [cond_plan()].
+#' @return An object of class `jaba_cond_messages`: `nodes` and `edges` (data
+#'   frames) and `messages` (a list, one per edge, with the expressions).
+#' @export
+cond_messages <- function(cm, plan = cond_plan(cm)) {
+  txt <- function(e) if (is.null(e)) "" else code_text(e)
+  messages <- list()
+  rows <- list()
+  for (b in plan) {
+    d <- cm$ir$decls[[b$prior_decl]]
+    rows[[length(rows) + 1]] <- data.frame(from = sprintf("prior %s", sub("^d", "", d$dist)), to = b$var, kind = b$update, rows = d$n_rows,
+      group = "", c1 = "", c0 = "")
+    messages[[length(messages) + 1]] <- list(from = "prior", to = b$var, decl = b$prior_decl, kind = "prior")
+    for (child in b$children) {
+      m <- if (b$update %in% c("normal", "gamma", "invgamma")) tryCatch(code_message(cm, b, child), error = function(e) NULL)
+      if (is.null(m)) {
+        m <- list(from = child$target, to = b$var, decl = child$decl, family = cm$families[[child$decl]]$type,
+          rows = cm$ir$decls[[child$decl]]$n_rows, n = b$n_elem, kind = "density")
+      }
+      messages[[length(messages) + 1]] <- m
+      rows[[length(rows) + 1]] <- data.frame(from = sprintf("%s (%s)", m$from, if (m$family == "general") cm$ir$decls[[m$decl]]$dist else m$family),
+        to = m$to, kind = m$kind, rows = m$rows, group = txt(m$group), c1 = txt(m$c1 %||% m$scale1), c0 = txt(m$c0 %||% m$eta))
+    }
+  }
+  nodes <- data.frame(node = names(plan), elements = vapply(plan, \(b) b$n_elem, numeric(1)),
+    update = vapply(plan, `[[`, "", "update"), messages = vapply(plan, \(b) length(b$children) + 1, numeric(1)), row.names = NULL)
+  structure(list(nodes = nodes, edges = do.call(rbind, rows), messages = messages), class = "jaba_cond_messages")
+}
+
+#' @export
+print.jaba_cond_messages <- function(x, ...) {
+  cat("jaba.cond messages: one variable node per block, one edge per declaration that reads it\n\nnodes\n")
+  print(x$nodes, row.names = FALSE, right = FALSE)
+  cat("\nedges (for gamma messages c1 is the row scale at 1 and c0 the row mean)\n")
+  print(x$edges, row.names = FALSE, right = FALSE)
+  invisible(x)
 }

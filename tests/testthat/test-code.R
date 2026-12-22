@@ -97,3 +97,21 @@ test_that("cond_draw_tnorm() respects its bounds and is the sampler of the trunc
   b <- .draw_tgauss(1 / c(1, 2)^2, c(0.3, -1) / c(1, 2)^2, c(0, -Inf), c(Inf, 0))
   expect_equal(a, as.vector(b), tolerance = 1e-12)
 })
+
+test_that("cond_messages() lists the nodes and edges the code is written from", {
+  d <- sim_2pl(N = 40, J = 4)
+  g <- cond_messages(cond_model(model_prec, d))
+  expect_s3_class(g, "jaba_cond_messages")
+  expect_identical(g$nodes$node, c("b", "phi", "beta", "tau", "theta"))
+  e <- g$edges
+  expect_identical(e$kind[e$to == "theta" & !grepl("^prior", e$from)], c("normal", "normal"))
+  expect_identical(e$c1[e$to == "theta" & grepl("^log_t", e$from)], "-0.3")
+  expect_identical(e$kind[e$to == "tau" & grepl("^log_t", e$from)], "gamma")
+  expect_identical(e$group[e$to == "b" & grepl("^y", e$from)], "item")
+  expect_output(print(g), "edges")
+  # 產生的程式每一段標上對應的邊
+  code <- cond_code(cond_model(model_prec, d))
+  expect_true(any(grepl("# message log_t -> theta (gauss rows)", code, fixed = TRUE)))
+  pcm <- cond_messages(cond_model(model_pcm, sim_poly(N = 40, J = 3, K = 3)))
+  expect_true(all(pcm$edges$kind[!grepl("^prior", pcm$edges$from)] == "density"))
+})
