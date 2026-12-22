@@ -15,7 +15,8 @@ cond_gibbs(
   rng = c("stream", "r"),
   mh = c("newton", "rw"),
   moves = TRUE,
-  collapse = FALSE
+  collapse = FALSE,
+  n_nodes = NULL
 )
 
 gibbs_sweep(cm, plan, state)
@@ -77,6 +78,9 @@ persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
 name parameters. The result also has `eap` and `psd` of the quadrature
 variable for every person (averaged over the draws), `accept` (one
 number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit).}
+
+\item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,
+as in [cond_ecm()].}
 
 \item{state}{A sampler state (internal).}
 }

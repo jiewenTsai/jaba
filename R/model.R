@@ -482,7 +482,7 @@ clamp_prob <- function(p) {
 }
 
 dist_entry <- function(dist) {
-  entry <- dist_table[[dist]]
+  entry <- dist_table[[dist]] %||% custom_dists[[dist]]
   if (is.null(entry)) stop(sprintf("jaba.cond: distribution %s is not supported yet", dist), call. = FALSE)
   entry
 }
@@ -880,4 +880,80 @@ log_trunc_mass <- function(entry, b, args) {
   low <- lu + log1mexp(ll - lu)
   up <- uu + log1mexp(ul - uu)
   ifelse(lu < uu, low, up)
+}
+
+
+# ---- 使用者登記的分配 ------------------------------------------------------------
+
+custom_dists <- new.env(parent = emptyenv())
+
+#' Register a distribution for the model language
+#'
+#' After `cond_distribution("gumbel", c("mu", "beta"), logd = ...)` a model can
+#' say `y ~ gumbel(mu, beta, observed = TRUE)` or `b ~ gumbel(0, 1, dim = J)`.
+#' The distribution is for one number per row with scalar arguments. Nothing is
+#' known about its form, so a variable with this prior, and every parameter
+#' inside its arguments, is updated by Metropolis-Hastings in Gibbs and by a
+#' numerical Newton step in ECM.
+#'
+#' The registration lasts for the R session. It sets the option
+#' `jaba.ir.custom_dists`, which is how `jaba.ir::jaba_model()` learns the name.
+#'
+#' @param name The name used in the model (letters, digits and `_`).
+#' @param args Names of the arguments, in order.
+#' @param logd `function(x, ...)` with the arguments in `args`: the log density,
+#'   vectorized over `x` and the arguments. Normalizing terms that involve the
+#'   arguments must be included.
+#' @param rand `function(n, ...)`: `n` draws. Needed for [cond_simulate()] and
+#'   [cond_geweke()], and for starting values when `center` is not given.
+#' @param support `c(lower, upper)` of `x`.
+#' @param center `function(...)`: a typical value, used as the starting value.
+#' @return The name, invisibly.
+#' @examples
+#' cond_distribution("gumbel", c("mu", "beta"),
+#'   logd = function(x, mu, beta) {
+#'     z <- (x - mu) / beta
+#'     -z - exp(-z) - log(beta)
+#'   },
+#'   rand = function(n, mu, beta) mu - beta * log(-log(stats::runif(n))),
+#'   center = function(mu, beta) mu)
+#' @export
+cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, Inf), center = NULL) {
+  if (!is.character(name) || length(name) != 1 || !grepl("^[A-Za-z][A-Za-z0-9_]*$", name)) {
+    stop("jaba.cond: `name` must be one name made of letters, digits and _", call. = FALSE)
+  }
+  args <- as.character(args)
+  if (!is.function(logd) || !all(args %in% names(formals(logd)))) {
+    stop(sprintf("jaba.cond: `logd` must be function(x, %s)", paste(args, collapse = ", ")), call. = FALSE)
+  }
+  if (!is.numeric(support) || length(support) != 2 || !(support[1] < support[2])) {
+    stop("jaba.cond: `support` must be c(lower, upper)", call. = FALSE)
+  }
+  pick <- function(a) {
+    miss <- setdiff(args, names(a))
+    if (length(miss) > 0) stop(sprintf("jaba.cond: %s() needs the argument %s", name, miss[1]), call. = FALSE)
+    unname(a[args])
+  }
+  entry <- list(
+    logd = function(x, a) {
+      out <- do.call(logd, c(list(x), pick(a)))
+      if (length(out) != length(x)) {
+        stop(sprintf("jaba.cond: the log density of %s() returned %d values for %d rows", name, length(out), length(x)), call. = FALSE)
+      }
+      out
+    },
+    rand = function(n, a) {
+      if (is.null(rand)) stop(sprintf("jaba.cond: %s() was registered without `rand`, so it cannot be simulated", name), call. = FALSE)
+      do.call(rand, c(list(n), pick(a)))
+    },
+    support = support,
+    center = if (!is.null(center)) function(a) do.call(center, pick(a)) else if (is.null(rand)) function(a) {
+      if (all(is.finite(support))) mean(support) else if (is.finite(support[1])) support[1] + 1 else if (is.finite(support[2])) support[2] - 1 else 0
+    }
+  )
+  assign(paste0("d_", name), entry, envir = custom_dists)
+  known <- getOption("jaba.ir.custom_dists", list())
+  known[[name]] <- args
+  options(jaba.ir.custom_dists = known)
+  invisible(name)
 }
