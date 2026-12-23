@@ -159,3 +159,19 @@ test_that("cond_check_grid() sees a grid that is too coarse and passes the defau
   expect_gt(ck5$sd_log_weight, 20 * ck21$sd_log_weight)
   expect_error(cond_check_grid(cond_gibbs(cm, n_iter = 5, n_burn = 5)), "collapse = TRUE")
 })
+
+test_that("the marginal sampler reaches the tails: its spread matches the Gibbs sampler that draws theta", {
+  # 這筆資料的後驗尾巴比常態近似厚。只有獨立提議時，b 的標準差偏小而且每個種子不同
+  skip_if_not(identical(Sys.getenv("JABA_COND_LONG"), "true"))
+  d <- sim_2pl(N = 200, J = 5)
+  cm <- cond_model(model_2pl, d)
+  set.seed(13)
+  ref <- cond_gibbs(cm, n_iter = 20000, n_burn = 2000)
+  set.seed(1)
+  fit <- cond_gibbs(cm, collapse = TRUE, n_iter = 30000, n_burn = 2000, n_weights = 0)
+  cn <- colnames(fit$draws)
+  expect_gt(fit$accept_rw, 0.1)
+  expect_lt(fit$accept_rw, 0.5)
+  expect_lt(max(abs(log(apply(fit$draws, 2, sd) / apply(ref$draws[, cn], 2, sd)))), 0.2)
+  expect_lt(max(abs(colMeans(fit$draws) - colMeans(ref$draws[, cn])) / apply(ref$draws[, cn], 2, sd)), 0.15)
+})

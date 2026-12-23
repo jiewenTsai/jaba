@@ -73,12 +73,14 @@ uses, and persons with the same posterior are merged (see `collapse` in
 finds. The fit starts with that ECM fit, then takes the curvature at the
 mode, and proposes all parameters at once from the normal approximation
 (Metropolis-Hastings; the proposal moves only part of the way when the
-acceptance rate is low). One iteration costs one evaluation of the
-marginal likelihood, which depends on the number of classes, not of
-persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
+acceptance rate is low). Each iteration also takes one random-walk step
+with the same covariance, so that the chain moves in the tails, where
+the normal approximation is too thin. One iteration costs two
+evaluations of the marginal likelihood, which depends on the number of
+classes, not of persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
 name parameters. The result also has `eap` and `psd` of the quadrature
-variable for every person (averaged over the draws), `accept` (one
-number), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit),
+variable for every person (averaged over the draws), `accept` and
+`accept_rw` (the acceptance rates of the two proposals), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit),
 and `proposal` (see `n_weights`). [cond_check_grid()] checks the grid.}
 
 \item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,

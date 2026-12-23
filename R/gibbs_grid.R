@@ -8,7 +8,8 @@
 # 第 1 段的提議分配來自眾數的常態近似 N(m, S)，S 是自由尺度上負 Hessian 的反矩陣：
 #   u' = m + rho (u - m) + sqrt(1 - rho^2) L z，L L' = S
 # 這個提議對 N(m, S) 可逆，接受率是 w(u') / w(u)，w 是目標除以 N(m, S)。rho = 0 就是獨立提議。
-# 預燒時依接受率調 rho。每次提議只算一次邊際目標，成本看類數，不看人數。
+# 預燒時依接受率調 rho。之後再走一步隨機漫步 u' = u + rw L z（見迴圈前的說明）。
+# 一輪算兩次邊際目標，成本看類數，不看人數。
 # 梯度用 EM 的恆等式：邊際目標的梯度等於期望完整資料對數概似（事後權重固定）的梯度，
 # 所以直接差分 ECM 的 expected_*_target()，一個區塊只要幾次。Hessian 再差分梯度。
 # 格點在一開始的 ECM 解上定好（適應式格點也在那裡定），抽樣時不再移動。
@@ -56,6 +57,10 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   u <- lap$mode
   cur <- m$lp(u)
   w_of <- function(u, lp) lp + 0.5 * sum(backsolve(lap$R, u - lap$mode, transpose = TRUE)^2)
+  # 獨立提議（rho = 0）用自由度 4 的 t 分配 t(m, S)，不用常態：尾巴比後驗厚，目標除以提議就有上界，
+  # 鏈走到尾巴不會卡住。rho > 0 的提議只對常態可逆，照舊
+  t_df <- 4
+  wt_of <- function(u, lp) lp + 0.5 * (t_df + m$p) * log1p(sum(backsolve(lap$R, u - lap$mode, transpose = TRUE)^2) / t_df)
   cur_w <- w_of(u, cur$value)
   values <- m$values_at(u)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(values[[v]]))))
@@ -73,15 +78,26 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   m1 <- m2 <- 0
   step <- 1
   accepted <- batch <- 0
+  # 第二個提議：隨機漫步 u' = u + rw L z。常態近似的尾巴比後驗薄時，獨立提議很少走到尾巴、走到了又很難離開
+  # （w 沒有上界），抽樣的散布會偏小而且每次不同。隨機漫步在尾巴照樣能動，兩個提議輪流用
+  rw <- 2.38 / sqrt(m$p)
+  accepted_rw <- batch_rw <- 0
   # 留一部分自由尺度的抽樣值與它們的邊際後驗，給 cond_check_grid() 在較細的格點上重新加權
   keep <- unique(round(seq(1, max(n_iter, 1), length.out = min(n_iter, 200))))
   free_u <- matrix(NA_real_, length(keep), m$p)
   free_lp <- numeric(length(keep))
   for (it in seq_len(n_burn + n_iter)) {
     rho <- sqrt(1 - step^2)
-    new_u <- lap$mode + rho * (u - lap$mode) + step * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
+    indep <- step >= 1
+    new_u <- if (indep) {
+      lap$mode + as.numeric(crossprod(lap$R, stats::rnorm(m$p))) / sqrt(stats::rchisq(1, t_df) / t_df)
+    } else {
+      lap$mode + rho * (u - lap$mode) + step * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
+    }
     new <- m$lp(new_u)
-    new_w <- if (is.finite(new$value)) w_of(new_u, new$value) else -Inf
+    ratio_w <- if (indep) wt_of else w_of
+    new_w <- if (is.finite(new$value)) ratio_w(new_u, new$value) else -Inf
+    cur_w <- ratio_w(u, cur$value)
     if (is.finite(new_w) && log(stats::runif(1)) < new_w - cur_w) {
       u <- new_u
       cur <- new
@@ -91,9 +107,20 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       batch <- batch + 1
       if (it > n_burn) accepted <- accepted + 1
     }
+    new_u <- u + rw * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
+    new <- m$lp(new_u)
+    if (is.finite(new$value) && log(stats::runif(1)) < new$value - cur$value) {
+      u <- new_u
+      cur <- new
+      values <- m$values_at(u)
+      mom <- moments(cur$weights)
+      batch_rw <- batch_rw + 1
+      if (it > n_burn) accepted_rw <- accepted_rw + 1
+    }
     if (it <= n_burn && it %% 25 == 0) {
       step <- min(1, step * exp(batch / 25 - 0.3))
-      batch <- 0
+      rw <- rw * exp(batch_rw / 25 - 0.25)
+      batch <- batch_rw <- 0
     }
     if (it > n_burn) {
       draws[it - n_burn, ] <- unlist(values[monitor], use.names = FALSE)
@@ -119,7 +146,8 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     eap <- drop(eap[pattern, , drop = FALSE])
     psd <- drop(psd[pattern, , drop = FALSE])
   }
-  list(draws = draws, accept = accepted / max(n_iter, 1), step = step, values = values, plan = plan,
+  list(draws = draws, accept = accepted / max(n_iter, 1), step = step, accept_rw = accepted_rw / max(n_iter, 1), step_rw = rw,
+    values = values, plan = plan,
     eap = eap, psd = psd, n_patterns = if (!is.null(start$collapse)) setup$n_units,
     n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
       sampling = proc.time()[[3]] - t2), proposal = proposal,
