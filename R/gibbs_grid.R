@@ -18,7 +18,11 @@
 # 獨立提議與隨機漫步各算一次邊際目標，成本看類數，不看人數。
 # 梯度用 EM 的恆等式：邊際目標的梯度等於期望完整資料對數概似（事後權重固定）的梯度，
 # 所以直接差分 ECM 的 expected_*_target()，一個區塊只要幾次。Hessian 再差分梯度。
-# 格點在一開始的 ECM 解上定好（適應式格點也在那裡定），抽樣時不再移動。
+# 固定的格點（先驗不含參數的一維常態）在一開始定好，抽樣時不動。
+# 適應式格點（每個人的節點放在他自己的條件眾數上，先驗含參數時用）每次算目標時依那一組參數重新放：
+# 格點只在 ECM 的解上放一次的話，參數走遠了（例如能力的標準差變成一半）節點就對不上被積的函數，
+# 目標在 ECM 解附近以外的地方是錯的。重新放之後格點是參數的函數，目標還是參數的函數，MH 照樣成立。
+# 這種模型不做掃描：節點會動，「節點給定下參數的條件分配」就不是引擎用的那個。
 
 # 自由尺度的 log |dx / du|，給不是逐元素轉換的區塊
 block_log_jacobian <- function(b, u) {
@@ -38,16 +42,17 @@ block_log_jacobian <- function(b, u) {
 
 grid_updates <- c("mh", "normal", "lasso", "gamma", "invgamma", "beta")
 
-gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = 200, init = NULL) {
-  if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
-  # 掃描裡的擴充變數用平行亂數流（種子來自 R 的亂數，set.seed() 照樣重現），不看使用者的設定
-  old <- options(jaba.cond.rng = "stream")
-  on.exit(options(old), add = TRUE)
-  t0 <- proc.time()[[3]]
-  # 起點要是眾數。ECM 停在鞍點時（例如 NRM 的斜率從 0 出發，正負對稱），負 Hessian 不是正定，
-  # 常態近似沒有意義。沿最負的方向走出去，從那裡再跑一次 ECM，最多三次
-  for (attempt in 1:4) {
-    start <- ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, init, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
+# 起點：ECM 的眾數、邊際後驗的框架、自由尺度上的眾數與曲率。
+# ECM 停在鞍點時（例如 NRM 的斜率從 0 出發，正負對稱），負 Hessian 不是正定，常態近似沒有意義。
+# 沿最負的方向走出去，從那裡再跑一次 ECM，最多三次
+grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
+  if (!is.null(init)) init <- grid_init(cm, init)
+  fit_from <- function(init) ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, init, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
+  start <- NULL
+  jittered <- FALSE
+  escapes <- 0
+  for (attempt in 1:6) {
+    start <- start %||% fit_from(init)
     ccm <- start$collapse$cm %||% start$cm
     cplan <- start$collapse$plan %||% start$plan
     setup <- start$collapse$setup %||% start$setup
@@ -60,14 +65,71 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     m <- marginal_frame(ccm, setup, blocks, start$values)
     t1 <- proc.time()[[3]]
     lap <- marginal_laplace(m)
-    if (is.null(lap$downhill) || attempt == 4) break
-    init <- cm$values
-    init[setup$params] <- grid_escape(m, lap$downhill)[setup$params]
+    saddle <- !isTRUE(lap$failed) && !is.null(lap$downhill)
+    bad <- isTRUE(lap$failed) || saddle || !lap$converged
+    if (!bad || attempt == 6) break
+    if (saddle && m$n_edge == 0 && escapes < 2) {
+      # 鞍點：沿往上彎的方向走出去再跑 ECM。兩邊一樣高（鏡像的眾數）時兩邊都跑，
+      # 取參數值加起來比較大的那個，結果才不會隨捨入誤差換邊
+      escapes <- escapes + 1
+      fits <- lapply(grid_escape(m, lap$downhill), \(v) {
+        init <- cm$values
+        init[setup$params] <- v[setup$params]
+        fit_from(enforce_fixed(cm, init))
+      })
+      start <- fits[[which.max(vapply(fits, \(f) sum(unlist(f$values[setup$params])), numeric(1)))]]
+      next
+    }
+    # 其他情況：ECM 停在沒有眾數的地方。常見的是階層模型，b ~ normal(0, sg) 的 b 從 0 出發，
+    # sg 一步就掉到 0，那是聯合密度的奇異點。從擾動過的起始值再跑一次
+    if (jittered) break
+    jittered <- TRUE
+    escapes <- 0
+    start <- fit_from(enforce_fixed(cm, jitter_values(cm, cm$values)))
   }
-  if (!is.null(lap$downhill)) {
-    warning("jaba.cond: the ECM fit that starts the sampler is not at a mode (the curvature there is not negative definite); ",
-      "the proposals may be poor. Give other starting values with `init`", call. = FALSE)
+  if (isTRUE(lap$failed) || (bad && m$n_edge > 0)) {
+    # 從這裡出發的鏈會困在奇異點旁邊，結果是錯的，所以不跑
+    stop("jaba.cond: the ECM fit that starts the sampler is not near a mode of the marginal posterior: ",
+      if (isTRUE(lap$failed)) "the curvature there is not finite" else "a parameter is on its bound and no mode was found from there",
+      " (as when the scale of a hierarchical prior goes to 0). Give starting values with `init`, or use collapse = FALSE", call. = FALSE)
   }
+  if (bad) {
+    warning("jaba.cond: the ECM fit that starts the sampler is not at a mode (",
+      if (saddle) "the curvature there is not negative definite" else "the search for the mode did not finish",
+      "); the independent proposals may be poor. Give other starting values with `init`", call. = FALSE)
+  }
+  list(start = start, setup = setup, m = m, lap = lap, t1 = t1)
+}
+
+# 使用者給的起始值：可以只給一部分變數，形狀照模型的，fix() 固定的元素不能改
+grid_init <- function(cm, init) {
+  if (!is.list(init) || is.null(names(init)) || !all(names(init) %in% names(cm$values))) {
+    stop("jaba.cond: `init` must be a named list of variables of the model, like `cm$values`", call. = FALSE)
+  }
+  values <- cm$values
+  for (v in names(init)) {
+    x <- init[[v]]
+    if (!is.numeric(x) || length(x) != length(values[[v]]) || !all(is.finite(x))) {
+      stop(sprintf("jaba.cond: `init$%s` must be %d finite numbers", v, length(values[[v]])), call. = FALSE)
+    }
+    attributes(x) <- attributes(values[[v]])
+    values[[v]] <- x
+  }
+  enforce_fixed(cm, values)
+}
+
+gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = NULL, init = NULL) {
+  if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
+  # 掃描裡的擴充變數用平行亂數流（種子來自 R 的亂數，set.seed() 照樣重現），不看使用者的設定
+  old <- options(jaba.cond.rng = "stream")
+  on.exit(options(old), add = TRUE)
+  t0 <- proc.time()[[3]]
+  st <- grid_start(cm, plan, n_nodes, init)
+  start <- st$start
+  setup <- st$setup
+  m <- st$m
+  lap <- st$lap
+  t1 <- st$t1
   monitor <- monitor %||% setup$params
   if (!all(monitor %in% setup$params)) {
     stop("jaba.cond: with collapse = TRUE only the parameters can be monitored; the quadrature variable is summarized in `eap` and `psd`", call. = FALSE)
@@ -85,13 +147,14 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   size <- setup$freq %||% rep(1, nrow(cur$weights))
   # bifactor 的權重是「單位 × 節點平方」，不是一個人一列，這裡不整理能力
   eta <- if (is.null(setup$bifactor)) node_values(setup, nrow(cur$weights))
-  moments <- function(W) {
+  moments <- function(state) {
     if (is.null(eta)) return(list(m1 = 0, m2 = 0))
-    p <- W / size
-    list(m1 = apply(eta, 3, \(x) rowSums(p * x)), m2 = apply(eta, 3, \(x) rowSums(p * x^2)))
+    # 適應式格點的節點跟著這一組參數走
+    x <- if (m$adaptive) node_values(state$setup, nrow(state$weights)) else eta
+    p <- state$weights / size
+    list(m1 = apply(x, 3, \(x) rowSums(p * x)), m2 = apply(x, 3, \(x) rowSums(p * x^2)))
   }
-  stale <- grid_stale(setup, cur$weights)
-  mom <- moments(cur$weights)
+  mom <- moments(cur)
   m1 <- m2 <- 0
   # 預燒分兩半。前半獨立提議與隨機漫步各半，結束時用這段抽樣值的平均與共變異數（向常態近似收縮）
   # 換掉提議的中心與尺度。後半量獨立提議的接受率，預燒結束時定下隨機漫步的比例 p_rw。
@@ -134,7 +197,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     }
     if (ok) {
       values <- m$values_at(u)
-      mom <- moments(cur$weights)
+      mom <- moments(cur)
     }
     if (it > n_burn) {
       count[[paste0(kind, "_tries")]] <- count[[paste0(kind, "_tries")]] + 1
@@ -166,10 +229,9 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       }
     }
   }
+  # 重要性抽樣的權重隨維度變得不均勻，點數跟著自由參數的個數加
+  n_weights <- n_weights %||% max(200, 50 * m$p)
   proposal <- if (n_weights > 0) proposal_weights(m, prop, n_weights)
-  if (stale(cur)) {
-    warning("jaba.cond: the posterior of the quadrature variable has moved away from the grid set at the start; the draws may be inaccurate", call. = FALSE)
-  }
   eap <- m1 / max(n_iter, 1)
   psd <- sqrt(pmax(m2 / max(n_iter, 1) - eap^2, 0))
   if (is.null(eta) || n_iter == 0) {
@@ -250,7 +312,7 @@ proposal_weights <- function(m, prop, n) {
 # share：掃描佔的比例。一次掃描的成本看人數，一次邊際目標看類數，所以人合併得多時少做：min(0.25, 1.5 類數 / 人數)
 grid_da <- function(cm, plan, start, setup, m, cur, lap) {
   share <- getOption("jaba.cond.collapse_da")
-  if (isTRUE(share == 0)) return(NULL)
+  if (isTRUE(share == 0) || isTRUE(m$adaptive)) return(NULL)
   lat <- setup$latent
   if (length(lat) != 1 || !is.null(setup$bifactor) || isTRUE(setup$joint) || is.null(plan[[lat]])) return(NULL)
   if (!all(setdiff(names(plan), lat) %in% setup$params)) return(NULL)
@@ -358,10 +420,47 @@ cond_check_grid <- function(fit, n_nodes = NULL) {
 
 # 自由尺度上的邊際後驗與它的梯度。u 是所有參數區塊接起來的自由向量，固定的元素不動
 marginal_frame <- function(cm, setup, blocks, values) {
+  # 適應式格點跟著參數走。每個人的眾數從 ECM 結束時的眾數（格點的中心）出發找，所以放的位置只看參數
+  adapt <- if (isTRUE(setup$adaptive) && !is.null(setup$node_array)) {
+    if (isTRUE(setup$joint)) adapt_setup_numeric else adapt_setup
+  }
+  if (!is.null(adapt)) {
+    X <- apply(setup$node_array, c(1, 3), mean)
+    if (isTRUE(setup$joint)) {
+      values <- set_joint(setup, values, X)
+    } else {
+      values[[setup$latent_block$var]][as.vector(setup$latent_block$unit_elems)] <- as.vector(X)
+    }
+  }
+  # setup$stack_cache 存的是一個 ECM 階段裡不變的東西，其中節點的堆疊與算過的結果跟著節點走。
+  # 重新放格點之後這些要重算；和節點無關的（式子是不是仿射、相依關係、索引）沿用
+  cache <- setup$stack_cache
+  setup_at <- function(vals) {
+    if (is.null(adapt)) return(setup)
+    at <- adapt(cm, setup, vals)
+    if (!is.null(cache)) {
+      fresh <- new.env(parent = emptyenv())
+      for (k in ls(cache, all.names = TRUE)) {
+        x <- cache[[k]]
+        if (!k %in% c("T", ".stacked") && !(is.list(x) && !is.null(x$snap))) assign(k, x, envir = fresh)
+      }
+      cache <<- fresh
+      at$stack_cache <- fresh
+      at$stack_init <- vals
+    }
+    at
+  }
   u_hat <- ecm_pack(blocks, values)
   n <- vapply(blocks, block_n_free, numeric(1))
   offset <- cumsum(c(0, n))[seq_along(n)]
   fixed_ok <- unlist(lapply(blocks, \(b) if (block_n_free(b) == b$n_elem) rep_len(b$free %||% TRUE, b$n_elem) else rep(TRUE, block_n_free(b))))
+  # ECM 把元素放在界上時（例如斜率的下界 0），自由尺度是無限大。這個元素還是要抽：
+  # 從界內一點出發，marginal_laplace() 會把它移到自由尺度上的眾數
+  # MH 區塊不會剛好停在界上，會停在 1e-100 這種值，自由尺度是 -230：也算在界上
+  bounded <- unlist(lapply(blocks, \(b) rep(b$update %in% grid_updates && length(b$mvn_children) == 0 &&
+    any(is.finite(b$support)), block_n_free(b))))
+  edge <- (is.infinite(u_hat) | (bounded & abs(u_hat) > 30 & !is.na(u_hat))) & fixed_ok
+  u_hat[edge] <- 4 * sign(u_hat[edge])
   free <- is.finite(u_hat) & fixed_ok
   support <- lapply(blocks, \(b) b$support)
   full <- function(v) {
@@ -379,7 +478,16 @@ marginal_frame <- function(cm, setup, blocks, values) {
     sum(log_jacobian(u[e], support[[k]])[free[e]])
   }, numeric(1)))
   lp <- function(v) {
-    o <- ecm_objective(cm, setup, values_at(v))
+    vals <- values_at(v)
+    if (is.null(adapt)) {
+      o <- ecm_objective(cm, setup, vals)
+    } else {
+      # 參數離譜到放不了格點（曲率不是正定之類）：當成後驗是 0，這個提議不會被接受
+      o <- tryCatch({
+        at <- setup_at(vals)
+        c(ecm_objective(cm, at, vals), list(setup = at))
+      }, error = function(e) list(value = -Inf))
+    }
     o$value <- o$value + jac(full(v))
     o
   }
@@ -394,21 +502,24 @@ marginal_frame <- function(cm, setup, blocks, values) {
       if (length(e) > 0) groups[[length(groups) + 1]] <- list(block = k, index = offset[k] + e, unit = unit[e])
     }
   }
-  target <- function(b, vals, weights) {
-    if (!is.null(b$unit)) expected_unit_target(cm, setup, b, vals, weights) else expected_block_target(cm, setup, b, vals, weights)
+  target <- function(b, vals, weights, at) {
+    if (!is.null(b$unit)) expected_unit_target(cm, at, b, vals, weights) else expected_block_target(cm, at, b, vals, weights)
   }
   to_v <- cumsum(free)
+  # EM 的恆等式：權重固定、節點固定在 u 的格點上。適應式格點的節點會隨參數動，但積分值不看節點放哪裡
+  # （只差數值積分的誤差），所以這還是邊際目標的梯度
   grad <- function(v, h = 1e-4, weights = NULL) {
     u <- full(v)
-    if (is.null(weights)) weights <- ecm_objective(cm, setup, ecm_unpack(blocks, u, values))$weights
+    at <- setup_at(ecm_unpack(blocks, u, values))
+    if (is.null(weights) || !is.null(adapt)) weights <- ecm_objective(cm, at, ecm_unpack(blocks, u, values))$weights
     g <- numeric(length(u))
     for (gr in groups) {
       b <- blocks[[gr$block]]
       up <- um <- u
       up[gr$index] <- u[gr$index] + h
       um[gr$index] <- u[gr$index] - h
-      tp <- target(b, ecm_unpack(blocks, up, values), weights)
-      tm <- target(b, ecm_unpack(blocks, um, values), weights)
+      tp <- target(b, ecm_unpack(blocks, up, values), weights, at)
+      tm <- target(b, ecm_unpack(blocks, um, values), weights, at)
       sp <- support[[gr$block]]
       g[gr$index] <- (tp[gr$unit] - tm[gr$unit]) / (2 * h) +
         (log_jacobian(up[gr$index], sp) - log_jacobian(um[gr$index], sp)) / (2 * h)
@@ -427,8 +538,8 @@ marginal_frame <- function(cm, setup, blocks, values) {
     ifelse(free[e], cumsum(free)[e], NA_integer_)
   }), vapply(blocks, `[[`, "", "var"))
   list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at, free_of = free_of, index = index,
-    pattern = if (all(easy)) tryCatch(marginal_pattern(cm, blocks, offset, n, free), error = function(e) NULL),
-    freq = setup$freq, plain = is.null(setup$bifactor))
+    pattern = if (all(easy) && is.null(adapt)) tryCatch(marginal_pattern(cm, blocks, offset, n, free), error = function(e) NULL),
+    freq = setup$freq, plain = is.null(setup$bifactor), adaptive = !is.null(adapt), n_edge = sum(edge))
 }
 
 # 期望完整資料對數概似（權重固定）的 Hessian 哪些位置可能不是 0：兩個元素出現在同一個宣告的同一列。
@@ -547,45 +658,85 @@ marginal_hessian_dense <- function(m, u, h = 1e-3) {
   (H + t(H)) / 2
 }
 
-marginal_laplace <- function(m, n_newton = 3, method = c("louis", "dense")) {
+# ECM 的點是原尺度的眾數，自由尺度多了 Jacobian，眾數會移動。
+# 靠近界的元素（很小的斜率）在 ECM 的點曲率幾乎是 0、梯度是 1，直接走牛頓步會飛出去。
+# 所以每一步都要讓邊際後驗變高，不行就加阻尼（Levenberg-Marquardt）。
+# 走得遠、加過阻尼或墊過特徵值時，在新的點重算曲率，最多 max_rounds 次
+marginal_laplace <- function(m, n_newton = 8, method = c("louis", "dense"), max_rounds = 3) {
   method <- match.arg(method)
   u <- m$u0
-  H <- if (method == "louis") marginal_hessian_louis(m, u)
-  if (is.null(H)) {
-    H <- marginal_hessian_dense(m, u)
-    method <- "dense"
+  value <- function(x) {
+    v <- m$lp(x)$value
+    if (is.finite(v)) v else -Inf
   }
-  info <- -H
-  ev <- eigen(info, symmetric = TRUE)
-  floor <- max(ev$values) * 1e-8
-  # 負的特徵值：這一點不是眾數（鞍點）。回報最負的方向與曲率，給 gibbs_grid() 走出去
-  worst <- which.min(ev$values)
-  downhill <- if (ev$values[worst] < -1e-6 * max(abs(ev$values))) list(dir = ev$vectors[, worst], curv = -ev$values[worst])
-  if (any(ev$values < floor)) info <- ev$vectors %*% (pmax(ev$values, floor) * t(ev$vectors))
-  S <- solve(info)
-  S <- (S + t(S)) / 2
-  for (i in seq_len(n_newton)) {
-    step <- as.numeric(S %*% m$grad(u))
-    u <- u + step
-    if (max(abs(step) / sqrt(diag(S))) < 0.01) break
+  for (round in seq_len(max_rounds)) {
+    H <- if (method == "louis") marginal_hessian_louis(m, u)
+    if (is.null(H)) {
+      H <- marginal_hessian_dense(m, u)
+      method <- "dense"
+    }
+    if (!all(is.finite(H))) return(list(failed = TRUE))
+    ev <- eigen(-H, symmetric = TRUE)
+    # 墊特徵值的底：最大的特徵值不是正的（整個是鞍點）時用絕對值
+    floor <- max(abs(ev$values)) * 1e-8
+    if (floor == 0) floor <- 1
+    # 負的特徵值：這一點不是眾數（鞍點）。回報最負的方向與曲率，給 grid_start() 走出去
+    worst <- which.min(ev$values)
+    downhill <- if (ev$values[worst] < -1e-6 * max(abs(ev$values))) list(at = u, dir = ev$vectors[, worst], curv = -ev$values[worst])
+    floored <- any(ev$values < floor)
+    lam <- pmax(ev$values, floor)
+    S <- ev$vectors %*% (t(ev$vectors) / lam)
+    S <- (S + t(S)) / 2
+    sd <- sqrt(diag(S))
+    f <- value(u)
+    moved <- 0
+    damp <- 0
+    damped <- FALSE
+    for (i in seq_len(n_newton)) {
+      g <- m$grad(u)
+      if (!all(is.finite(g))) return(list(failed = TRUE))
+      gv <- as.numeric(crossprod(ev$vectors, g))
+      repeat {
+        step <- as.numeric(ev$vectors %*% (gv / (lam + damp)))
+        size <- max(abs(step) / sd)
+        if (size < 1e-3) break
+        f1 <- value(u + step)
+        if (f1 >= f - 1e-8 * (1 + abs(f))) break
+        damped <- TRUE
+        damp <- if (damp == 0) 1e-3 * max(lam) else 10 * damp
+      }
+      if (size < 1e-3) break
+      u <- u + step
+      f <- f1
+      moved <- moved + size
+      damp <- if (damp > 1e-2 * max(lam)) damp / 10 else 0
+    }
+    if (!is.null(downhill) || !(floored || damped || moved > 1)) break
   }
-  list(mode = u, cov = S, R = chol(S), method = method, downhill = downhill)
+  # 找到了沒有：剩下的牛頓步不到十分之一個標準差（梯度本身有差分的誤差，要求不到更小）
+  left <- max(abs(as.numeric(S %*% m$grad(u))) / sd)
+  list(mode = u, cov = S, R = chol(S), method = method, downhill = downhill, rounds = round,
+    converged = is.finite(left) && left < 0.1 && !floored)
 }
 
-# 從鞍點沿邊際後驗往上彎的方向走出去：步長從 1 / sqrt(曲率) 開始，兩個方向取高的，還在變高就加倍（最多 6 次）
+# 從鞍點沿邊際後驗往上彎的方向走出去：步長從 1 / sqrt(曲率) 開始，還在變高就加倍（最多 6 次）。
+# 兩個方向取高的。正負對稱的模型兩個方向一樣高，這時兩個點都回傳，由 grid_start() 選
 grid_escape <- function(m, downhill) {
   at <- function(t) {
-    v <- m$lp(m$u0 + t * downhill$dir)$value
+    v <- m$lp(downhill$at + t * downhill$dir)$value
     if (is.finite(v)) v else -Inf
   }
   t <- 1 / sqrt(downhill$curv)
-  if (at(-t) > at(t)) t <- -t
-  best <- at(t)
+  up <- at(t)
+  down <- at(-t)
+  tie <- abs(up - down) <= 1e-9 * (1 + abs(up))
+  if (!tie && down > up) t <- -t
+  best <- max(up, down)
   for (i in 1:6) {
     nxt <- at(2 * t)
     if (nxt <= best) break
     t <- 2 * t
     best <- nxt
   }
-  m$values_at(m$u0 + t * downhill$dir)
+  lapply(if (tie) c(t, -t) else t, \(s) m$values_at(downhill$at + s * downhill$dir))
 }

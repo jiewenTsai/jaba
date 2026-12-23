@@ -90,20 +90,35 @@
 #'   its first half has enough distinct draws (five per free parameter), the
 #'   proposal is centred and scaled again from them (`adapted` in the result
 #'   says whether it was); nothing is tuned after the burn-in. `init` gives
-#'   the starting values of the ECM fit; when that fit stops at a point that
-#'   is not a mode (a saddle point, as for slopes that start at 0 in a model
-#'   that is the same with all signs changed), the sampler restarts it from a
-#'   point further up, and warns if that does not help. `rng`, `mh` and
-#'   `moves` are not used; `monitor` can
+#'   the starting values of the ECM fit (a list with some or all of the
+#'   variables; elements fixed with `fix()` keep their values). When that
+#'   fit stops at a point that is not a mode (a saddle point, as for slopes
+#'   that start at 0 in a model that is the same with all signs changed),
+#'   the sampler restarts it from a point further up, and warns if that does
+#'   not help. Such a model has mirror modes: the sampler starts in the one
+#'   towards larger parameter values, and with little data the chain can
+#'   move to the other one, so that the summaries (and `eap`) mix both
+#'   signs. Fix a sign in the model (a bound or `fix()`) to avoid that. A
+#'   parameter that the ECM fit puts on its bound is sampled like the others.
+#'   `rng`, `mh` and `moves` are not used; `monitor` can
 #'   only name parameters. The result also has `eap` and `psd` of the
 #'   quadrature variable for every person (averaged over the draws), `moves`
 #'   (the share of each move), `accept` and `accept_rw` (the acceptance rates
 #'   of the first two), `accept_da` (of the Metropolis steps inside the
 #'   sweep, if any; all three after the burn-in), `n_patterns`, `n_free`, `seconds` and `start` (the ECM
 #'   fit), and `proposal` (see `n_weights`). [cond_check_grid()] checks the
-#'   grid. The sweep is left out for models where it is not available (two
-#'   quadrature variables reduced as a bifactor model, a quadrature variable
-#'   handled jointly with another block).
+#'   grid. When the prior of the quadrature variable has parameters (its
+#'   standard deviation or covariance matrix is estimated, or several
+#'   variables are integrated together), every person has their own grid
+#'   around the mode of their own posterior; it is placed again for every
+#'   set of parameter values, so the marginal likelihood stays accurate
+#'   away from the ECM fit. The sweep is left out for these models, and
+#'   for two quadrature variables reduced as a bifactor model. The sampler
+#'   stops with an error when the ECM fit that starts it has put a
+#'   parameter on its bound and there is no mode nearby, as happens with a
+#'   hierarchical prior on a block of parameters (`b ~ normal(0, sg)`) when
+#'   its scale goes to 0: give `init`, or use `collapse = FALSE`, which
+#'   samples such models as well.
 #' @param n_nodes With `collapse = TRUE`: the number of nodes per dimension,
 #'   as in [cond_ecm()].
 #' @param n_weights With `collapse = TRUE`: after sampling, this many points
@@ -115,13 +130,15 @@
 #'   relative Monte Carlo error. The heavy-tailed part keeps the weights
 #'   bounded, and so the variance of these finite, as long as the tails of
 #'   the posterior (on the unbounded scale) are lighter than those of a t
-#'   distribution with 4 degrees of freedom. `0` skips this.
+#'   distribution with 4 degrees of freedom. The default is 50 points per
+#'   free parameter, and at least 200: with fewer points and many parameters
+#'   `mcse` itself is too small. `0` skips this.
 #' @return A list with `draws` (a matrix, one column per element), `accept`
 #'   (MH acceptance rates by block), `values` (the last state) and `plan`.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
-                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = 200) {
+                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = NULL) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
     # 沒改過的圖配內建的 "gibbs" 規則：就是套件引擎做的事，交給引擎（所有設定都適用）
     g <- graph_engine(cm, "gibbs")

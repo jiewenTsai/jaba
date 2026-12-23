@@ -208,7 +208,18 @@ test_that("the marginal sampler mixes three moves and reports them", {
   }
 })
 
-test_that("a start at a saddle point is left before the sampler takes the curvature", {
+# 起點與掃描，直接拿內部的零件出來測
+grid_parts <- function(cm) {
+  old <- options(jaba.cond.rng = "stream")
+  on.exit(options(old))
+  plan <- cond_plan(cm)
+  st <- jaba.cond:::grid_start(cm, plan)
+  cur <- st$m$lp(st$lap$mode)
+  da <- jaba.cond:::grid_da(cm, plan, st$start, st$setup, st$m, cur, st$lap)
+  list(m = st$m, lap = st$lap, cur = cur, da = da, values = st$m$values_at(st$lap$mode))
+}
+
+test_that("a start at a saddle point is left, towards the mirror mode with the larger parameters", {
   # NRM 的斜率從 0 出發：正負對稱，ECM 停在鞍點，那裡的負 Hessian 不是正定
   d <- sim_poly(N = 400, J = 3, K = 3, type = "gpcm")
   d$zero <- matrix(c(0, NA, NA), 3, 3, byrow = TRUE)
@@ -216,23 +227,191 @@ test_that("a start at a saddle point is left before the sampler takes the curvat
   set.seed(1)
   expect_no_warning(g <- cond_gibbs(cm, collapse = TRUE, n_iter = 600, n_burn = 600, n_weights = 0))
   expect_gt(g$accept, 0.1)
-  # 斜率離開了 0
-  expect_gt(max(abs(colMeans(g$draws)[grepl("^sl", colnames(g$draws))])), 0.3)
-  # 起點也可以自己給
+  # 兩個鏡像的眾數一樣高，固定取斜率為正的那個：能力估計和總分同方向
+  slopes <- colMeans(g$draws)[paste0("sl[", 4:9, "]")]
+  expect_true(all(slopes > 0.3))
+  expect_gt(cor(as.numeric(g$eap), as.numeric(tapply(d$y, d$person, sum))), 0.9)
+  # 起點可以自己給，可以只給一部分變數；fix() 固定的元素改不動
   init <- cm$values
-  init$sl[, -1] <- matrix(c(0.7, 1.4), 3, 2, byrow = TRUE)
+  init$sl[, -1] <- -matrix(c(0.7, 1.4), 3, 2, byrow = TRUE)
+  init$sl[, 1] <- 1
   set.seed(1)
-  h <- cond_gibbs(cm, collapse = TRUE, n_iter = 50, n_burn = 50, n_weights = 0, init = init)
-  expect_gt(mean(h$draws[, "sl[9]"]), 0)
+  h <- cond_gibbs(cm, collapse = TRUE, n_iter = 50, n_burn = 50, n_weights = 0, init = list(sl = init$sl))
+  expect_lt(mean(h$draws[, "sl[9]"]), 0)
+  expect_true(all(h$draws[, paste0("sl[", 1:3, "]")] == 0))
+  expect_error(cond_gibbs(cm, collapse = TRUE, n_iter = 5, n_burn = 5, init = list(sl = 1:2)), "init\\$sl")
+  expect_error(cond_gibbs(cm, collapse = TRUE, n_iter = 5, n_burn = 5, init = list(nothing = 1)), "named list")
 })
 
-test_that("the sweep tunes its Metropolis steps even when it is rare", {
-  # 合併得多時掃描佔的比例很小。步長從常態近似的條件標準差出發，接受率不會掉到接近 0
+test_that("a parameter that the ECM fit puts on its bound is sampled, and slopes near 0 do not break the mode search", {
+  # 反向計分的一題：斜率的 ECM 值在下界 0，自由尺度是負無限大。它不能被當成固定的
+  d <- sim_2pl(N = 300, J = 6, seed = 3)
+  d$y[d$item == 1] <- 1L - d$y[d$item == 1]
+  cm <- cond_model(model_2pl, d)
+  set.seed(1)
+  g <- cond_gibbs(cm, collapse = TRUE, n_iter = 1500, n_burn = 1000, n_weights = 0)
+  expect_lt(g$start$values$a[1], 1e-8)
+  expect_equal(g$n_free, 12)
+  expect_true(all(apply(g$draws, 2, sd) > 0))
+  expect_gt(mean(g$draws[, "a[1]"]), 0.01)
+  expect_lt(mean(g$draws[, "a[1]"]), 0.3)
+  # 三題是純雜訊：斜率很小，ECM 的點在自由尺度上梯度是 1、曲率接近 0，不加阻尼的牛頓步會飛出去
+  d <- sim_2pl(N = 400, J = 8, seed = 3)
+  set.seed(3)
+  for (j in 1:3) d$y[d$item == j] <- rbinom(400, 1, 0.5)
+  parts <- grid_parts(cond_model(model_2pl, d))
+  expect_null(parts$lap$downhill)
+  expect_true(all(is.finite(parts$lap$mode)))
+  expect_lt(max(abs(parts$m$grad(parts$lap$mode))), 0.05)
+  expect_lt(max(sqrt(diag(parts$lap$cov))), 5)
+})
+
+test_that("slopes that a Metropolis block leaves at 1e-100 count as on the bound; odd curvatures do not break the search", {
+  # GRM 的斜率是 MH 區塊，反向題的斜率不會剛好是 0，會停在很小的數（自由尺度 -100 以下）
+  d <- sim_poly(N = 250, J = 5, K = 4, type = "grm", seed = 22)
+  d$y[d$item == 1] <- 5L - d$y[d$item == 1]
+  parts <- grid_parts(cond_model(model_grm, d))
+  expect_equal(parts$m$n_edge, 1)
+  expect_true(parts$lap$converged)
+  expect_lt(max(abs(parts$m$grad(parts$lap$mode)) * sqrt(diag(parts$lap$cov))), 0.1)
+  expect_lt(max(sqrt(diag(parts$lap$cov))), 5)
+  # 只有一個參數、起點是鏡像的鞍點：負 Hessian 的特徵值全部不是正的
+  one <- jaba.ir::jaba_model({
+    s ~ normal(0, 2)
+    theta ~ normal(0, 1, dim = N) |> quadrature()
+    y ~ bernoulli(logit = s * theta[person], observed = TRUE)
+  })
+  set.seed(1)
+  expect_no_warning(g <- cond_gibbs(cond_model(one, sim_2pl(N = 200, J = 5)[c("y", "person", "N")]), collapse = TRUE,
+    n_iter = 200, n_burn = 200, n_weights = 0))
+  expect_gt(mean(g$draws), 0.5)
+})
+
+test_that("a grid that depends on the parameters is placed again for every set of values", {
+  # 能力的標準差要估：每個人的格點放在他自己的條件眾數上。只在 ECM 的解上放一次的話，
+  # 標準差走遠了目標就是錯的。對照是標準化節點上的直接積分（節點是 sg * z，跟著 sg 走）
+  model_ri <- jaba.ir::jaba_model({
+    sg ~ normal(0, 1, lower = 0)
+    b ~ normal(0, 1.5, dim = J)
+    theta ~ normal(0, sg, dim = N) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  })
+  set.seed(1)
+  N <- 200
+  J <- 5
+  person <- rep(1:N, J)
+  item <- rep(1:J, each = N)
+  d <- list(y = rbinom(N * J, 1, plogis(rnorm(N, 0, 0.3)[person] - seq(-1, 1, length.out = J)[item])), person = person, item = item, N = N, J = J)
+  cm <- cond_model(model_ri, d)
+  parts <- grid_parts(cm)
+  expect_true(parts$m$adaptive)
+  expect_null(parts$da)
+  Y <- matrix(d$y, N, J)
+  z <- seq(-7, 7, length.out = 141)
+  w <- dnorm(z) / sum(dnorm(z))
+  direct <- function(log_sg, b) {
+    eta <- outer(exp(log_sg) * z, b, "-")
+    ll <- Y %*% t(plogis(eta, log.p = TRUE)) + (1 - Y) %*% t(plogis(-eta, log.p = TRUE))
+    top <- apply(ll, 1, max)
+    sum(top + log(exp(ll - top) %*% w)) - exp(2 * log_sg) / 2 + log_sg + sum(dnorm(b, 0, 1.5, log = TRUE))
+  }
+  at <- parts$m$index
+  gap <- vapply(c(0, -0.5, -1, -2, -3, -4), \(log_sg) {
+    u <- parts$m$u0
+    u[at$sg] <- log_sg
+    parts$m$lp(u)$value - direct(log_sg, u[at$b])
+  }, numeric(1))
+  # 只差一個常數（半常態先驗的常數）
+  expect_lt(diff(range(gap)), 0.01)
+  set.seed(1)
+  g <- cond_gibbs(cm, collapse = TRUE, n_iter = 300, n_burn = 300, n_weights = 0)
+  expect_equal(g$moves[["augmentation"]], 0)
+  expect_equal(dim(as.matrix(g$eap)), c(N, 1))
+  expect_true(all(is.finite(g$psd)))
+})
+
+test_that("a hierarchical scale that the ECM fit sends to 0: restart from other values, or stop", {
+  model_h <- jaba.ir::jaba_model({
+    sg ~ normal(0, 1, lower = 0)
+    b ~ normal(0, sg, dim = J)
+    theta ~ normal(0, 1, dim = N) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+  })
+  data_h <- function(sd_b) {
+    set.seed(8)
+    N <- 300
+    J <- 8
+    person <- rep(1:N, J)
+    item <- rep(1:J, each = N)
+    b <- rnorm(J, 0, sd_b)
+    list(y = rbinom(N * J, 1, plogis(rnorm(N)[person] - b[item])), person = person, item = item, N = N, J = J)
+  }
+  # b 從 0 出發，sg 的 CM 步一次就到 0：那是聯合密度的奇異點。從擾動過的起始值再跑會找到裡面的眾數
+  cm <- cond_model(model_h, data_h(1))
+  expect_lt(cond_ecm(cm, prior = "map")$values$sg, 1e-8)
+  set.seed(1)
+  expect_no_warning(g <- cond_gibbs(cm, collapse = TRUE, n_iter = 400, n_burn = 400, n_weights = 0))
+  expect_gt(g$start$values$sg, 0.2)
+  expect_gt(mean(g$draws[, "sg"]), 0.3)
+  # 題目的差異小的時候沒有裡面的眾數可以出發：停下來，不回傳困在 0 旁邊的鏈
+  set.seed(1)
+  expect_error(cond_gibbs(cond_model(model_h, data_h(0.3)), collapse = TRUE, n_iter = 50, n_burn = 50), "collapse = FALSE")
+})
+
+test_that("the sweep starts its Metropolis steps from the normal approximation and reports acceptance after the burn-in", {
+  # 合併得多時掃描佔的比例很小，預燒期調不了幾次。步長從常態近似的條件標準差出發
   cm <- cond_model(model_gpcm, sim_poly(N = 1500, J = 4, K = 3, type = "gpcm"))
+  parts <- grid_parts(cm)
+  csd <- 1 / sqrt(diag(solve(parts$lap$cov)))
+  for (v in c("a", "d")) expect_equal(as.numeric(parts$da$state$step[[v]]), as.numeric(1.5 * csd[parts$m$index[[v]]]))
+  # 計數歸零
+  old <- options(jaba.cond.rng = "stream")
+  state <- parts$da$state
+  state$it <- 1
+  set.seed(2)
+  state <- parts$da$sweep(state, parts$values, parts$cur$weights)
+  options(old)
+  expect_gt(sum(unlist(state$tries[c("a", "d")])), 0)
+  expect_equal(sum(unlist(parts$da$reset(state)$tries)), 0)
   set.seed(6)
   g <- cond_gibbs(cm, collapse = TRUE, n_iter = 1500, n_burn = 800, n_weights = 0)
   expect_lt(g$moves[["augmentation"]], 0.15)
-  expect_true(all(g$accept_da > 0.2 & g$accept_da < 0.8))
+  expect_true(all(g$accept_da > 0.25 & g$accept_da < 0.7))
+  # 預燒結束時計數歸零：預燒之後沒有再抽，接受率就是 0 次裡的 0 次
+  set.seed(6)
+  none <- cond_gibbs(cm, collapse = TRUE, n_iter = 0, n_burn = 400, n_weights = 0)
+  expect_true(all(none$accept_da == 0))
+})
+
+test_that("the sweep draws the lasso scale variable again: what an earlier sweep left does not matter", {
+  # 兩個區塊互相牽動（theta - b - dl）。中間參數會被別的動作改掉，沿用上一次掃描的尺度變數目標就不對
+  model_conf <- jaba.ir::jaba_model({
+    b ~ normal(0, 1, dim = J)
+    dl ~ double_exponential(0, s, dim = J)
+    theta ~ normal(0, 1, dim = N) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item] - dl[item], observed = TRUE)
+  })
+  set.seed(11)
+  N <- 40
+  J <- 3
+  person <- rep(1:N, J)
+  item <- rep(1:J, each = N)
+  d <- list(y = rbinom(N * J, 1, plogis(rnorm(N)[person] - c(2, -2, 2.5)[item])), person = person, item = item, N = N, J = J, s = 1)
+  parts <- grid_parts(cond_model(model_conf, d))
+  expect_false(is.null(parts$da))
+  old <- options(jaba.cond.rng = "stream")
+  sweep_from <- function(tau2) {
+    state <- parts$da$state
+    state$it <- 1
+    state$lasso_tau2 <- list(dl = rep(tau2, J))
+    set.seed(4)
+    parts$da$sweep(state, parts$values, parts$cur$weights)$values[c("b", "dl")]
+  }
+  small <- sweep_from(1e-6)
+  large <- sweep_from(1e6)
+  options(old)
+  expect_identical(small, large)
+  expect_true(all(small$dl != parts$values$dl))
 })
 
 # 批次平均的有效樣本數
@@ -287,35 +466,4 @@ test_that("the three moves have the same target: the sampler agrees with the swe
   cn <- colnames(fit$draws)
   expect_lt(max(abs(log(apply(fit$draws, 2, sd) / apply(gibbs$draws[, cn], 2, sd)))), 0.15)
   expect_lt(max(abs(colMeans(fit$draws) - colMeans(gibbs$draws[, cn])) / apply(gibbs$draws[, cn], 2, sd)), 0.1)
-})
-
-test_that("a lasso block keeps the same target under the mixed moves (its scale variable is drawn again at every sweep)", {
-  skip_if_not(identical(Sys.getenv("JABA_COND_LONG"), "true"))
-  # 兩個區塊互相牽動（theta - b - dl）。尺度變數如果沿用上一次掃描的，dl 的尾巴會偏輕
-  model_conf <- jaba.ir::jaba_model({
-    b ~ normal(0, 1, dim = J)
-    dl ~ double_exponential(0, s, dim = J)
-    theta ~ normal(0, 1, dim = N) |> quadrature()
-    y ~ bernoulli(logit = theta[person] - b[item] - dl[item], observed = TRUE)
-  })
-  set.seed(11)
-  N <- 40
-  J <- 3
-  person <- rep(1:N, J)
-  item <- rep(1:J, each = N)
-  d <- list(y = rbinom(N * J, 1, plogis(rnorm(N)[person] - c(2, -2, 2.5)[item])), person = person, item = item, N = N, J = J, s = 1)
-  cm <- cond_model(model_conf, d)
-  run <- function(da, seed) {
-    old <- options(jaba.cond.collapse_da = da)
-    on.exit(options(old))
-    set.seed(seed)
-    g <- cond_gibbs(cm, collapse = TRUE, n_iter = 60000, n_burn = 2000, n_weights = 0)
-    g$draws[, grepl("^dl", colnames(g$draws))]^2
-  }
-  mcse <- function(x) stats::sd(x) / sqrt(batch_ess(x))
-  ref <- run(1, 2)
-  mix <- run(0.5, 5)
-  z <- (colMeans(mix) - colMeans(ref)) / sqrt(apply(mix, 2, mcse)^2 + apply(ref, 2, mcse)^2)
-  expect_lt(max(abs(z)), 3)
-  expect_lt(max(abs(colMeans(mix) / colMeans(ref) - 1)), 0.04)
 })
