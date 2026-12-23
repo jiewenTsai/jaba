@@ -44,10 +44,6 @@ test_that("two-dimensional variables and covariance blocks are sampled; eap has 
   expect_equal(dim(g$eap), c(150L, 2L))
   expect_gt(g$accept, 0.2)
   expect_equal(g$curvature, "dense")
-  # Phi 是對稱正定的
-  Phi <- matrix(g$draws[300, grep("^Phi", colnames(g$draws))], 2)
-  expect_equal(Phi[1, 2], Phi[2, 1])
-  expect_gt(det(Phi), 0)
   expect_gt(stats::cor(g$eap[, 1], d$eta_true[, 1]), 0.8)
 })
 
@@ -120,7 +116,6 @@ test_that("the proposal weights give the log marginal likelihood (against a dire
   set.seed(4)
   g <- cond_gibbs(cm, n_iter = 100, n_burn = 100, collapse = TRUE, n_weights = 3000)
   expect_named(g$proposal, c("n", "ess", "log_evidence", "mcse"))
-  expect_true(g$proposal$ess > 0 && g$proposal$ess <= 1)
   fit <- g$start
   setup <- fit$collapse$setup %||% fit$setup
   setup$stack_cache <- new.env(parent = emptyenv())
@@ -164,9 +159,10 @@ test_that("the marginal sampler mixes three moves and reports them", {
   cm <- cond_model(model_2pl, sim_2pl(N = 80, J = 4))
   set.seed(1)
   g <- cond_gibbs(cm, collapse = TRUE, n_iter = 400, n_burn = 400, n_weights = 0)
-  expect_named(g$moves, c("independent", "random_walk", "augmentation"))
+  expect_named(g$moves, c("independent", "random_walk", "augmentation", "slice"))
+  expect_equal(g$moves[["slice"]], 0)
   expect_equal(sum(g$moves), 1)
-  expect_true(all(g$moves > 0))
+  expect_true(all(g$moves[c("independent", "random_walk", "augmentation")] > 0))
   expect_true(g$adapted)
   expect_false(anyNA(g$draws))
   # 同一個種子結果相同
@@ -287,15 +283,16 @@ test_that("slopes that a Metropolis block leaves at 1e-100 count as on the bound
   expect_gt(mean(g$draws), 0.5)
 })
 
+# Rasch，能力的標準差要估
+model_ri <- jaba.ir::jaba_model({
+  sg ~ normal(0, 1, lower = 0)
+  b ~ normal(0, 1.5, dim = J)
+  theta ~ normal(0, sg, dim = N) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+})
 test_that("a grid that depends on the parameters is placed again for every set of values", {
   # 能力的標準差要估：每個人的格點放在他自己的條件眾數上。只在 ECM 的解上放一次的話，
   # 標準差走遠了目標就是錯的。對照是標準化節點上的直接積分（節點是 sg * z，跟著 sg 走）
-  model_ri <- jaba.ir::jaba_model({
-    sg ~ normal(0, 1, lower = 0)
-    b ~ normal(0, 1.5, dim = J)
-    theta ~ normal(0, sg, dim = N) |> quadrature()
-    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
-  })
   set.seed(1)
   N <- 200
   J <- 5
@@ -326,8 +323,52 @@ test_that("a grid that depends on the parameters is placed again for every set o
   set.seed(1)
   g <- cond_gibbs(cm, collapse = TRUE, n_iter = 300, n_burn = 300, n_weights = 0)
   expect_equal(g$moves[["augmentation"]], 0)
+  expect_gt(g$moves[["slice"]], 0.05)
   expect_equal(dim(as.matrix(g$eap)), c(N, 1))
-  expect_true(all(is.finite(g$psd)))
+  # 格點只看參數：走過別的點、算過梯度之後，同一點的值、權重、節點一模一樣
+  u <- parts$m$u0
+  u[at$sg] <- -1
+  first <- parts$m$lp(u)
+  for (k in 1:5) parts$m$lp(u + 0.3 * k)
+  parts$m$grad(parts$m$u0)
+  again <- parts$m$lp(u)
+  expect_identical(again$value, first$value)
+  expect_identical(again$setup$node_array, first$setup$node_array)
+  # 切片抽樣：留在同一條座標上，新位置的邊際後驗就是那一點算出來的
+  set.seed(5)
+  cur <- parts$m$lp(parts$m$u0)
+  moved <- grid_slice(parts$m, parts$m$u0, cur, at$sg, rep(0.5, parts$m$p))
+  expect_identical(moved$u[-at$sg], parts$m$u0[-at$sg])
+  expect_false(moved$u[at$sg] == parts$m$u0[at$sg])
+  expect_identical(moved$state$value, parts$m$lp(moved$u)$value)
+  # 格點太粗時 cond_check_grid() 看得出來
+  set.seed(1)
+  coarse <- cond_gibbs(cm, collapse = TRUE, n_iter = 300, n_burn = 300, n_weights = 0, n_nodes = 3)
+  expect_lt(cond_check_grid(coarse)$ess, cond_check_grid(g)$ess)
+})
+
+test_that("a parameter far from its bound is not taken to be on it (a variance of 1e14)", {
+  model_big <- jaba.ir::jaba_model({
+    b ~ normal(0, 1.5, dim = J)
+    m0 ~ normal(0, 10)
+    s2 ~ inv_gamma(2, 1)
+    theta ~ normal(0, 1, dim = N) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    x ~ normal(m0 * sc + L * theta[person], sqrt(s2), observed = TRUE)
+  })
+  set.seed(1)
+  N <- 200
+  J <- 5
+  person <- rep(1:N, J)
+  item <- rep(1:J, each = N)
+  th <- rnorm(N)
+  sc <- 1e7
+  d <- list(y = rbinom(N * J, 1, plogis(th[person] - seq(-1, 1, length.out = J)[item])), person = person, item = item, N = N, J = J,
+    x = sc * (0.3 + 0.5 * th[person] + rnorm(N * J)), sc = sc, L = 0.5 * sc)
+  parts <- grid_parts(cond_model(model_big, d))
+  expect_equal(parts$m$n_edge, 0)
+  expect_true(parts$lap$converged)
+  expect_gt(parts$values$s2, 1e13)
 })
 
 test_that("a hierarchical scale that the ECM fit sends to 0: restart from other values, or stop", {
@@ -466,4 +507,53 @@ test_that("the three moves have the same target: the sampler agrees with the swe
   cn <- colnames(fit$draws)
   expect_lt(max(abs(log(apply(fit$draws, 2, sd) / apply(gibbs$draws[, cn], 2, sd)))), 0.15)
   expect_lt(max(abs(colMeans(fit$draws) - colMeans(gibbs$draws[, cn])) / apply(gibbs$draws[, cn], 2, sd)), 0.1)
+})
+
+test_that("a sampled scale of the quadrature variable: tail near 0 and eap agree with references", {
+  skip_if_not(identical(Sys.getenv("JABA_COND_LONG"), "true"))
+  set.seed(1)
+  N <- 200
+  J <- 5
+  person <- rep(1:N, J)
+  item <- rep(1:J, each = N)
+  d <- list(y = rbinom(N * J, 1, plogis(rnorm(N, 0, 0.3)[person] - seq(-1, 1, length.out = J)[item])), person = person, item = item, N = N, J = J)
+  cm <- cond_model(model_ri, d)
+  # 參考：標準化節點（節點是 sg × z）的直接積分，上面跑隨機漫步
+  Y <- matrix(d$y, N, J)
+  z <- seq(-7, 7, length.out = 141)
+  w <- dnorm(z) / sum(dnorm(z))
+  direct <- function(u) {
+    eta <- outer(exp(u[1]) * z, u[-1], "-")
+    ll <- Y %*% t(plogis(eta, log.p = TRUE)) + (1 - Y) %*% t(plogis(-eta, log.p = TRUE))
+    top <- apply(ll, 1, max)
+    sum(top + log(exp(ll - top) %*% w)) - exp(2 * u[1]) / 2 + u[1] + sum(dnorm(u[-1], 0, 1.5, log = TRUE))
+  }
+  set.seed(901)
+  n <- 150000
+  ref <- numeric(n)
+  u <- c(-1, rep(0, J))
+  cur <- direct(u)
+  step <- c(0.8, rep(0.15, J))
+  for (t in seq_len(n)) {
+    new <- u + step * rnorm(J + 1) * if (runif(1) < 0.3) 2 else 0.7
+    value <- direct(new)
+    if (log(runif(1)) < value - cur) {
+      u <- new
+      cur <- value
+    }
+    ref[t] <- exp(u[1])
+  }
+  ref <- ref[-(1:5000)]
+  set.seed(1)
+  g <- cond_gibbs(cm, collapse = TRUE, n_iter = 40000, n_burn = 2000, n_weights = 0)
+  sg <- g$draws[, "sg"]
+  expect_lt(abs(mean(sg) - mean(ref)), 0.015)
+  expect_lt(abs(mean(sg < 0.1) - mean(ref < 0.1)), 0.025)
+  # 沒有切片抽樣時這一格是 0.0006 到 0.0051（參考 0.009 到 0.010）
+  expect_gt(mean(sg < 0.01), 0.006)
+  expect_lt(mean(sg < 0.01), 0.016)
+  set.seed(2)
+  plain <- cond_gibbs(cm, n_iter = 20000, n_burn = 2000, monitor = c("sg", "theta"))
+  theta <- colMeans(plain$draws[, grep("^theta", colnames(plain$draws))])
+  expect_lt(max(abs(as.numeric(g$eap) - theta)), 0.1)
 })

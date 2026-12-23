@@ -23,6 +23,9 @@
 # 格點只在 ECM 的解上放一次的話，參數走遠了（例如能力的標準差變成一半）節點就對不上被積的函數，
 # 目標在 ECM 解附近以外的地方是錯的。重新放之後格點是參數的函數，目標還是參數的函數，MH 照樣成立。
 # 這種模型不做掃描：節點會動，「節點給定下參數的條件分配」就不是引擎用的那個。
+# 沒有掃描時，尺度參數（自由尺度是 log）的下尾只剩前兩種動作在走。那條尾巴是指數形的（密度像 e^u），
+# 固定尺度的提議很少進去。所以這時多一種動作：挑一個有界的參數，沿它的座標做切片抽樣
+# （Neal 2003，往外踏再縮回），切片的寬度自己跟著尾巴伸長。
 
 # 自由尺度的 log |dx / du|，給不是逐元素轉換的區塊
 block_log_jacobian <- function(b, u) {
@@ -65,6 +68,11 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
     m <- marginal_frame(ccm, setup, blocks, start$values)
     t1 <- proc.time()[[3]]
     lap <- marginal_laplace(m)
+    if (m$n_far > 0 && (isTRUE(lap$failed) || !is.null(lap$downhill) || !lap$converged)) {
+      # 有元素離界極近（或極遠）而且從那裡找不到眾數：當成在界上，從界內一點重找
+      m <- marginal_frame(ccm, setup, blocks, start$values, clamp_far = TRUE)
+      lap <- marginal_laplace(m)
+    }
     saddle <- !isTRUE(lap$failed) && !is.null(lap$downhill)
     bad <- isTRUE(lap$failed) || saddle || !lap$converged
     if (!bad || attempt == 6) break
@@ -85,13 +93,15 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
     if (jittered) break
     jittered <- TRUE
     escapes <- 0
-    start <- fit_from(enforce_fixed(cm, jitter_values(cm, cm$values)))
+    start <- fit_from(enforce_fixed(cm, jitter_values(cm, init %||% cm$values)))
   }
   if (isTRUE(lap$failed) || (bad && m$n_edge > 0)) {
     # 從這裡出發的鏈會困在奇異點旁邊，結果是錯的，所以不跑
     stop("jaba.cond: the ECM fit that starts the sampler is not near a mode of the marginal posterior: ",
       if (isTRUE(lap$failed)) "the curvature there is not finite" else "a parameter is on its bound and no mode was found from there",
-      " (as when the scale of a hierarchical prior goes to 0). Give starting values with `init`, or use collapse = FALSE", call. = FALSE)
+      " (as when the scale of a hierarchical prior goes to 0). ",
+      if (is.null(init)) "Give starting values with `init`, or use collapse = FALSE" else "Use collapse = FALSE, or try other values for `init`",
+      call. = FALSE)
   }
   if (bad) {
     warning("jaba.cond: the ECM fit that starts the sampler is not at a mode (",
@@ -165,14 +175,21 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   half <- floor(n_burn / 2)
   path <- matrix(NA_real_, half, m$p)
   tune <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0)
-  count <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0, da_tries = 0)
+  count <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0, da_tries = 0, slice_tries = 0)
+  # 座標切片只在沒有掃描的模型做（測試用的開關把掃描關掉時不算）
+  p_slice <- if (is.null(da) && length(m$slice) > 0 && !isTRUE(getOption("jaba.cond.collapse_da") == 0)) 0.1 else 0
   # 留一部分自由尺度的抽樣值與它們的邊際後驗，給 cond_check_grid() 在較細的格點上重新加權
   keep <- unique(round(seq(1, max(n_iter, 1), length.out = min(n_iter, 200))))
   free_u <- matrix(NA_real_, length(keep), m$p)
   free_lp <- numeric(length(keep))
   for (it in seq_len(n_burn + n_iter)) {
-    kind <- if (stats::runif(1) < p_da) "da" else if (stats::runif(1) < p_rw) "rw" else "indep"
-    if (kind == "da") {
+    kind <- if (stats::runif(1) < p_da) "da" else if (p_slice > 0 && stats::runif(1) < p_slice) "slice" else if (stats::runif(1) < p_rw) "rw" else "indep"
+    if (kind == "slice") {
+      at <- grid_slice(m, u, cur, m$slice[ceiling(stats::runif(1) * length(m$slice))], sqrt(colSums(prop$R^2)))
+      u <- at$u
+      cur <- at$state
+      ok <- TRUE
+    } else if (kind == "da") {
       da$state$it <- it
       da$state <- da$sweep(da$state, values, cur$weights)
       # 掃描裡 MH 區塊的步長只在預燒期調，預燒結束時把接受次數歸零（回報的是預燒之後的接受率）
@@ -201,7 +218,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     }
     if (it > n_burn) {
       count[[paste0(kind, "_tries")]] <- count[[paste0(kind, "_tries")]] + 1
-      if (kind != "da") count[[paste0(kind, "_hits")]] <- count[[paste0(kind, "_hits")]] + ok
+      if (kind %in% c("rw", "indep")) count[[paste0(kind, "_hits")]] <- count[[paste0(kind, "_hits")]] + ok
     } else {
       if (kind == "rw" || (kind == "indep" && it > half)) {
         tune[[paste0(kind, "_tries")]] <- tune[[paste0(kind, "_tries")]] + 1
@@ -244,7 +261,8 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   n_moves <- max(n_iter, 1)
   list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
     accept_rw = count[["rw_hits"]] / max(count[["rw_tries"]], 1), step_rw = rw,
-    moves = c(independent = count[["indep_tries"]], random_walk = count[["rw_tries"]], augmentation = count[["da_tries"]]) / n_moves,
+    moves = c(independent = count[["indep_tries"]], random_walk = count[["rw_tries"]], augmentation = count[["da_tries"]],
+      slice = count[["slice_tries"]]) / n_moves,
     accept_da = if (!is.null(da)) da$accept(da$state), adapted = prop$adapted,
     values = values, plan = plan,
     eap = eap, psd = psd, n_patterns = if (!is.null(start$collapse)) setup$n_units,
@@ -310,6 +328,43 @@ proposal_weights <- function(m, prop, n) {
 # 節點每次掃描重抽，所以這是參數上的一個保持邊際後驗的動作。
 # 做不了時回傳 NULL（兩個積分變數的 bifactor 化簡、和別的區塊聯合處理的積分變數、Gibbs 沒有對應步驟的區塊）。
 # share：掃描佔的比例。一次掃描的成本看人數，一次邊際目標看類數，所以人合併得多時少做：min(0.25, 1.5 類數 / 人數)
+# 沿第 j 個座標的切片抽樣（Neal 2003 的 stepping out 與 shrinkage）。寬度是提議在這個座標的兩個標準差，
+# 往外最多踏 8 次。回傳新的位置與那裡的邊際後驗
+grid_slice <- function(m, u, cur, j, sd) {
+  at <- function(x) {
+    v <- u
+    v[j] <- x
+    m$lp(v)
+  }
+  level <- cur$value - stats::rexp(1)
+  w <- 2 * sd[j]
+  lo <- u[j] - w * stats::runif(1)
+  hi <- lo + w
+  left <- floor(8 * stats::runif(1))
+  right <- 7 - left
+  inside <- function(x) {
+    v <- at(x)$value
+    is.finite(v) && v > level
+  }
+  while (left > 0 && inside(lo)) {
+    lo <- lo - w
+    left <- left - 1
+  }
+  while (right > 0 && inside(hi)) {
+    hi <- hi + w
+    right <- right - 1
+  }
+  repeat {
+    x <- lo + (hi - lo) * stats::runif(1)
+    new <- at(x)
+    if (is.finite(new$value) && new$value > level) break
+    if (x < u[j]) lo <- x else hi <- x
+    if (hi - lo < 1e-10 * max(1, abs(u[j]))) return(list(u = u, state = cur))
+  }
+  u[j] <- x
+  list(u = u, state = new)
+}
+
 grid_da <- function(cm, plan, start, setup, m, cur, lap) {
   share <- getOption("jaba.cond.collapse_da")
   if (isTRUE(share == 0) || isTRUE(m$adaptive)) return(NULL)
@@ -419,7 +474,7 @@ cond_check_grid <- function(fit, n_nodes = NULL) {
 }
 
 # 自由尺度上的邊際後驗與它的梯度。u 是所有參數區塊接起來的自由向量，固定的元素不動
-marginal_frame <- function(cm, setup, blocks, values) {
+marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE) {
   # 適應式格點跟著參數走。每個人的眾數從 ECM 結束時的眾數（格點的中心）出發找，所以放的位置只看參數
   adapt <- if (isTRUE(setup$adaptive) && !is.null(setup$node_array)) {
     if (isTRUE(setup$joint)) adapt_setup_numeric else adapt_setup
@@ -456,11 +511,16 @@ marginal_frame <- function(cm, setup, blocks, values) {
   fixed_ok <- unlist(lapply(blocks, \(b) if (block_n_free(b) == b$n_elem) rep_len(b$free %||% TRUE, b$n_elem) else rep(TRUE, block_n_free(b))))
   # ECM 把元素放在界上時（例如斜率的下界 0），自由尺度是無限大。這個元素還是要抽：
   # 從界內一點出發，marginal_laplace() 會把它移到自由尺度上的眾數
-  # MH 區塊不會剛好停在界上，會停在 1e-100 這種值，自由尺度是 -230：也算在界上
+  # MH 區塊不會剛好停在界上，會停在 1e-100 這種值，自由尺度是 -230。這種「很遠」的值也可能是真的
+  # （資料的單位很大或很小），所以先照原值找眾數，找不到才用 clamp_far 把它們當成在界上（見 grid_start()）
   bounded <- unlist(lapply(blocks, \(b) rep(b$update %in% grid_updates && length(b$mvn_children) == 0 &&
     any(is.finite(b$support)), block_n_free(b))))
-  edge <- (is.infinite(u_hat) | (bounded & abs(u_hat) > 30 & !is.na(u_hat))) & fixed_ok
+  far <- bounded & is.finite(u_hat) & abs(u_hat) > 30 & fixed_ok
+  edge <- (is.infinite(u_hat) & fixed_ok) | (far & clamp_far)
   u_hat[edge] <- 4 * sign(u_hat[edge])
+  # 可以做座標切片的元素：有界的參數、共變異數矩陣、機率向量
+  soft <- unlist(lapply(blocks, \(b) rep(b$update %in% c("invwishart", "wishart", "dirichlet") || any(is.finite(b$support)),
+    block_n_free(b))))
   free <- is.finite(u_hat) & fixed_ok
   support <- lapply(blocks, \(b) b$support)
   full <- function(v) {
@@ -539,7 +599,8 @@ marginal_frame <- function(cm, setup, blocks, values) {
   }), vapply(blocks, `[[`, "", "var"))
   list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at, free_of = free_of, index = index,
     pattern = if (all(easy) && is.null(adapt)) tryCatch(marginal_pattern(cm, blocks, offset, n, free), error = function(e) NULL),
-    freq = setup$freq, plain = is.null(setup$bifactor), adaptive = !is.null(adapt), n_edge = sum(edge))
+    freq = setup$freq, plain = is.null(setup$bifactor), adaptive = !is.null(adapt), n_edge = sum(edge),
+    n_far = sum(far), slice = which(soft[free]))
 }
 
 # 期望完整資料對數概似（權重固定）的 Hessian 哪些位置可能不是 0：兩個元素出現在同一個宣告的同一列。

@@ -102,8 +102,8 @@ parameter that the ECM fit puts on its bound is sampled like the others.
 `rng`, `mh` and `moves` are not used; `monitor` can
 only name parameters. The result also has `eap` and `psd` of the
 quadrature variable for every person (averaged over the draws), `moves`
-(the share of each move), `accept` and `accept_rw` (the acceptance rates
-of the first two), `accept_da` (of the Metropolis steps inside the
+(the share of each move, the slice move below included), `accept` and
+`accept_rw` (the acceptance rates of the first two), `accept_da` (of the Metropolis steps inside the
 sweep, if any; all three after the burn-in), `n_patterns`, `n_free`, `seconds` and `start` (the ECM
 fit), and `proposal` (see `n_weights`). [cond_check_grid()] checks the
 grid. When the prior of the quadrature variable has parameters (its
@@ -111,13 +111,23 @@ standard deviation or covariance matrix is estimated, or several
 variables are integrated together), every person has their own grid
 around the mode of their own posterior; it is placed again for every
 set of parameter values, so the marginal likelihood stays accurate
-away from the ECM fit. The sweep is left out for these models, and
-for two quadrature variables reduced as a bifactor model. The sampler
-stops with an error when the ECM fit that starts it has put a
-parameter on its bound and there is no mode nearby, as happens with a
-hierarchical prior on a block of parameters (`b ~ normal(0, sg)`) when
-its scale goes to 0: give `init`, or use `collapse = FALSE`, which
-samples such models as well.}
+away from the ECM fit. Placing the grids costs one pass over the
+persons at every evaluation, so for these models an iteration is much
+slower than without `collapse` (10 to 30 times for 100 to 300 persons
+who do not merge) and the gain is only in how far apart the draws are.
+The sweep is left out for these models, and for two quadrature
+variables reduced as a bifactor model. In its place, one move in ten
+is a slice sampling step (Neal, 2003) along one bounded parameter
+(a standard deviation, a variance, an element of a covariance matrix),
+which reaches the tail near the bound. When the ECM fit that starts
+the sampler is not near a mode, it is run once more from perturbed
+starting values (those of `init`, if given; this uses R's random
+numbers, so `set.seed()` still fixes the result). The sampler stops
+with an error when a parameter is then still on its bound with no
+mode nearby, as happens with a hierarchical prior on a block of
+parameters (`b ~ normal(0, sg)`) when its scale goes to 0. Other
+values in `init` help only when the posterior has a mode away from
+the bound; `collapse = FALSE` samples such models in any case.}
 
 \item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,
 as in [cond_ecm()].}
