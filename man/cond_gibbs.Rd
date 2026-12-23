@@ -120,3 +120,13 @@ MH steps work on an unconstrained scale (log or logit of the prior
 support), with the Jacobian; see `mh` for the proposals. During burn-in the
 random walk step of each element is tuned toward an acceptance rate of 0.44.
 }
+\section{Graphs and rules}{
+
+`cm` can also be a graph from [cond_messages()] (with your changes to
+messages and nodes) or rules from [cond_rules()] that draw. The sampler is
+then the program [cond_code()] writes, run in plain R: with the same seed
+the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
+mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
+The result also has `code` and `rules`.
+}
+

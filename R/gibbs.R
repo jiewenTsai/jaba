@@ -57,6 +57,13 @@
 #'   information with the others can drift together with the items mostly they
 #'   answered; the directions in which this is slowest (up to three) are found
 #'   during burn-in and get a random walk step of their own.
+#' @section Graphs and rules:
+#' `cm` can also be a graph from [cond_messages()] (with your changes to
+#' messages and nodes) or rules from [cond_rules()] that draw. The sampler is
+#' then the program [cond_code()] writes, run in plain R: with the same seed
+#' the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
+#' mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
+#' The result also has `code` and `rules`.
 #' @param collapse `TRUE` samples the parameters from their marginal posterior:
 #'   the `quadrature()` variable is summed out on the grid that [cond_ecm()]
 #'   uses, and persons with the same posterior are merged (see `collapse` in
@@ -85,6 +92,9 @@
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
                        mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = 200) {
+  if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
+    return(graph_fit(cm, "gibbs", n_iter = n_iter, n_burn = n_burn, init = if (missing(init)) list() else init))
+  }
   if (isTRUE(collapse)) {
     return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor, n_nodes, n_weights = n_weights))
   }

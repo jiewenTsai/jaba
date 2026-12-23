@@ -3,11 +3,14 @@
 \name{cond_rules}
 \alias{cond_rules}
 \alias{set_rule}
+\alias{set_order}
 \title{The rules of an algorithm on the graph}
 \usage{
 cond_rules(g, method = c("gibbs", "em", "ecm"))
 
 set_rule(r, node, act)
+
+set_order(r, order)
 }
 \arguments{
 \item{g}{A graph from [cond_messages()].}
@@ -18,7 +21,11 @@ set_rule(r, node, act)
 
 \item{node}{A node, or `"(augment)"`.}
 
-\item{act}{`"draw"` or `"mode"`; for `"(augment)"`, `"draw"` or `"mean"`.}
+\item{act}{`"draw"`, `"mode"` or, for a `quadrature()` variable,
+`"sum out"`; for `"(augment)"`, `"draw"` or `"mean"`.}
+
+\item{order}{The nodes in the order of one pass (all of them, or the ones
+to move to the front).}
 }
 \value{
 An object of class `jaba_cond_rules`.
@@ -47,10 +54,41 @@ one block is held at its conditional mode. [cond_code()] writes the
 program the rules describe. With `"gibbs"` and `"ecm"` it is the program
 `cond_code(g, "gibbs")` and `cond_code(g, "ecm")` write.
 
-A program without a summed-out node has the shape of the sampler: it runs
-`n_burn + n_iter` sweeps and returns the values after each of the last
-`n_iter` in `draws`. When every rule is `mode` that is the path of the
-iterations, not a sample. The rules of a set with a summed-out node cannot
-be changed yet. Changed rules are not checked: a mix of `draw` and `mode`
-is a valid program but need not be a sampler of the posterior.
+The rows of the table are the order of one pass. `set_order()` changes
+it.
+
+What the program looks like depends on the rules:
+* some node draws: a sampler, `function(data, n_iter, n_burn, init)`,
+  which returns `draws`;
+* every node takes the mode (and the augmentation its mean): EM,
+  `function(data, max_iter, tol, init)`. It stops when one iteration
+  changes the objective, the log posterior density of all nodes, by less
+  than `tol`, and returns `values`, `objective` (one value per iteration),
+  `iterations` and `converged`. This program does not need jaba.cond;
+* a node is summed out: ECM, the same arguments and results as EM, with
+  `weights` and `eap` of the summed-out node.
+
+A node whose messages have no closed form (`metropolis`) takes its mode by
+Newton steps on its log conditional density, with slope and curvature
+from differences; a step is kept only if the density does not go down.
+
+Two things are checked when the code is written:
+* With a summed-out node the other nodes get messages averaged over the
+  grid. That is an expected log density, not a distribution, so they can
+  only take the mode, and the augmentation only its mean. Only a
+  `quadrature()` variable can be summed out.
+* A node without a closed form works with the rows themselves, not with
+  the augmentation variables. After it, `(augment)` must come before any
+  node that reads the augmentation variables. Otherwise the sampler would
+  not keep the posterior and the EM objective could go down.
+
+A mix of `draw` and `mode` is written as asked, with a warning in its
+first lines: it runs like a sampler but its draws are not a sample from
+the posterior. For example with the item parameters at `mode` and the
+person parameters at `draw` (stochastic EM) the path of the item
+parameters moves around the marginal mode with less spread than the
+posterior has.
+
+[cond_fit()] runs rules. [cond_gibbs()] and [cond_ecm()] also take a graph
+or rules in place of the model.
 }

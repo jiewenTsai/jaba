@@ -145,3 +145,13 @@ exceeds half of the physical memory (macOS `hw.memsize`, Linux `MemTotal`),
 `options(jaba.cond.memory_limit_gb = )` sets another limit in GB; `Inf`
 turns the check off.
 }
+\section{Graphs and rules}{
+
+`cm` can also be a graph from [cond_messages()] (with your changes to
+messages and nodes) or rules from [cond_rules()] that do not draw. The
+fit is then the program [cond_code()] writes, run in plain R: plain ECM
+with the `quadrature()` variable summed out, or EM for the joint mode when
+the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
+The result is the list the program returns, with `code` and `rules`.
+}
+

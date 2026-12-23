@@ -7,7 +7,10 @@
 cond_fit(object, n_iter = NULL, n_burn = NULL, callbacks = list())
 }
 \arguments{
-\item{object}{A `jaba_cond_setup` from [cond_setup()].}
+\item{object}{A `jaba_cond_setup` from [cond_setup()], or rules from
+[cond_rules()]. Rules are run as the program [cond_code()] writes for
+them (plain R, without callbacks); the result also has `code` and
+`rules`.}
 
 \item{n_iter}{Gibbs: number of kept sweeps (default 2000). ECM: the
 largest number of iterations (default 1000).}

@@ -207,7 +207,8 @@ test_that("the built-in rules give the built-in programs", {
   expect_identical(r$nodes$act[r$nodes$node == "theta"], "sum out")
   expect_identical(cond_code(r), cond_code(g, "ecm"))
   expect_output(print(r), "sum out")
-  expect_error(set_rule(r, "b", "draw"), "cannot be changed yet")
+  # 預設的列順序就是程式裡的順序
+  expect_identical(cond_rules(cond_model(model_probit_ln, d), "gibbs")$nodes$node, c("a", "(augment)", "b", "theta"))
   expect_error(cond_rules(cond_model(model_rt, d), "ecm"), "quadrature")
 })
 
@@ -226,11 +227,53 @@ test_that("the \"em\" rules (augmentation at its mean, every node at its mode) f
     r <- cond_rules(cm, "em")
     expect_true(all(r$nodes$act %in% c("mode", "mean")))
     code <- cond_code(r)
-    expect_false(any(grepl("rnorm|rgamma|cond_draw_pg\\(|cond_draw_tnorm\\(", code[-(1:8)])))
-    out <- run_code(code)(d, n_iter = 1, n_burn = 3000)
+    # 沒有抽樣，也不需要 jaba.cond
+    expect_false(any(grepl("rnorm|rgamma|cond_draw|jaba.cond::", code[-1])))
+    out <- run_code(code)(d, tol = 1e-12)
     ref <- cond_ecm(cm, prior = "map", tol = 1e-12, max_iter = 5000)
-    expect_equal(out$values, ref$values[names(out$values)], tolerance = 1e-6)
+    expect_true(out$converged)
+    expect_length(out$objective, out$iterations + 1)
+    expect_true(all(diff(out$objective) > -1e-9))
+    expect_equal(out$values, ref$values[names(out$values)], tolerance = 1e-5)
+    expect_equal(utils::tail(out$objective, 1), utils::tail(ref$objective, 1), tolerance = 1e-8)
   }
+  out <- run_code(cond_code(cond_rules(cond_model(model_rt, d), "em")))(d, max_iter = 3)
+  expect_false(out$converged)
+  expect_identical(out$iterations, 3L)
+})
+
+test_that("a node without a closed form takes its mode by Newton steps", {
+  d <- sim_2pl(N = 60, J = 5)
+  cm <- cond_model(model_probit_ln, d)
+  code <- cond_code(cond_rules(cm, "em"))
+  expect_true(any(grepl("a <- climb(log_target_a, a, function(x) log(x), function(u) exp(u))", code, fixed = TRUE)))
+  expect_false(any(grepl("mh_new|runif", code)))
+  f <- run_code(code)
+  out <- f(d, tol = 1e-12)
+  expect_true(out$converged)
+  expect_true(all(diff(out$objective) > -1e-9))
+  # 聯合事後有不只一個局部眾數：從 cond_ecm() 的眾數出發要留在原地，目標函數也相同
+  ref <- cond_ecm(cm, prior = "map", tol = 1e-12, max_iter = 5000)
+  at_ref <- f(d, tol = 1e-12, init = ref$values)
+  expect_equal(at_ref$values, ref$values[names(at_ref$values)], tolerance = 1e-5)
+  expect_equal(at_ref$objective[1], utils::tail(ref$objective, 1), tolerance = 1e-8)
+  # 一個單位一個單位更新的矩陣參數（GRM 的切點、GPCM 的步驟）
+  dp <- sim_poly(N = 80, J = 4, K = 3)
+  for (model in list(model_gpcm, model_grm)) {
+    code <- cond_code(cond_rules(cond_model(model, dp), "em"))
+    expect_true(any(grepl("for (h in seq_len(2))", code, fixed = TRUE) & grepl("climb(", code, fixed = TRUE)))
+    out <- run_code(code)(dp, max_iter = 300, tol = 1e-8)
+    expect_true(all(diff(out$objective) > -1e-9))
+    expect_true(all(is.finite(unlist(out$values))))
+    again <- run_code(code)(dp, max_iter = 5, tol = 1e-8, init = out$values)
+    expect_lt(max(abs(unlist(again$values) - unlist(out$values))), 1e-2)
+  }
+  # 混合：a 取眾數，其餘抽樣
+  r <- set_rule(cond_rules(cm, "gibbs"), "a", "mode")
+  set.seed(4)
+  out <- run_code(cond_code(r))(d, n_iter = 30, n_burn = 30)
+  expect_true(all(is.finite(out$draws)))
+  expect_null(out$accept)
 })
 
 test_that("set_rule() changes what one node does", {
@@ -248,6 +291,101 @@ test_that("set_rule() changes what one node does", {
   for (v in c("b", "beta", "theta", "tau")) r <- set_rule(r, v, "mode")
   r <- set_rule(r, "(augment)", "mean")
   expect_identical(cond_code(r)[-(1:2)], cond_code(cond_rules(cm, "em"))[-(1:2)])
-  expect_error(set_rule(r, "b", "sum out"), "draw, mode")
-  expect_error(cond_code(set_rule(cond_rules(cond_model(model_probit_ln, d), "gibbs"), "a", "mode")), "no closed form")
+  expect_error(set_rule(r, "b", "sum out"), "quadrature")
+  expect_error(set_rule(r, "b", "integrate"), "draw, mode")
+  # 混合的規則：程式開頭有說明，print() 也有
+  mixed <- set_rule(cond_rules(cm, "gibbs"), "b", "mode")
+  expect_true(any(grepl("not a sample", cond_code(mixed)[1:5])))
+  expect_output(print(mixed), "not a sample")
+  expect_output(print(cond_rules(cm, "em")), "EM iteration")
+})
+
+test_that("rules with a summed-out node can be changed", {
+  d <- sim_2pl(N = 60, J = 5)
+  cm <- cond_model(model_2pl, d)
+  ecm <- cond_rules(cm, "ecm")
+  # 其他節點只能取眾數：對格點平均的訊息不是分配
+  expect_error(cond_code(set_rule(ecm, "b", "draw")), "averaged over the grid")
+  expect_error(cond_code(set_rule(ecm, "(augment)", "draw")), "averaged over the grid")
+  # theta 不加總、改取眾數：和 "em" 的規則是同一支程式（列的順序相同時）
+  r <- set_rule(ecm, "theta", "mode")
+  expect_identical(jaba.cond:::rules_kind(r), "em")
+  em <- cond_rules(cm, "em")
+  expect_identical(cond_code(set_order(r, em$nodes$node))[-(1:2)], cond_code(em)[-(1:2)])
+  # 反過來：從 "em" 把 theta 加總掉，就是 ECM
+  back <- set_order(set_rule(em, "theta", "sum out"), ecm$nodes$node)
+  expect_identical(cond_code(back), cond_code(ecm))
+  # theta 改成抽樣、其餘取眾數（隨機 EM）也寫得出來
+  sem <- set_rule(set_rule(ecm, "theta", "draw"), "(augment)", "draw")
+  set.seed(5)
+  out <- run_code(cond_code(sem))(d, n_iter = 40, n_burn = 40)
+  expect_true(all(is.finite(out$draws)))
+})
+
+test_that("set_order() changes the order of one pass", {
+  d <- sim_2pl(N = 60, J = 5)
+  cm <- cond_model(model_2pl, d)
+  first <- function(code, v) grep(sprintf("^    %s\\[\\] <- ", v), code)[1]
+  # 抽樣器
+  r <- cond_rules(cm, "gibbs")
+  expect_identical(r$nodes$node, c("(augment)", "a", "b", "theta"))
+  code <- cond_code(r)
+  expect_lt(first(code, "a"), first(code, "theta"))
+  r2 <- set_order(r, c("(augment)", "theta", "b", "a"))
+  code2 <- cond_code(r2)
+  expect_lt(first(code2, "theta"), first(code2, "b"))
+  expect_lt(first(code2, "b"), first(code2, "a"))
+  expect_identical(sort(code2[-2]), sort(code[-2]))
+  expect_identical(set_order(r, "theta")$nodes$node, c("theta", "(augment)", "a", "b"))
+  expect_error(set_order(r, c("a", "zz")), "must name nodes")
+  # ECM：CM 步的順序，收斂到同一個眾數
+  e <- cond_rules(cm, "ecm")
+  e2 <- set_order(e, c("b", "a"))
+  ce <- cond_code(e2)
+  expect_lt(grep("# CM step for b", ce), grep("# CM step for a", ce))
+  o1 <- run_code(cond_code(e))(d, tol = 1e-11)
+  o2 <- run_code(ce)(d, tol = 1e-11)
+  expect_true(o1$converged && o2$converged)
+  expect_equal(o2$values[names(o1$values)], o1$values, tolerance = 1e-4)
+  # 沒有閉式的節點之後，擴充變數要先更新
+  rp <- cond_rules(cond_model(model_probit_ln, d), "gibbs")
+  expect_error(set_order(rp, c("(augment)", "a", "b", "theta")), "out of date")
+  expect_silent(set_order(rp, c("b", "theta", "a", "(augment)")))
+})
+
+test_that("cond_gibbs(), cond_ecm() and cond_fit() run graphs and rules", {
+  d <- sim_2pl(N = 60, J = 5)
+  cm <- cond_model(model_rt, d)
+  g <- cond_messages(cm)
+  set.seed(9)
+  a <- cond_gibbs(g, n_iter = 30, n_burn = 20)
+  set.seed(9)
+  b <- cond_gibbs(cm, n_iter = 30, n_burn = 20, rng = "r", mh = "rw", moves = FALSE)
+  expect_equal(a$draws, b$draws[, colnames(a$draws)], tolerance = 1e-10)
+  expect_s3_class(a$code, "jaba_cond_code")
+  # 改過的圖：和把模型改寫成同樣內容的結果相同
+  g2 <- set_message(g, "log_t", "theta", c1 = 0.5)
+  set.seed(9)
+  c2 <- cond_gibbs(g2, n_iter = 30, n_burn = 20)
+  expect_false(isTRUE(all.equal(c2$draws, a$draws)))
+  # cond_ecm()：沒有積分變數時是聯合眾數的 EM，有的話是 ECM
+  em <- cond_ecm(g, tol = 1e-12)
+  ref <- cond_ecm(cm, prior = "map", tol = 1e-12, max_iter = 5000)
+  expect_true(em$converged)
+  expect_equal(em$values, ref$values[names(em$values)], tolerance = 1e-5)
+  cm2 <- cond_model(model_2pl, d)
+  e2 <- cond_ecm(cond_messages(cm2), tol = 1e-10)
+  ref2 <- cond_ecm(cm2, prior = "map", tol = 1e-12)
+  expect_true(e2$converged)
+  expect_equal(e2$values, ref2$values[names(e2$values)], tolerance = 1e-4)
+  expect_length(e2$eap, 60)
+  # cond_fit()：規則是什麼就跑什麼
+  f <- cond_fit(cond_rules(g, "em"))
+  expect_equal(f$values, em$values, tolerance = 1e-3)
+  set.seed(9)
+  s <- cond_fit(cond_rules(g, "gibbs"), n_iter = 30, n_burn = 20)
+  expect_equal(s$draws, a$draws)
+  expect_error(cond_fit(g), "needs rules")
+  expect_error(cond_gibbs(cond_rules(g, "em")), "do not draw")
+  expect_error(cond_ecm(cond_rules(g, "gibbs")), "draw")
 })

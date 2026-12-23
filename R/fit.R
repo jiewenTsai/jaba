@@ -145,7 +145,10 @@ check_setup <- function(object) {
 #' runs first for `prior = "ml"`, and the jump along drifting elements every
 #' 25 iterations (`newton = TRUE`).
 #'
-#' @param object A `jaba_cond_setup` from [cond_setup()].
+#' @param object A `jaba_cond_setup` from [cond_setup()], or rules from
+#'   [cond_rules()]. Rules are run as the program [cond_code()] writes for
+#'   them (plain R, without callbacks); the result also has `code` and
+#'   `rules`.
 #' @param n_iter Gibbs: number of kept sweeps (default 2000). ECM: the
 #'   largest number of iterations (default 1000).
 #' @param n_burn Gibbs: number of burn-in sweeps (default 1000).
@@ -154,6 +157,13 @@ check_setup <- function(object) {
 #'   values stored by `ctx$log()`) when there are callbacks or own steps.
 #' @export
 cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
+  if (inherits(object, "jaba_cond_messages")) {
+    stop("jaba.cond: a graph needs rules to be run: cond_fit(cond_rules(g, \"gibbs\")), or \"em\", \"ecm\"", call. = FALSE)
+  }
+  if (inherits(object, "jaba_cond_rules")) {
+    if (length(callbacks) > 0) stop("jaba.cond: callbacks are not available for rules; the program is in `fit$code`", call. = FALSE)
+    return(graph_fit(object, NULL, n_iter = n_iter, n_burn = n_burn))
+  }
   check_setup(object)
   if (inherits(callbacks, "jaba_cond_callback")) callbacks <- list(callbacks)
   if (!all(vapply(callbacks, inherits, logical(1), "jaba_cond_callback"))) {

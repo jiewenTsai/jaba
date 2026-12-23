@@ -101,6 +101,13 @@
 #'   is the same as without collapsing (up to rounding); `eap`, `psd` and the
 #'   node weights are returned for every person. Models outside this scope,
 #'   or with no two persons alike, run without collapsing.
+#' @section Graphs and rules:
+#' `cm` can also be a graph from [cond_messages()] (with your changes to
+#' messages and nodes) or rules from [cond_rules()] that do not draw. The
+#' fit is then the program [cond_code()] writes, run in plain R: plain ECM
+#' with the `quadrature()` variable summed out, or EM for the joint mode when
+#' the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
+#' The result is the list the program returns, with `code` and `rules`.
 #' @return A list with `values`, `objective` (the trace, one entry per
 #'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
@@ -112,6 +119,10 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,
                      adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
                      collapse = TRUE) {
+  if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
+    return(graph_fit(cm, "ecm", n_iter = if (missing(max_iter)) NULL else max_iter, tol = tol, n_nodes = n_nodes,
+      init = if (missing(init)) list() else init))
+  }
   ecm_fit(cm, plan, match.arg(prior), n_nodes, max_iter, tol, if (missing(init)) NULL else init, accelerate,
     adaptive, max_phases, bounds, newton, cm_steps, collapse)
 }

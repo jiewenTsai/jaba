@@ -232,7 +232,14 @@ code_edge_label <- function(m) sprintf("# message %s -> %s (%s rows)", m$from, m
 # 這段程式裡的名字不能和模型、資料的名字相同
 code_reserved <- c("prec", "num", "c0", "c1", "shape", "rate", "draws", "it", "data", "init", "n_iter", "n_burn", "sum_by",
   "resid", "kept", "u", "u_new", "log_ratio", "accept", "ok", "cur", "new", "sel", "h", "out", "mh_new", "mh_count", "mh_adapt",
-  "logit_loglik", "pcm_loglik", "ordered_loglik")
+  "logit_loglik", "pcm_loglik", "ordered_loglik", "climb")
+
+# 一輪裡節點的預設順序：沒有閉式的節點、擴充變數、常態、精確度與變異數、其他、使用者加的節點
+code_order <- function(plan, g = NULL) {
+  upd <- vapply(plan, \(b) b$update, "")
+  c(names(plan)[upd == "mh"], if (length(augmented_decls(plan)) > 0) "(augment)", names(plan)[upd == "normal"],
+    names(plan)[upd %in% c("gamma", "invgamma")], names(plan)[!upd %in% c("mh", "normal", "gamma", "invgamma")], names(g$added))
+}
 
 # 式子裡 v[...] 的索引（每次出現一組）；v 不帶索引出現時是 list()
 code_indices <- function(exprs, v) {
@@ -319,6 +326,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   if (inherits(cm, "jaba_cond_rules")) {
     rules <- cm
     cm <- rules$graph
+    rules_check(rules)
     method <- if (any(rules$nodes$act == "sum out")) "ecm" else "gibbs"
   }
   if (inherits(cm, "jaba_cond_messages")) {
@@ -329,25 +337,24 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   plan <- plan %||% cond_plan(cm)
   if (!is.null(cm$cml)) code_stop("conditional likelihood models")
   if (method == "ecm") {
-    out <- unname(code_ecm(cm, plan, name %||% "ecm_fit", n_nodes, g))
+    out <- unname(code_ecm(cm, plan, name %||% "ecm_fit", n_nodes, g, order = rules$nodes$node))
     if (!is.null(file)) writeLines(out, file)
     return(structure(out, class = "jaba_cond_code"))
   }
-  name <- name %||% "gibbs_sampler"
   est <- cm$est_vars
   data_names <- ls(cm$input_env)
   msg_of <- code_lookup(cm, g)
   # 規則（cond_rules()）：節點是抽樣還是取眾數，擴充變數是抽樣還是取平均。沒有規則就是 Gibbs
   act_of <- function(v) if (is.null(rules)) "draw" else rules$nodes$act[match(v, rules$nodes$node)]
   aug_mean <- identical(act_of("(augment)"), "mean")
-  all_mode <- !is.null(rules) && all(rules$nodes$act %in% c("mode", "mean"))
+  all_mode <- !is.null(rules) && all(rules$nodes$act %in% c("mode", "mean", "own step"))
+  name <- name %||% if (all_mode) "em_fit" else "gibbs_sampler"
   custom <- g$custom$gibbs %||% list()
   added <- Filter(\(a) !is.null(a$gibbs), g$added %||% list())
   clash <- intersect(code_reserved, c(est, data_names, names(added)))
+  if (all_mode) clash <- c(clash, intersect(c("log_posterior", "objective", "converged", "max_iter", "tol"), c(est, data_names, names(added))))
   if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
   used_data <- character()
-  out <- character()
-  emit <- function(..., indent = 2) out <<- c(out, paste0(strrep(" ", indent), sprintf(...)))
   note <- function(e, par = FALSE) {
     used_data <<- union(used_data, intersect(all.vars(e), data_names))
     if (par) code_par(e) else code_text(e)
@@ -363,27 +370,28 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   }
   aug <- augmented_decls(plan)
   aug_name <- function(k) sprintf("%s_%s", if (cm$families[[k]]$type == "logit") "omega" else "z", cm$ir$decls[[k]]$target)
-  body <- character()
-  line <- function(...) body <<- c(body, paste0("    ", sprintf(...)))
-  blank <- function() body <<- c(body, "")
+  # 每個節點一段程式，最後照順序接起來（規則的列順序就是一輪裡的順序）
+  chunks <- list()
+  cur <- "(augment)"
+  put <- function(x) chunks[[cur]] <<- c(chunks[[cur]], x)
+  line <- function(...) put(paste0("    ", sprintf(...)))
+  blank <- function() put("")
   # ---- 擴充變數 ----
   for (k in aug) {
     fam <- cm$families[[k]]
     y <- target_text(k)
     eta <- note(code_strip(cm, k, fam$eta))
     if (fam$type == "logit") {
-      line("# %s | rest ~ Polya-Gamma(size, eta), one for every row of %s", aug_name(k), y)
+      if (!aug_mean) line("# %s | rest ~ Polya-Gamma(size, eta), one for every row of %s", aug_name(k), y)
       if (aug_mean) {
-        body <- body[-length(body)]
         line("# rule: %s is replaced by its mean given the rest, E[Polya-Gamma(size, eta)]", aug_name(k))
         line("%s <- pg_mean(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
       } else {
         line("%s <- cond_draw_pg(%s, %s)", aug_name(k), note(code_strip(cm, k, fam$size)), eta)
       }
     } else if (fam$type == "probit") {
-      line("# %s | rest ~ N(eta, 1), positive when %s is 1 and negative when it is 0", aug_name(k), y)
+      if (!aug_mean) line("# %s | rest ~ N(eta, 1), positive when %s is 1 and negative when it is 0", aug_name(k), y)
       if (aug_mean) {
-        body <- body[-length(body)]
         line("# rule: %s is replaced by its mean given the rest, the mean of N(eta, 1) cut at 0", aug_name(k))
         line("%s <- local({", aug_name(k))
         line("  eta <- %s", eta)
@@ -410,14 +418,14 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     k
   }
   # ---- MH 區塊（隨機漫步，和 cond_gibbs(mh = "rw") 相同）----
-  mh_blocks <- Filter(\(b) b$update == "mh" && !b$var %in% names(custom), plan)
+  mh_blocks <- Filter(\(b) b$update == "mh" && !b$var %in% names(custom) && act_of(b$var) != "mode", plan)
+  need_climb <- FALSE
   note_lines <- function(lines) used_data <<- union(used_data, intersect(all.vars(parse(text = lines)), data_names))
   own_step <- "your own step (change_node())"
   mh_setup <- character()
-  mh_body <- character()
   helpers <- character()
   setup <- function(...) mh_setup <<- c(mh_setup, paste0("  ", sprintf(...)))
-  mline <- function(...) mh_body <<- c(mh_body, paste0("    ", sprintf(...)))
+  mline <- line
   # 一個宣告每一列的對數密度（程式文字）
   row_loglik <- function(kc, who) {
     d <- cm$ir$decls[[kc]]
@@ -490,12 +498,12 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   for (b in Filter(\(b) b$update == "mh", plan)) {
     v <- b$var
     n <- b$n_elem
+    cur <- v
     if (v %in% names(custom)) {
       note_lines(custom[[v]])
-      mh_body <- c(mh_body, paste0("    ", code_custom(v, custom[[v]], own_step)))
+      put(paste0("    ", code_custom(v, custom[[v]], own_step)))
       next
     }
-    if (act_of(v) == "mode") code_stop("the mode of `%s`: its messages have no closed form (write the step with change_node())", v)
     own_names <- c(sprintf("%s_new", v), sprintf("mh_%s", v), sprintf("log_target_%s", v), sprintf("unit_%s", v), sprintf("pos_%s", v))
     if (any(own_names %in% c(est, data_names))) code_stop("a name like `%s_new` is used by the generated code", v)
     if (!is.null(b$free)) code_stop("the mh block `%s` has fixed elements", v)
@@ -548,21 +556,39 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
         cand <- c(cand, Filter(\(e) !identical(e, quote(expr = )), ix))
         if (!unit && length(ix) > 0) cand <- c(list(code_group(cm, kc, v, ix, child$elem)), cand)
       }
-      g <- NULL
+      by <- NULL
       for (e in Filter(Negate(is.null), cand)) {
         got <- tryCatch(rep_len(as.integer(eval(e, cm$values, cm$input_env)), d$n_rows), error = function(err) NULL)
         if (!is.null(got) && identical(got, as.integer(want))) {
-          g <- e
+          by <- e
           break
         }
       }
-      if (is.null(g)) code_stop("which rows of `%s` read `%s`", child$target, v)
-      setup("  out <- out + sum_by(rep_len(%s, %d), %s, %d)", row_loglik(kc, v), d$n_rows, note(g), n_out)
+      if (is.null(by)) code_stop("which rows of `%s` read `%s`", child$target, v)
+      setup("  out <- out + sum_by(rep_len(%s, %d), %s, %d)", row_loglik(kc, v), d$n_rows, note(by), n_out)
     }
     setup("  out")
     setup("}")
-    setup("mh_%s <- mh_new(%d)", v, n)
     f <- code_free(b$support)
+    if (act_of(v) == "mode") {
+      # 沒有閉式的節點取眾數：在無界尺度上用差分的牛頓步往上走，密度不下降才接受
+      need_climb <- TRUE
+      free <- if (is.null(f$scale)) "" else sprintf(" on the %s scale", f$scale)
+      fns <- sprintf("function(x) %s, function(u) %s", f$to("x"), f$from("u"))
+      if (!unit) {
+        mline("# rule: %s takes the mode of its conditional density. No closed form: one Newton step uphill%s,", v, free)
+        mline("# every element on its own")
+        mline("%s <- climb(log_target_%s, %s, %s)", v, v, v, fns)
+      } else {
+        mline("# rule: %s takes the mode of its conditional density. No closed form: one Newton step uphill%s,", v, free)
+        mline("# all units at once, one element of each unit at a time")
+        mline("for (h in seq_len(%d)) %s <- climb(log_target_%s, %s, %s, pos_%s == h, unit_%s)", max(b$pos), v, v, v, fns, v, v)
+      }
+      blank()
+      mh_setup <- c(mh_setup, "")
+      next
+    }
+    setup("mh_%s <- mh_new(%d)", v, n)
     on <- if (is.null(f$scale)) "" else sprintf(" on the %s scale (u = %s; the change of variable adds %s to the log density)", f$scale,
       f$to(v), if (f$scale == "log") "u" else "log(p) + log(1 - p)")
     if (!unit) {
@@ -605,13 +631,14 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       mline("  mh_%s <- mh_count(mh_%s, accept, sel)", v, v)
       mline("}")
     }
-    mh_body <- c(mh_body, "")
+    blank()
     mh_setup <- c(mh_setup, "")
   }
   # ---- 常態區塊 ----
   for (b in plan) {
     if (b$update != "normal") next
     v <- b$var
+    cur <- v
     if (v %in% names(custom)) {
       note_lines(custom[[v]])
       for (l in code_custom(v, custom[[v]], own_step)) line("%s", l)
@@ -654,6 +681,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   for (b in plan) {
     if (!b$update %in% c("gamma", "invgamma")) next
     v <- b$var
+    cur <- v
     if (v %in% names(custom)) {
       note_lines(custom[[v]])
       for (l in code_custom(v, custom[[v]], own_step)) line("%s", l)
@@ -682,13 +710,55 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   other <- Filter(\(b) !b$update %in% c("normal", "gamma", "invgamma", "mh"), plan)
   for (b in other) {
     if (!b$var %in% names(custom)) code_stop("the %s block `%s`", b$update, b$var)
+    cur <- b$var
     note_lines(custom[[b$var]])
     for (l in code_custom(b$var, custom[[b$var]], own_step)) line("%s", l)
   }
   # ---- 使用者加的節點 ----
   for (a in added) {
+    cur <- a$name
     note_lines(a$gibbs)
     for (l in code_custom(a$name, a$gibbs, "a node you added (add_node())")) line("%s", l)
+  }
+  # ---- 目標函數（每個節點都取眾數時）：所有宣告的對數密度加起來，擴充變數已經加總掉 ----
+  objective_lines <- character()
+  if (all_mode) {
+    dens_of <- function(k) {
+      d <- cm$ir$decls[[k]]
+      type <- cm$families[[k]]$type %||% ""
+      owner <- Find(\(b) isTRUE(b$prior_decl == k), plan)
+      if (!is.null(owner) && owner$update == "mh") return(sprintf("sum(rep_len(%s, %d))", prior_text(owner), owner$n_elem))
+      if (!d$truncated && (type %in% c("logit", "probit", "gauss") || is_ordinal_dist(d$dist))) {
+        return(sprintf("sum(rep_len(%s, %d))", row_loglik(k, "the objective"), d$n_rows))
+      }
+      x <- if (d$target %in% cm$est_vars) {
+        if (!identical(as.integer(cm$elem_of_row[[k]]), seq_len(d$n_rows))) code_stop("the rows of `%s` are not its elements in order", d$target)
+        d$target
+      } else {
+        target_text(k)
+      }
+      a <- lapply(jaba.ir::ir_dist_args(d), \(e) note(code_strip(cm, k, e)))
+      dens <- switch(d$dist,
+        dnorm = sprintf("dnorm(%s, %s, %s, log = TRUE)", x, a$mean, a$sd),
+        dlnorm = sprintf("dlnorm(%s, %s, %s, log = TRUE)", x, a$meanlog, a$sdlog),
+        dgamma = sprintf("dgamma(%s, shape = %s, scale = %s, log = TRUE)", x, a$shape, a$scale),
+        dinvgamma = sprintf("(dgamma(1 / %s, shape = %s, scale = %s, log = TRUE) - 2 * log(%s))", x, a$shape, a$rate, x),
+        code_stop("the density %s of `%s` in the objective", d$dist, d$target))
+      if (d$truncated) {
+        if (d$dist != "dnorm") code_stop("the truncated %s rows of `%s`", d$dist, d$target)
+        rhs <- as.list(d$rhs)
+        lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
+        up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
+        dens <- sprintf("%s - log(pnorm(%s, %s, %s) - pnorm(%s, %s, %s))", dens, note(up), a$mean, a$sd, note(lo), a$mean, a$sd)
+      }
+      sprintf("sum(rep_len(%s, %d))", dens, d$n_rows)
+    }
+    terms <- vapply(seq_along(cm$ir$decls), dens_of, "")
+    objective_lines <- c(
+      "  # the objective: the log posterior density of all nodes (the augmentation variables are summed out)",
+      "  log_posterior <- function() {",
+      paste0(c("    ", rep("      ", length(terms) - 1)), terms, c(rep(" +", length(terms) - 1), "")),
+      "  }")
   }
   # ---- 組起來 ----
   model_lines <- deparse(cm$code %||% quote(NULL))
@@ -731,7 +801,17 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
   } else {
     sprintf("# Rules from cond_rules(): %s.", paste(sprintf("%s = %s", rules$nodes$node, rules$nodes$act), collapse = ", "))
   }
-  if (all_mode) head[1] <- sprintf("# Mode finder (EM) written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond"))
+  mixed <- !is.null(rules) && !all_mode && any(rules$nodes$act %in% c("mode", "mean"))
+  if (mixed) head <- append(head, rules_note, 2)
+  if (all_mode) {
+    # 沒有抽樣：不需要兩個抽樣器，函數的外形換成 EM（跑到目標函數不再變）
+    head <- c(
+      sprintf("# EM algorithm written by jaba.cond::cond_code() (jaba.cond %s).", utils::packageVersion("jaba.cond")),
+      "# Rules from cond_rules(): the augmentation variables are replaced by their mean and every node takes the mode",
+      "# of the product of its messages. One iteration is one pass over the nodes; it does not lower the objective.",
+      sprintf("%s <- function(data, max_iter = 5000, tol = 1e-8, init = list()) {", name),
+      head[-(1:6)])
+  }
   if ("logit" %in% helpers) head <- c(head,
     "  # log density of a binomial row with log-odds eta",
     "  logit_loglik <- function(y, size, eta) lchoose(size, y) + y * eta - size * (pmax(eta, 0) + log1p(exp(-abs(eta))))")
@@ -760,7 +840,40 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     "    out[!(b > a)] <- -Inf   # cutpoints out of order",
     "    out",
     "  }")
-  body <- c(mh_body, body)
+  if (need_climb) head <- c(head,
+    "  # one Newton step uphill on a log density, for every element at once (sel: the elements that move, unit: which value",
+    "  # of log_target an element belongs to). Slope and curvature come from differences on the free scale u = to_free(x);",
+    "  # the step is halved until the density does not go down",
+    "  climb <- function(log_target, x, to_free, from_free, sel = rep(TRUE, length(x)), unit = seq_along(x)) {",
+    "    u <- to_free(x)",
+    "    at <- function(d) {",
+    "      u_new <- u",
+    "      u_new[sel] <- u[sel] + d",
+    "      x_new <- x",
+    "      x_new[] <- from_free(u_new)",
+    "      log_target(x_new)[unit[sel]]",
+    "    }",
+    "    h <- 1e-4",
+    "    f0 <- at(0)",
+    "    up <- at(h)",
+    "    down <- at(-h)",
+    "    slope <- (up - down) / (2 * h)",
+    "    curv <- (up - 2 * f0 + down) / h^2",
+    "    d <- ifelse(curv < 0, -slope / curv, sign(slope))",
+    "    d[!is.finite(d)] <- 0",
+    "    d <- pmax(pmin(d, 2), -2)",
+    "    for (half in seq_len(40)) {",
+    "      bad <- !(at(d) >= f0)",
+    "      bad[is.na(bad)] <- TRUE",
+    "      if (!any(bad)) break",
+    "      d[bad] <- if (half < 40) d[bad] / 2 else 0",
+    "    }",
+    "    u[sel] <- u[sel] + d",
+    "    x[] <- from_free(u)",
+    "    x",
+    "  }")
+  order <- if (is.null(rules)) code_order(plan, g) else rules$nodes$node
+  body <- unlist(chunks[c(intersect(order, names(chunks)), setdiff(names(chunks), order))], use.names = FALSE)
   if (length(mh_blocks) > 0) body <- c(body,
     "    # during burn-in, tune the Metropolis steps every 50 sweeps",
     "    if (it <= n_burn && it %% 50 == 0) {",
@@ -784,6 +897,23 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     "  }",
     sprintf("  list(draws = draws, values = list(%s)%s)", paste(sprintf("%s = %s", est, est), collapse = ", "), accept_text),
     "}")
+  if (all_mode) {
+    loop <- which(startsWith(out, "  draws <- matrix("))
+    out <- c(out[seq_len(loop - 1)], objective_lines, "",
+      "  objective <- log_posterior()",
+      "  converged <- FALSE",
+      "  for (it in seq_len(max_iter)) {", body,
+      "    objective <- c(objective, log_posterior())",
+      "    # stop when one iteration changes the objective by less than tol",
+      "    if (abs(objective[it + 1] - objective[it]) < tol) {",
+      "      converged <- TRUE",
+      "      break",
+      "    }",
+      "  }",
+      sprintf("  list(values = list(%s), objective = objective, iterations = it, converged = converged)",
+        paste(sprintf("%s = %s", est, est), collapse = ", ")),
+      "}")
+  }
   out <- unname(out)
   if (!is.null(file)) writeLines(out, file)
   structure(out, class = "jaba_cond_code")
@@ -814,7 +944,7 @@ cond_draw_tnorm <- function(mean, sd = 1, lower = -Inf, upper = Inf) {
 # 一輪：E 步（每個人在每個節點的事後權重），再依序對每個參數區塊做 CM 步（權重固定）。
 # 和 cond_ecm(prior = "map", accelerate = FALSE, newton = FALSE, collapse = FALSE) 同樣的步驟
 
-code_ecm <- function(cm, plan, name, n_nodes, g = NULL) {
+code_ecm <- function(cm, plan, name, n_nodes, g = NULL, order = NULL) {
   msg_of <- code_lookup(cm, g)
   custom <- g$custom$ecm %||% list()
   added <- Filter(\(a) !is.null(a$ecm), g$added %||% list())
@@ -825,10 +955,11 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL) {
     code_stop("ECM code needs one quadrature() variable with a fixed normal prior")
   }
   est <- setup$params
+  if (!is.null(order)) est <- c(intersect(order, est), setdiff(est, order))
   blocks <- plan[est]
   data_names <- ls(cm$input_env)
   reserved <- c(code_reserved, "nodes", "log_w", "W", "q", "w", "omega", "joint", "objective", "e_step", "pg_mean", "max_iter", "tol",
-    "top", "log_marginal", "old", "new", "eta", "state", "x")
+    "top", "log_marginal", "old", "new", "eta", "state", "x", "converged")
   clash <- intersect(reserved, c(cm$est_vars, data_names, names(added)))
   if (length(clash) > 0) code_stop("the name `%s` is used by the generated code", clash[1])
   used_data <- character()
@@ -1037,11 +1168,12 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL) {
   for (a in added) starts <- c(starts, code_start(a$name, a$start))
   est <- c(est, names(added))
   c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values", starts, "", fn, "",
-    "  state <- e_step()", "  objective <- state$objective", "  for (it in seq_len(max_iter)) {", "    W <- state$weights", body,
+    "  state <- e_step()", "  objective <- state$objective", "  converged <- FALSE", "  for (it in seq_len(max_iter)) {",
+    "    W <- state$weights", body,
     "    new <- e_step()", "    objective <- c(objective, new$objective)", "    old <- state$objective", "    state <- new",
-    "    if (abs(new$objective - old) < tol) break", "  }",
-    sprintf("  list(values = list(%s), objective = objective, weights = state$weights, eap = as.vector(state$weights %%*%% nodes))",
-      paste(sprintf("%s = %s", est, est), collapse = ", ")),
+    "    if (abs(new$objective - old) < tol) {", "      converged <- TRUE", "      break", "    }", "  }",
+    sprintf("  list(values = list(%s), objective = objective, iterations = it, converged = converged,", paste(sprintf("%s = %s", est, est), collapse = ", ")),
+    "    weights = state$weights, eap = as.vector(state$weights %*% nodes))",
     "}")
 }
 
@@ -1238,18 +1370,50 @@ print.jaba_cond_messages <- function(x, ...) {
 #' program the rules describe. With `"gibbs"` and `"ecm"` it is the program
 #' `cond_code(g, "gibbs")` and `cond_code(g, "ecm")` write.
 #'
-#' A program without a summed-out node has the shape of the sampler: it runs
-#' `n_burn + n_iter` sweeps and returns the values after each of the last
-#' `n_iter` in `draws`. When every rule is `mode` that is the path of the
-#' iterations, not a sample. The rules of a set with a summed-out node cannot
-#' be changed yet. Changed rules are not checked: a mix of `draw` and `mode`
-#' is a valid program but need not be a sampler of the posterior.
+#' The rows of the table are the order of one pass. `set_order()` changes
+#' it.
+#'
+#' What the program looks like depends on the rules:
+#' * some node draws: a sampler, `function(data, n_iter, n_burn, init)`,
+#'   which returns `draws`;
+#' * every node takes the mode (and the augmentation its mean): EM,
+#'   `function(data, max_iter, tol, init)`. It stops when one iteration
+#'   changes the objective, the log posterior density of all nodes, by less
+#'   than `tol`, and returns `values`, `objective` (one value per iteration),
+#'   `iterations` and `converged`. This program does not need jaba.cond;
+#' * a node is summed out: ECM, the same arguments and results as EM, with
+#'   `weights` and `eap` of the summed-out node.
+#'
+#' A node whose messages have no closed form (`metropolis`) takes its mode by
+#' Newton steps on its log conditional density, with slope and curvature
+#' from differences; a step is kept only if the density does not go down.
+#'
+#' Two things are checked when the code is written:
+#' * With a summed-out node the other nodes get messages averaged over the
+#'   grid. That is an expected log density, not a distribution, so they can
+#'   only take the mode, and the augmentation only its mean. Only a
+#'   `quadrature()` variable can be summed out.
+#' * A node without a closed form works with the rows themselves, not with
+#'   the augmentation variables. After it, `(augment)` must come before any
+#'   node that reads the augmentation variables. Otherwise the sampler would
+#'   not keep the posterior and the EM objective could go down.
+#'
+#' A mix of `draw` and `mode` is written as asked, with a warning in its
+#' first lines: it runs like a sampler but its draws are not a sample from
+#' the posterior. For example with the item parameters at `mode` and the
+#' person parameters at `draw` (stochastic EM) the path of the item
+#' parameters moves around the marginal mode with less spread than the
+#' posterior has.
+#'
+#' [cond_fit()] runs rules. [cond_gibbs()] and [cond_ecm()] also take a graph
+#' or rules in place of the model.
 #'
 #' @param g A graph from [cond_messages()].
 #' @param method The built-in set of rules to start from.
 #' @param r Rules from `cond_rules()`.
 #' @param node A node, or `"(augment)"`.
-#' @param act `"draw"` or `"mode"`; for `"(augment)"`, `"draw"` or `"mean"`.
+#' @param act `"draw"`, `"mode"` or, for a `quadrature()` variable,
+#'   `"sum out"`; for `"(augment)"`, `"draw"` or `"mean"`.
 #' @return An object of class `jaba_cond_rules`.
 #' @export
 cond_rules <- function(g, method = c("gibbs", "em", "ecm")) {
@@ -1257,24 +1421,71 @@ cond_rules <- function(g, method = c("gibbs", "em", "ecm")) {
   stopifnot(inherits(g, "jaba_cond_messages"))
   method <- match.arg(method)
   plan <- g$plan
-  nodes <- names(plan)
   closed <- vapply(plan, \(b) b$update %in% c("normal", "gamma", "invgamma"), logical(1))
   latent <- g$cm$latent$quadrature
-  has_aug <- length(augmented_decls(plan)) > 0
-  if (method == "gibbs") {
-    tab <- data.frame(node = nodes, messages = "at the current draws", act = ifelse(closed, "draw", "metropolis"))
-    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at the current draws", act = "draw"), tab)
-  } else if (method == "em") {
-    tab <- data.frame(node = nodes, messages = "at the current values", act = "mode")
-    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at the current values", act = "mean"), tab)
+  if (method == "ecm" && is.null(latent)) stop("jaba.cond: the \"ecm\" rules need a quadrature() variable to sum out", call. = FALSE)
+  # 列的順序就是一輪裡的順序。"ecm" 照計畫的順序（CM 步的順序），其他照抽樣器的預設順序
+  nodes <- if (method == "ecm") c(if (length(augmented_decls(plan)) > 0) "(augment)", names(plan), names(g$added)) else code_order(plan, g)
+  act <- vapply(nodes, \(v) {
+    if (v == "(augment)") return(if (method == "gibbs") "draw" else "mean")
+    if (v %in% names(g$added)) return("own step")
+    if (method == "gibbs") return(if (closed[[v]]) "draw" else "metropolis")
+    if (method == "ecm" && v %in% latent) "sum out" else "mode"
+  }, "")
+  r <- structure(list(graph = g, method = method, nodes = data.frame(node = nodes, messages = "", act = unname(act)), changed = character()),
+    class = "jaba_cond_rules")
+  rules_messages(r)
+}
+
+# 每個節點收到的訊息是在哪裡算的（顯示用）
+rules_messages <- function(r) {
+  act <- r$nodes$act
+  summed <- r$nodes$node[act == "sum out"]
+  r$nodes$messages <- if (length(summed) > 0) {
+    ifelse(r$nodes$node %in% c(summed, "(augment)"), "at every grid point", "averaged over the grid")
+  } else if (any(act %in% c("draw", "metropolis"))) {
+    "at the current draws"
   } else {
-    if (is.null(latent)) stop("jaba.cond: the \"ecm\" rules need a quadrature() variable to sum out", call. = FALSE)
-    tab <- data.frame(node = nodes, messages = ifelse(nodes %in% latent, "at every grid point", "averaged over the grid"),
-      act = ifelse(nodes %in% latent, "sum out", "mode"))
-    if (has_aug) tab <- rbind(data.frame(node = "(augment)", messages = "at every grid point", act = "mean"), tab)
+    "at the current values"
   }
-  rownames(tab) <- NULL
-  structure(list(graph = g, method = method, nodes = tab, changed = character()), class = "jaba_cond_rules")
+  r$nodes$messages[act == "own step"] <- ""
+  rownames(r$nodes) <- NULL
+  r
+}
+
+# 規則寫得出程式嗎。兩件事：
+# 1. 有節點被加總掉時，其他節點收到的是對格點平均的訊息（期望的對數密度），只能取眾數，擴充變數只能取平均。
+# 2. 沒有閉式的節點用的是資料列本身的密度（擴充變數已經加總掉）。它動過以後，擴充變數要先更新，
+#    讀擴充變數的節點才能用：否則抽樣器的平穩分配不是事後分配，EM 的目標函數也可能下降。
+rules_check <- function(r) {
+  tab <- r$nodes
+  plan <- r$graph$plan
+  if (any(tab$act == "sum out")) {
+    bad <- tab$node[!tab$act %in% c("sum out", "mode", "mean", "own step")]
+    if (length(bad) > 0) {
+      stop(sprintf(paste0("jaba.cond: with a summed-out node, `%s` cannot %s: the messages it gets are averaged over the grid, ",
+        "an expected log density and not a distribution to draw from. Give it the rule \"%s\""), bad[1],
+        tab$act[match(bad[1], tab$node)], if (bad[1] == "(augment)") "mean" else "mode"), call. = FALSE)
+    }
+    return(invisible(r))
+  }
+  if (!"(augment)" %in% tab$node) return(invisible(r))
+  is_mh <- function(v) v %in% names(plan) && plan[[v]]$update == "mh" && !v %in% names(r$graph$custom$gibbs)
+  reads_aug <- function(v) v %in% names(plan) && plan[[v]]$update %in% c("normal", "gamma", "invgamma") &&
+    any(vapply(plan[[v]]$children, \(ch) ch$decl %in% augmented_decls(plan), logical(1)))
+  n <- nrow(tab)
+  for (i in which(vapply(tab$node, is_mh, logical(1)))) {
+    for (j in seq_len(n - 1)) {
+      v <- tab$node[(i + j - 1) %% n + 1]
+      if (v == "(augment)") break
+      if (reads_aug(v)) {
+        stop(sprintf(paste0("jaba.cond: `%s` comes after `%s` without `(augment)` in between. `%s` has no closed form and works with ",
+          "the rows themselves, so the augmentation variables are out of date after it: put `(augment)` before `%s` (set_order())"),
+          v, tab$node[i], tab$node[i], v), call. = FALSE)
+      }
+    }
+  }
+  invisible(r)
 }
 
 #' @rdname cond_rules
@@ -1283,20 +1494,92 @@ set_rule <- function(r, node, act) {
   stopifnot(inherits(r, "jaba_cond_rules"))
   i <- match(node, r$nodes$node)
   if (is.na(i)) stop(sprintf("jaba.cond: there is no node `%s`", node), call. = FALSE)
-  if (any(r$nodes$act == "sum out")) stop("jaba.cond: rules with a summed-out node cannot be changed yet", call. = FALSE)
-  ok <- if (node == "(augment)") c("draw", "mean") else c("draw", "mode")
-  if (!act %in% ok) stop(sprintf("jaba.cond: the rule of `%s` is one of: %s", node, paste(ok, collapse = ", ")), call. = FALSE)
+  if (r$nodes$act[i] == "own step") stop(sprintf("jaba.cond: `%s` runs your own step (add_node()); it has no rule to change", node), call. = FALSE)
+  latent <- r$graph$cm$latent$quadrature
+  ok <- if (node == "(augment)") c("draw", "mean") else c("draw", "mode", if (node %in% latent) "sum out")
+  if (!act %in% ok) {
+    if (act == "sum out") stop(sprintf("jaba.cond: `%s` cannot be summed out: declare it with quadrature() in the model", node), call. = FALSE)
+    stop(sprintf("jaba.cond: the rule of `%s` is one of: %s", node, paste(ok, collapse = ", ")), call. = FALSE)
+  }
   if (node != "(augment)" && act == "draw" && !r$graph$plan[[node]]$update %in% c("normal", "gamma", "invgamma")) act <- "metropolis"
   r$nodes$act[i] <- act
-  r$nodes$messages <- if (any(r$nodes$act %in% c("draw", "metropolis"))) "at the current draws" else "at the current values"
   r$changed <- union(r$changed, node)
-  r
+  rules_messages(r)
 }
+
+#' @rdname cond_rules
+#' @param order The nodes in the order of one pass (all of them, or the ones
+#'   to move to the front).
+#' @export
+set_order <- function(r, order) {
+  stopifnot(inherits(r, "jaba_cond_rules"))
+  bad <- setdiff(order, r$nodes$node)
+  if (length(bad) > 0 || anyDuplicated(order)) {
+    stop(sprintf("jaba.cond: `order` must name nodes once each; the nodes are: %s", paste(r$nodes$node, collapse = ", ")), call. = FALSE)
+  }
+  r$nodes <- r$nodes[match(c(order, setdiff(r$nodes$node, order)), r$nodes$node), ]
+  r$changed <- union(r$changed, "(order)")
+  rules_check(rules_messages(r))
+  rules_messages(r)
+}
+
+# 規則是哪一種程式："sampler"（有節點在抽樣）、"em"（都取眾數）、"ecm"（有節點被加總掉）
+rules_kind <- function(r) {
+  act <- r$nodes$act
+  if (any(act == "sum out")) return("ecm")
+  if (all(act %in% c("mode", "mean", "own step"))) "em" else "sampler"
+}
+
+# 抽樣和取眾數混在一起的規則：寫在產生的程式開頭，print() 也顯示
+rules_note <- c(
+  "# Some nodes draw and others take a mode or a mean: the program runs like a sampler, but its draws are not a sample",
+  "# from the posterior (their spread is too small). Do not read standard deviations or intervals off them.")
 
 #' @export
 print.jaba_cond_rules <- function(x, ...) {
   cat(sprintf("jaba.cond rules (%s%s): what each node does with the product of its messages\n", x$method,
     if (length(x$changed) > 0) sprintf(", changed: %s", paste(x$changed, collapse = ", ")) else ""))
   print(x$nodes, row.names = FALSE, right = FALSE)
+  kind <- rules_kind(x)
+  mixed <- kind == "sampler" && any(x$nodes$act %in% c("mode", "mean"))
+  cat(if (mixed) {
+    "A mix of draw and mode: runs like a sampler, but the draws are not a sample from the posterior.\n"
+  } else {
+    switch(kind, sampler = "One pass top to bottom is one sweep of a sampler of the posterior.\n",
+      em = "One pass top to bottom is one EM iteration for the joint posterior mode of all nodes.\n",
+      ecm = "One pass is one ECM iteration for the posterior mode with the summed-out node integrated out.\n")
+  })
   invisible(x)
+}
+
+# 跑圖或規則寫出來的程式。cond_gibbs(g)、cond_ecm(g)、cond_fit(r) 共用。
+# want："gibbs"（要是抽樣器）、"ecm"（要是找眾數的程式）或 NULL（規則是什麼就跑什麼）
+graph_fit <- function(x, want = NULL, n_iter = NULL, n_burn = NULL, init = list(), tol = NULL, n_nodes = NULL) {
+  r <- if (inherits(x, "jaba_cond_rules")) {
+    x
+  } else if (identical(want, "gibbs")) {
+    cond_rules(x, "gibbs")
+  } else {
+    cond_rules(x, if (is.null(x$cm$latent$quadrature)) "em" else "ecm")
+  }
+  kind <- rules_kind(r)
+  if (identical(want, "gibbs") && kind != "sampler") {
+    stop("jaba.cond: these rules do not draw, so they are not for cond_gibbs(): use cond_ecm() or cond_fit()", call. = FALSE)
+  }
+  if (identical(want, "ecm") && kind == "sampler") {
+    stop("jaba.cond: these rules draw, so they are not for cond_ecm(): use cond_gibbs() or cond_fit()", call. = FALSE)
+  }
+  cm <- r$graph$cm
+  code <- cond_code(r, n_nodes = n_nodes)
+  run <- eval(parse(text = code), envir = new.env(parent = globalenv()))
+  data <- as.list(cm$input_env)
+  init <- as.list(init)
+  if (kind == "sampler") {
+    out <- run(data, n_iter = n_iter %||% 2000, n_burn = n_burn %||% 1000, init = init)
+    out <- list(draws = out$draws, accept = out$accept %||% numeric(), values = out$values, plan = r$graph$plan)
+  } else {
+    out <- run(data, max_iter = n_iter %||% if (kind == "em") 5000 else 1000, tol = tol %||% 1e-8, init = init)
+    out$prior <- "map"
+  }
+  c(out, list(rules = r, code = code))
 }
