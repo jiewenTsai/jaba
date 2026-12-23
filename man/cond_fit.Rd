@@ -10,7 +10,8 @@ cond_fit(object, n_iter = NULL, n_burn = NULL, callbacks = list())
 \item{object}{A `jaba_cond_setup` from [cond_setup()], or rules from
 [cond_rules()]. Rules are run as the program [cond_code()] writes for
 them (plain R, without callbacks); the result also has `code` and
-`rules`.}
+`rules`. Built-in rules on an unchanged graph that [cond_gibbs()] or
+[cond_ecm()] already implement are run by those functions.}
 
 \item{n_iter}{Gibbs: number of kept sweeps (default 2000). ECM: the
 largest number of iterations (default 1000).}

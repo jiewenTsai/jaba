@@ -2,11 +2,17 @@
 % Please edit documentation in R/code.R
 \name{set_message}
 \alias{set_message}
+\alias{drop_message}
+\alias{add_message}
 \alias{change_node}
 \alias{add_node}
 \title{Change the graph a program is written from}
 \usage{
 set_message(g, from, to, ...)
+
+drop_message(g, from, to)
+
+add_message(g, from, to, y = NULL, ..., rows = NULL)
 
 change_node(g, node, gibbs = NULL, ecm = NULL)
 
@@ -20,10 +26,17 @@ that reads it.}
 
 \item{...}{Named expressions, as text or with `quote()`.}
 
+\item{y}{For `add_message()`: the response of the new rows, a node or data
+(not needed for a `density` message).}
+
+\item{rows}{For `add_message()`: the number of rows, when it cannot be
+found from `y`.}
+
 \item{node, name}{The node.}
 
-\item{gibbs, ecm}{R code as text (one line per element) for the Gibbs
-sampler and for the ECM algorithm. `NULL` keeps the built-in update
+\item{gibbs, ecm}{R code as text (one line per element): `gibbs` for
+programs that draw, `ecm` for programs that take modes (ECM, and EM
+from the `"em"` rules). `NULL` keeps the built-in update
 (`change_node()`) or leaves the node out of that program (`add_node()`).}
 
 \item{start}{The start value of the new node.}
@@ -53,7 +66,23 @@ the graph first.
   round of CM steps). It is returned with the other nodes. To make other
   nodes read it, change their messages or steps.
 
-Messages of kind `density` (Metropolis blocks) cannot be changed with
-`set_message()`; use `change_node()`. The ECM objective does not include what
-an added node contributes.
+* `drop_message()` removes an edge: the node no longer reads those rows.
+* `add_message()` adds an edge: new rows with response `y` that the node
+  `to` reads. `from` is a label for the new factor. For a normal node give
+  `scale` (and `c1`, `c0`, `group` when they are not 1, 0 and one row per
+  element): the rows are `y ~ N(c0 + c1 * x[group], scale)`. For a
+  precision or variance node give `eta`, the row mean (and `scale1`,
+  `group`). For a node without a closed form give `density`, the log
+  density of every row, with `group` and `rows`. With `add_node()` this
+  puts a new level into the graph: a node, and the rows other nodes read
+  from it.
+
+A message of kind `density` (a node without a closed form) has `density`,
+the log density of every row, and `group`, the element (or the unit) of
+the node each row belongs to; `set_message()` changes them.
+
+The objective of the EM and ECM programs is the model as declared plus the
+factors added with `add_message()`. After `set_message()`,
+`drop_message()` or `change_node()` that is no longer what a pass
+maximises, so those programs stop when no value moves by more than `tol`.
 }

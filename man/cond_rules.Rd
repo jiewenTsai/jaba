@@ -6,7 +6,7 @@
 \alias{set_order}
 \title{The rules of an algorithm on the graph}
 \usage{
-cond_rules(g, method = c("gibbs", "em", "ecm"))
+cond_rules(g, method = c("gibbs", "em", "ecm", "marginal"))
 
 set_rule(r, node, act)
 
@@ -42,12 +42,19 @@ what the node does with the product of the messages it receives.
 The node `(augment)` stands for the augmentation variables (Pólya–Gamma,
 latent probit response): `draw` them, or replace them by their `mean`.
 
-Three sets of rules are built in:
+Four sets of rules are built in:
 * `"gibbs"`: every node draws. The Gibbs sampler.
 * `"em"`: augmentation at its mean, every node takes the mode. EM for the
   joint posterior mode of all nodes.
 * `"ecm"`: the `quadrature()` node is summed out, every other node takes
   the mode. ECM for the marginal posterior mode.
+* `"marginal"`: the `quadrature()` node is summed out, every other node
+  draws. A sampler of the marginal posterior, the distribution whose mode
+  `"ecm"` finds. With the node summed out no conditional has a closed
+  form, so every element moves by random-walk Metropolis on the marginal
+  posterior; one move costs one pass over the grid. [cond_gibbs()] with
+  `collapse = TRUE` samples the same distribution faster, with a joint
+  proposal.
 
 `set_rule()` changes the rule of one node, for example a sampler in which
 one block is held at its conditional mode. [cond_code()] writes the
@@ -65,18 +72,19 @@ What the program looks like depends on the rules:
   changes the objective, the log posterior density of all nodes, by less
   than `tol`, and returns `values`, `objective` (one value per iteration),
   `iterations` and `converged`. This program does not need jaba.cond;
-* a node is summed out: ECM, the same arguments and results as EM, with
-  `weights` and `eap` of the summed-out node.
+* a node is summed out and no node draws: ECM, the same arguments and
+  results as EM, with `weights` and `eap` of the summed-out node;
+* a node is summed out and other nodes draw: a sampler of the marginal
+  posterior, which also returns `accept` and `eap`.
 
 A node whose messages have no closed form (`metropolis`) takes its mode by
 Newton steps on its log conditional density, with slope and curvature
 from differences; a step is kept only if the density does not go down.
 
 Two things are checked when the code is written:
-* With a summed-out node the other nodes get messages averaged over the
-  grid. That is an expected log density, not a distribution, so they can
-  only take the mode, and the augmentation only its mean. Only a
-  `quadrature()` variable can be summed out.
+* With a summed-out node the augmentation variables only appear inside
+  the messages averaged over the grid, at their mean: `(augment)` cannot
+  draw. Only a `quadrature()` variable can be summed out.
 * A node without a closed form works with the rows themselves, not with
   the augmentation variables. After it, `(augment)` must come before any
   node that reads the augmentation variables. Otherwise the sampler would

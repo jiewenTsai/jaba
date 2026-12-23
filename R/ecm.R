@@ -108,6 +108,8 @@
 #' with the `quadrature()` variable summed out, or EM for the joint mode when
 #' the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
 #' The result is the list the program returns, with `code` and `rules`.
+#' An unchanged graph with the built-in rules is what this function does
+#' already: it is run as `cond_ecm(cm, ...)`, with all settings.
 #' @return A list with `values`, `objective` (the trace, one entry per
 #'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
@@ -120,8 +122,14 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
                      collapse = TRUE) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
-    return(graph_fit(cm, "ecm", n_iter = if (missing(max_iter)) NULL else max_iter, tol = tol, n_nodes = n_nodes,
-      init = if (missing(init)) list() else init))
+    # 沒改過的圖配內建的規則：交給引擎（所有設定都適用）
+    g <- graph_engine(cm, "ecm")
+    if (is.null(g)) {
+      return(graph_fit(cm, "ecm", n_iter = if (missing(max_iter)) NULL else max_iter, tol = tol, n_nodes = n_nodes,
+        init = if (missing(init)) list() else init))
+    }
+    if (missing(plan)) plan <- g$plan
+    cm <- g$cm
   }
   ecm_fit(cm, plan, match.arg(prior), n_nodes, max_iter, tol, if (missing(init)) NULL else init, accelerate,
     adaptive, max_phases, bounds, newton, cm_steps, collapse)

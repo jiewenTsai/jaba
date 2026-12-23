@@ -63,7 +63,10 @@
 #' then the program [cond_code()] writes, run in plain R: with the same seed
 #' the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
 #' mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
-#' The result also has `code` and `rules`.
+#' The result also has `code` and `rules`. An unchanged graph with the
+#' built-in `"gibbs"` rules is what this function does already: it is run as
+#' `cond_gibbs(cm, ...)`, with all settings. Rules with a summed-out node
+#' (`"marginal"`) are always run as the written program.
 #' @param collapse `TRUE` samples the parameters from their marginal posterior:
 #'   the `quadrature()` variable is summed out on the grid that [cond_ecm()]
 #'   uses, and persons with the same posterior are merged (see `collapse` in
@@ -93,7 +96,11 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
                        mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = 200) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
-    return(graph_fit(cm, "gibbs", n_iter = n_iter, n_burn = n_burn, init = if (missing(init)) list() else init))
+    # 沒改過的圖配內建的 "gibbs" 規則：就是套件引擎做的事，交給引擎（所有設定都適用）
+    g <- graph_engine(cm, "gibbs")
+    if (is.null(g)) return(graph_fit(cm, "gibbs", n_iter = n_iter, n_burn = n_burn, init = if (missing(init)) list() else init))
+    if (missing(plan)) plan <- g$plan
+    cm <- g$cm
   }
   if (isTRUE(collapse)) {
     return(gibbs_grid(cm, plan, n_iter, n_burn, if (missing(monitor)) NULL else monitor, n_nodes, n_weights = n_weights))

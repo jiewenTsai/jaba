@@ -153,5 +153,7 @@ fit is then the program [cond_code()] writes, run in plain R: plain ECM
 with the `quadrature()` variable summed out, or EM for the joint mode when
 the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
 The result is the list the program returns, with `code` and `rules`.
+An unchanged graph with the built-in rules is what this function does
+already: it is run as `cond_ecm(cm, ...)`, with all settings.
 }
 

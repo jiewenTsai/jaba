@@ -127,6 +127,9 @@ messages and nodes) or rules from [cond_rules()] that draw. The sampler is
 then the program [cond_code()] writes, run in plain R: with the same seed
 the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
 mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
-The result also has `code` and `rules`.
+The result also has `code` and `rules`. An unchanged graph with the
+built-in `"gibbs"` rules is what this function does already: it is run as
+`cond_gibbs(cm, ...)`, with all settings. Rules with a summed-out node
+(`"marginal"`) are always run as the written program.
 }
 

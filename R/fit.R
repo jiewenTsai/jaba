@@ -148,7 +148,8 @@ check_setup <- function(object) {
 #' @param object A `jaba_cond_setup` from [cond_setup()], or rules from
 #'   [cond_rules()]. Rules are run as the program [cond_code()] writes for
 #'   them (plain R, without callbacks); the result also has `code` and
-#'   `rules`.
+#'   `rules`. Built-in rules on an unchanged graph that [cond_gibbs()] or
+#'   [cond_ecm()] already implement are run by those functions.
 #' @param n_iter Gibbs: number of kept sweeps (default 2000). ECM: the
 #'   largest number of iterations (default 1000).
 #' @param n_burn Gibbs: number of burn-in sweeps (default 1000).
@@ -162,6 +163,11 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
   }
   if (inherits(object, "jaba_cond_rules")) {
     if (length(callbacks) > 0) stop("jaba.cond: callbacks are not available for rules; the program is in `fit$code`", call. = FALSE)
+    kind <- rules_kind(object)
+    if (!is.null(graph_engine(object, if (kind == "sampler") "gibbs" else "ecm"))) {
+      if (kind == "sampler") return(cond_gibbs(object, n_iter = n_iter %||% 2000, n_burn = n_burn %||% 1000))
+      return(cond_ecm(object, max_iter = n_iter %||% 1000))
+    }
     return(graph_fit(object, NULL, n_iter = n_iter, n_burn = n_burn))
   }
   check_setup(object)
