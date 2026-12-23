@@ -7,9 +7,9 @@
 cond_check_conditionals(cm, plan = cond_plan(cm), values = NULL, n_points = 6)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
 \item{values}{Values to check at (default: the starting values with every
 continuous variable perturbed, so that no child is degenerate).}
@@ -20,23 +20,23 @@ continuous variable perturbed, so that no child is degenerate).}
 A named vector of spreads, one per normal, gamma, invgamma, beta or dirichlet block (about 1e-12 when correct).
 }
 \description{
-`"beta"` and `"dirichlet"` blocks are checked against the prior plus the
-children's log likelihoods in the same way. A `"discrete"` block's planned
+\code{"beta"} and \code{"dirichlet"} blocks are checked against the prior plus the
+children's log likelihoods in the same way. A \code{"discrete"} block's planned
 log conditional is compared, level by level, with the full joint log density
-of the model. A `"lasso"` block is checked given a random mixing variance
-`tau2`: its normal conditional against the augmented target with the
-Laplace prior replaced by `N(mu, tau2)`.
+of the model. A \code{"lasso"} block is checked given a random mixing variance
+\code{tau2}: its normal conditional against the augmented target with the
+Laplace prior replaced by \code{N(mu, tau2)}.
 }
 \details{
-A `"gamma"` block is checked the same way: its planned gamma log density
+A \code{"gamma"} block is checked the same way: its planned gamma log density
 minus the log full conditional computed from the declarations (prior plus
 every child's normal log density) must be constant.
 
-For each `"normal"` block, draws the augmentation variables at the current
+For each \code{"normal"} block, draws the augmentation variables at the current
 values, then evaluates at random points both the planned normal density
-`log q(x)` and the augmented log full conditional computed directly from
-the declarations (prior plus `kappa * eta - omega * eta^2 / 2` for logit,
-`-(z - eta)^2 / 2` for probit, the normal log density for normal children).
+\verb{log q(x)} and the augmented log full conditional computed directly from
+the declarations (prior plus \code{kappa * eta - omega * eta^2 / 2} for logit,
+\code{-(z - eta)^2 / 2} for probit, the normal log density for normal children).
 Their difference must be the same at every point. The returned spread is
 the largest range of that difference over the elements.
 }

@@ -9,7 +9,7 @@
 Reads the intermediate representation of a 'jaba.ir' model and plans how each block of parameters is updated: exact normal draws through Polya-Gamma (logit) or Albert-Chib (probit) augmentation, normal likelihoods, and random-walk Metropolis-Hastings for the rest. The same plan drives a Gibbs sampler and an ECM algorithm with Gauss-Hermite quadrature for marginal maximum likelihood. Generic checks (constant difference, Geweke, ECM monotonicity and gradient) test any planned model. The C++ samplers and distribution kernels come from the header-only 'libjaba' (ported from 'birtRcpp').
 }
 \author{
-\strong{Maintainer}: Jie-Wen Tsai \email{tsai.jiewen@gmail.com}
+\strong{Maintainer}: Jie-Wen Tsai \email{tsai.jiewen@gmail.com} [copyright holder]
 
 }
 \keyword{internal}

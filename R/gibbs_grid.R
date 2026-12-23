@@ -284,7 +284,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     }
   }
   n_moves <- max(n_iter, 1)
-  list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
+  structure(list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
     accept_rw = count[["rw_hits"]] / max(count[["rw_tries"]], 1), step_rw = rw,
     moves = c(independent = count[["indep_tries"]], random_walk = count[["rw_tries"]], augmentation = count[["da_tries"]],
       slice = count[["slice_tries"]]) / n_moves,
@@ -294,7 +294,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
       sampling = proc.time()[[3]] - t2), proposal = proposal,
     grid = list(n_nodes = n_nodes, dims = ncol(setup$nodes), cm = cm, plan = plan, u = free_u, lp = free_lp, index = keep,
-      params = setup$params))
+      params = setup$params)), class = "jaba_cond_gibbs")
 }
 
 # 獨立提議 (1 - share_t) N(center, S) + share_t t_df(center, S) 的對數密度，少一項 -log |R|（兩個成分共有）。S = R'R

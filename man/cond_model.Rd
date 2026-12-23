@@ -7,30 +7,30 @@
 cond_model(model, data, inits = list(), strict = TRUE, cml = NULL)
 }
 \arguments{
-\item{model}{A `jaba_dsl` object from [jaba.ir::jaba_model()].}
+\item{model}{A \code{jaba_dsl} object from \code{\link[jaba.ir:jaba_model]{jaba.ir::jaba_model()}}.}
 
 \item{data}{A named list of data and constants.}
 
 \item{inits}{A named list of starting values (optional).}
 
-\item{strict}{Passed to [jaba.ir::dsl_translate()].}
+\item{strict}{Passed to \code{\link[jaba.ir:jaba_model]{jaba.ir::dsl_translate()}}.}
 
 \item{cml}{Name of a person variable to condition out (conditional
 likelihood). The model must be of the Rasch family: the variable is read
-by one observed `partial_credit()` (no `disc`) or `bernoulli(logit = )`
-declaration, as `theta[person]` with slope 1. [cond_ecm()] then gives the
-conditional ML estimate (`prior = "ml"`) or the mode of the conditional
-likelihood times the prior (`"map"`), and [cond_gibbs()] samples the item
+by one observed \code{partial_credit()} (no \code{disc}) or \code{bernoulli(logit = )}
+declaration, as \code{theta[person]} with slope 1. \code{\link[=cond_ecm]{cond_ecm()}} then gives the
+conditional ML estimate (\code{prior = "ml"}) or the mode of the conditional
+likelihood times the prior (\code{"map"}), and \code{\link[=cond_gibbs]{cond_gibbs()}} samples the item
 parameters from that posterior (Bayesian CML). The person variable and
 its hyperparameters are not estimated. Fix one item parameter with
-`fix()`: the conditional likelihood only sets the differences.}
+\code{fix()}: the conditional likelihood only sets the differences.}
 }
 \value{
-An object of class `jaba_cond`.
+An object of class \code{jaba_cond}.
 }
 \description{
-Translates a [jaba.ir::jaba_model()] blueprint with the data, compiles the
+Translates a \code{\link[jaba.ir:jaba_model]{jaba.ir::jaba_model()}} blueprint with the data, compiles the
 IR and records, for every stochastic declaration, how its likelihood
-depends on a linear predictor (its family). [cond_plan()] then reads this
+depends on a linear predictor (its family). \code{\link[=cond_plan]{cond_plan()}} then reads this
 object to decide how each block is updated.
 }

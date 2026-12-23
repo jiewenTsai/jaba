@@ -21,35 +21,37 @@ cond_dot(x, ...)
 \arguments{
 \item{x}{A model, a message graph or rules.}
 
-\item{...}{`direction` (`"TD"` or `"LR"`) for `cond_mermaid()`, `rankdir`
-(`"TB"` or `"LR"`) for `cond_dot()`, and `main` or `engine` for `plot()`;
-see [jaba.ir::ir_plot()].}
+\item{...}{\code{direction} (\code{"TD"} or \code{"LR"}) for \code{cond_mermaid()}, \code{rankdir}
+(\code{"TB"} or \code{"LR"}) for \code{cond_dot()}, and \code{main} or \code{engine} for \code{plot()};
+see \code{\link[jaba.ir:ir_graph_data]{jaba.ir::ir_plot()}}.}
 
-\item{view}{For a model: `"plan"` (the default), `"dag"` (the variables
-as declared) or `"moral"` (adds a dashed line between unknown variables
+\item{view}{For a model: \code{"plan"} (the default), \code{"dag"} (the variables
+as declared) or \code{"moral"} (adds a dashed line between unknown variables
 that meet in one declaration).}
 
 \item{show_determ}{For a model: keep the deterministic declarations as
 nodes.}
 }
 \value{
-`cond_mermaid()` and `cond_dot()`: one string. `plot()`: the node
-  and edge tables, invisibly.
+\code{cond_mermaid()} and \code{cond_dot()}: one string. \code{plot()}: the node
+and edge tables, invisibly.
 }
 \description{
-`cond_mermaid()` and `cond_dot()` return the graph as text, in Mermaid
-and in Graphviz DOT syntax; `plot()` draws it with base graphics. They
+\code{cond_mermaid()} and \code{cond_dot()} return the graph as text, in Mermaid
+and in Graphviz DOT syntax; \code{plot()} draws it with base graphics. They
 work on
-* a model from [cond_model()]: one node per variable, an arrow from every
-  variable a declaration reads. With `view = "plan"` the unknown variables
-  are labelled and coloured by how [cond_plan()] updates them: a closed
-  form, no closed form (Metropolis in the sampler, Newton steps in ECM),
-  or a `quadrature()` variable;
-* the graph from `jaba.code::cond_messages()`: variable nodes and factor
-  nodes, one edge per message, with changed, added and dropped edges
-  marked;
-* rules from `jaba.code::cond_rules()`: the same graph with what every
-  node does (`draw`, `mode`, `sum out`) and its place in one pass.
+\itemize{
+\item a model from \code{\link[=cond_model]{cond_model()}}: one node per variable, an arrow from every
+variable a declaration reads. With \code{view = "plan"} the unknown variables
+are labelled and coloured by how \code{\link[=cond_plan]{cond_plan()}} updates them: a closed
+form, no closed form (Metropolis in the sampler, Newton steps in ECM),
+or a \code{quadrature()} variable;
+\item the graph from \code{jaba.code::cond_messages()}: variable nodes and factor
+nodes, one edge per message, with changed, added and dropped edges
+marked;
+\item rules from \code{jaba.code::cond_rules()}: the same graph with what every
+node does (\code{draw}, \code{mode}, \verb{sum out}) and its place in one pass.
+}
 }
 \details{
 The last two need the jaba.code package.

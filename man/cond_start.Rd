@@ -7,27 +7,27 @@
 cond_start(cm, plan = cond_plan(cm), collapse = TRUE)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
-\item{collapse}{Group persons with the same posterior, as in [cond_ecm()].}
+\item{collapse}{Group persons with the same posterior, as in \code{\link[=cond_ecm]{cond_ecm()}}.}
 }
 \value{
-Starting values in the form of `cm$values`; `cm$values` itself when
-  the model is outside this scope.
+Starting values in the form of \code{cm$values}; \code{cm$values} itself when
+the model is outside this scope.
 }
 \description{
 For a partial credit or Rasch-type model whose ability prior has estimated
 parameters (group means and variances, a latent regression), starting ECM
 from zero difficulties can take thousands of iterations, because the groups
-are linked only through their common items. `cond_start()` first estimates
+are linked only through their common items. \code{cond_start()} first estimates
 the difficulties by conditional maximum likelihood, which needs no ability
 distribution, sets the origin from the persons whose prior mean is fixed,
 and then estimates the parameters of the ability prior with the
 difficulties held. An estimated slope counts as 1 in the first step.
 }
 \details{
-[cond_ecm()] calls it when `init` is not given. For Gibbs sampling pass the
-result as `init`.
+\code{\link[=cond_ecm]{cond_ecm()}} calls it when \code{init} is not given. For Gibbs sampling pass the
+result as \code{init}.
 }

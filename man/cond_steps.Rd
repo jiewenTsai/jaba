@@ -7,11 +7,11 @@
 cond_steps(object)
 }
 \arguments{
-\item{object}{A `jaba_cond_setup` from [cond_setup()].}
+\item{object}{A \code{jaba_cond_setup} from \code{\link[=cond_setup]{cond_setup()}}.}
 }
 \value{
-A data frame with one row per step, in the order they run: `step`
-  (its name), `update` (the kind of step), `variables` and `about`.
+A data frame with one row per step, in the order they run: \code{step}
+(its name), \code{update} (the kind of step), \code{variables} and \code{about}.
 }
 \description{
 The steps of a setup

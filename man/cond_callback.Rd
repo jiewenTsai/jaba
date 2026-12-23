@@ -23,22 +23,22 @@ cond_callback_history(vars = NULL)
 \arguments{
 \item{name}{A name for the callback.}
 
-\item{on_fit_begin, on_iter_begin, on_step_begin, on_step_end, on_iter_end, on_fit_end}{Functions of `ctx`, or `NULL`.}
+\item{on_fit_begin, on_iter_begin, on_step_begin, on_step_end, on_iter_end, on_fit_end}{Functions of \code{ctx}, or \code{NULL}.}
 
-\item{every}{Print every `every` iterations.}
+\item{every}{Print every \code{every} iterations.}
 
 \item{vars}{Variables to store after every iteration (default: every
 estimated variable with at most 50 elements). ECM also stores the
-objective. The values are in `fit$records`, one row per iteration.}
+objective. The values are in \code{fit$records}, one row per iteration.}
 }
 \value{
-An object of class `jaba_cond_callback`.
+An object of class \code{jaba_cond_callback}.
 }
 \description{
-A callback is a set of functions of `ctx` (see [set_step()]) that
-[cond_fit()] calls at fixed points of the loop. A callback may read and
-change `ctx$values`, store values with `ctx$log()` and end the fit with
-`ctx$stop <- TRUE`.
+A callback is a set of functions of \code{ctx} (see \code{\link[=set_step]{set_step()}}) that
+\code{\link[=cond_fit]{cond_fit()}} calls at fixed points of the loop. A callback may read and
+change \code{ctx$values}, store values with \code{ctx$log()} and end the fit with
+\code{ctx$stop <- TRUE}.
 }
 \examples{
 \dontrun{

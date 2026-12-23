@@ -126,7 +126,9 @@
 #' The result is the list the program returns, with `code` and `rules`.
 #' An unchanged graph with the built-in rules is what this function does
 #' already: it is run as `cond_ecm(cm, ...)`, with all settings.
-#' @return A list with `values`, `objective` (the trace, one entry per
+#' @return A `jaba_cond_ecm` object (`coef()`, `vcov()`, `logLik()`,
+#'   `nobs()`, `confint()` and `summary()` work on it; see [jaba-methods]):
+#'   a list with `values`, `objective` (the trace, one entry per
 #'   iteration), `eap` and `psd` of the quadrature variable, `iterations`
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
 #'   iterations run in all), `n_accepted` (accepted extrapolations),

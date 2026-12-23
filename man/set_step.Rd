@@ -10,48 +10,50 @@ set_step(object, name, run, replaces = name, about = "your own step")
 add_step(object, name, run, about = "your own step")
 }
 \arguments{
-\item{object}{A `jaba_cond_setup` from [cond_setup()].}
+\item{object}{A \code{jaba_cond_setup} from \code{\link[=cond_setup]{cond_setup()}}.}
 
-\item{name}{Name of the step. For `set_step()` by default also the block
+\item{name}{Name of the step. For \code{set_step()} by default also the block
 it replaces.}
 
-\item{run}{A function of `ctx`.}
+\item{run}{A function of \code{ctx}.}
 
 \item{replaces}{The blocks (variables) whose built-in steps are dropped.}
 
-\item{about}{One line that says what the step does (shown by `print()`).}
+\item{about}{One line that says what the step does (shown by \code{print()}).}
 }
 \value{
 The changed setup.
 }
 \description{
-`set_step()` puts your function in place of the built-in step of one or
-more blocks. `add_step()` adds a step and keeps the built-in ones.
+\code{set_step()} puts your function in place of the built-in step of one or
+more blocks. \code{add_step()} adds a step and keeps the built-in ones.
 }
 \details{
-Your function gets one argument, the context `ctx` (an environment), reads
-the current state from `ctx$values` (a named list with every variable of
+Your function gets one argument, the context \code{ctx} (an environment), reads
+the current state from \code{ctx$values} (a named list with every variable of
 the model, the data included) and writes the new values back, as in
-`ctx$values$b <- ...`. What it returns is ignored. Also in `ctx`:
-
-* `ctx$data`: the data and constants given to [cond_model()] (an environment);
-* `ctx$cm`, `ctx$plan`, `ctx$method`, `ctx$iter`, `ctx$step`;
-* Gibbs: `ctx$burn` (`TRUE` during burn-in), `ctx$n_iter`, `ctx$n_burn`;
-* ECM: `ctx$weights` (posterior weights, one row per element of the
-  quadrature variable, one column per node), `ctx$nodes` (the nodes, one
-  column per dimension), `ctx$latent`, `ctx$objective`;
-* `ctx$log(name, value)` stores a value, returned in `fit$records`;
-* `ctx$stop <- TRUE` ends the fit after this iteration.
+\code{ctx$values$b <- ...}. What it returns is ignored. Also in \code{ctx}:
+\itemize{
+\item \code{ctx$data}: the data and constants given to \code{\link[=cond_model]{cond_model()}} (an environment);
+\item \code{ctx$cm}, \code{ctx$plan}, \code{ctx$method}, \code{ctx$iter}, \code{ctx$step};
+\item Gibbs: \code{ctx$burn} (\code{TRUE} during burn-in), \code{ctx$n_iter}, \code{ctx$n_burn};
+\item ECM: \code{ctx$weights} (posterior weights, one row per element of the
+quadrature variable, one column per node), \code{ctx$nodes} (the nodes, one
+column per dimension), \code{ctx$latent}, \code{ctx$objective};
+\item \code{ctx$log(name, value)} stores a value, returned in \code{fit$records};
+\item \code{ctx$stop <- TRUE} ends the fit after this iteration.
+}
 
 What makes a step correct:
-
-* Gibbs: the step must leave the full conditional of its variables, given
-  everything else in `ctx$values`, unchanged (an exact draw, or a
-  Metropolis–Hastings step). Your steps run before the augmentation
-  variables are drawn and do not see them, like the built-in MH steps.
-  Check the whole sweep with `cond_geweke(setup)`.
-* ECM: the step should not lower the expected complete-data log
-  likelihood given `ctx$weights`. Check the fit with [cond_check_ecm()].
-  With your own CM steps persons are not merged (`collapse`) and the grid
-  is fixed, because your code reads the data as you gave it.
+\itemize{
+\item Gibbs: the step must leave the full conditional of its variables, given
+everything else in \code{ctx$values}, unchanged (an exact draw, or a
+Metropolis–Hastings step). Your steps run before the augmentation
+variables are drawn and do not see them, like the built-in MH steps.
+Check the whole sweep with \code{cond_geweke(setup)}.
+\item ECM: the step should not lower the expected complete-data log
+likelihood given \code{ctx$weights}. Check the fit with \code{\link[=cond_check_ecm]{cond_check_ecm()}}.
+With your own CM steps persons are not merged (\code{collapse}) and the grid
+is fixed, because your code reads the data as you gave it.
+}
 }

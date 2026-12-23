@@ -143,8 +143,11 @@
 #'   distribution with 4 degrees of freedom. The default is 50 points per
 #'   free parameter, and at least 200: with fewer points and many parameters
 #'   `mcse` itself is too small. `0` skips this.
-#' @return A list with `draws` (a matrix, one column per element), `accept`
-#'   (MH acceptance rates by block), `values` (the last state) and `plan`.
+#' @return A `jaba_cond_gibbs` object: a list with `draws` (a matrix, one
+#'   column per element), `accept` (MH acceptance rates by block), `values`
+#'   (the last state) and `plan`. `summary()` gives posterior means, standard
+#'   deviations, quantiles, effective sample sizes and split R-hat; see
+#'   [jaba-methods].
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
@@ -209,7 +212,8 @@ gibbs_run <- function(cm, plan, n_iter, n_burn, init, monitor, rng, mh, moves, c
     tr <- sum(state$tries[[v]])
     if (tr > 0) sum(state$accepted[[v]]) / tr else NA_real_
   }, numeric(1))
-  out <- list(draws = draws[seq_len(kept), , drop = FALSE], accept = accept, values = state$values, plan = plan)
+  out <- structure(list(draws = draws[seq_len(kept), , drop = FALSE], accept = accept, values = state$values, plan = plan),
+    class = "jaba_cond_gibbs")
   if (!is.null(ctx)) {
     ctx$fit <- out
     state <- ctx_call(state, "on_fit_end")

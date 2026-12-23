@@ -7,17 +7,17 @@
 cond_simulate(cm, values = cm$values, what = c("all", "data"))
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
 \item{values}{Current values.}
 
-\item{what}{`"all"` or `"data"`.}
+\item{what}{\code{"all"} or \code{"data"}.}
 }
 \value{
 Values with the simulated variables filled in.
 }
 \description{
-Draws stochastic declarations in topological order. `what = "all"` draws
-the estimated variables from their priors and then the data, `"data"`
+Draws stochastic declarations in topological order. \code{what = "all"} draws
+the estimated variables from their priors and then the data, \code{"data"}
 draws only the observed variables given the current values.
 }

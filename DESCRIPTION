@@ -18,5 +18,7 @@ Imports: jaba.ir (>= 0.6.0), Rcpp, RcppParallel, stats, utils
 LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.4.0)
 Suggests: testthat (>= 3.0.0), jaba.code, pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
 Remotes: jiewenTsai/jaba.ir, jiewenTsai/birtRcpp, jiewenTsai/libjaba
+SystemRequirements: GNU make
 Config/testthat/edition: 3
+Roxygen: list(markdown = TRUE)
 RoxygenNote: 7.3.2

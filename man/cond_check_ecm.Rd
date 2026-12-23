@@ -7,17 +7,19 @@
 cond_check_ecm(fit)
 }
 \arguments{
-\item{fit}{A result of [cond_ecm()].}
+\item{fit}{A result of \code{\link[=cond_ecm]{cond_ecm()}}.}
 }
 \value{
-A list with `monotone`, `gradient`, `optim_gain` and `optim_diff`.
+A list with \code{monotone}, \code{gradient}, \code{optim_gain} and \code{optim_diff}.
 }
 \description{
-* `monotone`: the smallest change of the objective between iterations
-  (it must not be below `-1e-8`);
-* `gradient`: the largest absolute numerical gradient of the marginal
-  objective over the free (not at a bound) elements;
-* `optim`: the objective and the largest parameter difference after
-  `stats::optim()` (BFGS on the unconstrained scale) starts from the ECM
-  solution and maximizes the same marginal objective.
+\itemize{
+\item \code{monotone}: the smallest change of the objective between iterations
+(it must not be below \code{-1e-8});
+\item \code{gradient}: the largest absolute numerical gradient of the marginal
+objective over the free (not at a bound) elements;
+\item \code{optim}: the objective and the largest parameter difference after
+\code{stats::optim()} (BFGS on the unconstrained scale) starts from the ECM
+solution and maximizes the same marginal objective.
+}
 }

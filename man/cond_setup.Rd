@@ -7,36 +7,38 @@
 cond_setup(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), ...)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object from [cond_model()].}
+\item{cm}{A \code{jaba_cond} object from \code{\link[=cond_model]{cond_model()}}.}
 
-\item{method}{`"gibbs"` or `"ecm"`.}
+\item{method}{\code{"gibbs"} or \code{"ecm"}.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
-\item{...}{Settings of the method: any argument of [cond_gibbs()]
-(`init`, `monitor`, `rng`, `mh`, `moves`) or of [cond_ecm()] (`prior`,
-`n_nodes`, `tol`, `init`, `accelerate`, `adaptive`, `max_phases`,
-`bounds`, `newton`, `cm_steps`, `collapse`, `saddle`). The number of
-iterations goes to [cond_fit()].}
+\item{...}{Settings of the method: any argument of \code{\link[=cond_gibbs]{cond_gibbs()}}
+(\code{init}, \code{monitor}, \code{rng}, \code{mh}, \code{moves}) or of \code{\link[=cond_ecm]{cond_ecm()}} (\code{prior},
+\code{n_nodes}, \code{tol}, \code{init}, \code{accelerate}, \code{adaptive}, \code{max_phases},
+\code{bounds}, \code{newton}, \code{cm_steps}, \code{collapse}, \code{saddle}). The number of
+iterations goes to \code{\link[=cond_fit]{cond_fit()}}.}
 }
 \value{
-An object of class `jaba_cond_setup`.
+An object of class \code{jaba_cond_setup}.
 }
 \description{
-[cond_gibbs()] and [cond_ecm()] run a fixed loop over steps that the plan
-decides. `cond_setup()` shows these steps and lets you change them, in the
-way `luz::setup()` and `luz::fit()` split a training loop:
+\code{\link[=cond_gibbs]{cond_gibbs()}} and \code{\link[=cond_ecm]{cond_ecm()}} run a fixed loop over steps that the plan
+decides. \code{cond_setup()} shows these steps and lets you change them, in the
+way \code{luz::setup()} and \code{luz::fit()} split a training loop:
 }
 \details{
-* `print()` lists the steps of one Gibbs sweep, or of one ECM pass, in the
-  order they run, with the conditional each one draws from or maximizes;
-* [set_step()] replaces the step of a block with your own function, and
-  [add_step()] adds one;
-* [cond_fit()] runs the loop and calls your callbacks ([cond_callback()])
-  at fixed points.
+\itemize{
+\item \code{print()} lists the steps of one Gibbs sweep, or of one ECM pass, in the
+order they run, with the conditional each one draws from or maximizes;
+\item \code{\link[=set_step]{set_step()}} replaces the step of a block with your own function, and
+\code{\link[=add_step]{add_step()}} adds one;
+\item \code{\link[=cond_fit]{cond_fit()}} runs the loop and calls your callbacks (\code{\link[=cond_callback]{cond_callback()}})
+at fixed points.
+}
 
-Without your own steps and callbacks, `cond_fit()` gives exactly what
-`cond_gibbs()` or `cond_ecm()` gives with the same seed.
+Without your own steps and callbacks, \code{cond_fit()} gives exactly what
+\code{cond_gibbs()} or \code{cond_ecm()} gives with the same seed.
 }
 \examples{
 \dontrun{

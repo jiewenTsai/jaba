@@ -7,9 +7,9 @@
 cond_check_mixing(cm, plan = cond_plan(cm), values = NULL)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
 \item{values}{Values to check at (default: perturbed starting values).}
 }
@@ -17,9 +17,9 @@ cond_check_mixing(cm, plan = cond_plan(cm), values = NULL)
 A named vector of absolute errors (rounding error when correct).
 }
 \description{
-Engine B for the steps of [cond_gibbs()] that have no closed form. For each
+Engine B for the steps of \code{\link[=cond_gibbs]{cond_gibbs()}} that have no closed form. For each
 group of MH blocks, the change of the group target must equal the
 change of the full log joint density, and units that did not move must not
-change. For each group move (`shift`, `scale`, `shear`), the target along the move must equal the full
+change. For each group move (\code{shift}, \code{scale}, \code{shear}), the target along the move must equal the full
 log joint density up to a constant.
 }

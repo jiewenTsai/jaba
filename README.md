@@ -2,7 +2,7 @@
 
 jaba 讀 `jaba_model()` 寫的模型，替每個參數區塊決定怎麼更新，再用同一份計畫跑 Gibbs 抽樣和 ECM。使用者只寫模型，不用手推全條件分配。
 
-目前版本 0.10.0。
+目前版本 0.10.0。這個套件還在開發中：介面可能再改，還沒有送 CRAN，也還沒有對應的論文。對照其他軟體的數字見「已經驗證的結果」，限制見「目前的限制」。
 
 ## 這個套件做什麼
 
@@ -50,9 +50,22 @@ remotes::install_local("jaba")          # 這個套件的資料夾
 
 ## 用法
 
+下面這段可以整段貼上執行。資料是模擬的 2PL（200 人、8 題），長格式：每列一個作答。
+
 ```r
 library(jaba.ir)
 library(jaba)
+
+set.seed(1)
+N <- 200
+J <- 8
+person <- rep(seq_len(N), times = J)
+item <- rep(seq_len(J), each = N)
+theta <- rnorm(N)
+a <- runif(J, 0.7, 1.5)
+b <- rnorm(J)
+y <- rbinom(N * J, 1, plogis(a[item] * (theta[person] - b[item])))
+data <- list(y = y, person = person, item = item, N = N, J = J)
 
 model <- jaba_model({
   a ~ normal(1, 0.5, dim = J, lower = 0)
@@ -61,7 +74,7 @@ model <- jaba_model({
   y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
 })
 
-cm <- cond_model(model, data)       # data：y、person、item、N、J
+cm <- cond_model(model, data)
 plan <- cond_plan(cm)
 plan
 #>  block   n     support  children update
@@ -69,9 +82,18 @@ plan
 #>      b   8 (-Inf, Inf) y (logit) normal
 #>  theta 200 (-Inf, Inf) y (logit) normal
 
+fit_ecm <- cond_ecm(cm, plan, prior = "ml")     # 邊際最大概似
+summary(fit_ecm)                                # 估計值、標準誤、Wald 區間
+logLik(fit_ecm)
+AIC(fit_ecm)
+
 fit_gibbs <- cond_gibbs(cm, plan, n_iter = 2000, n_burn = 1000)
-fit_ecm <- cond_ecm(cm, plan, prior = "ml")
+summary(fit_gibbs)                              # 事後平均、標準差、分位數、ess、rhat
 ```
+
+`cond_ecm()` 的結果可以用 `coef()`、`vcov()`、`confint()`、`logLik()`、`nobs()`、`AIC()`、`BIC()`、`summary()`。`prior = "map"`（預設）求的是事後眾數，不是概似的極大點，所以 `logLik()` 給的是眾數上的概似值，`AIC()` 與 `BIC()` 是 `NA`。要比較模型請用 `prior = "ml"`。
+
+`cond_gibbs()` 只跑一條鏈。`summary()` 的 `rhat` 是把這條鏈切成前後兩半算的，只能看出鏈還在漂移，看不出鏈卡在好幾個眾數裡的一個。要檢查後者，請換起始值（`init`）再跑一次比較。
 
 ## 看步驟、換步驟、掛回呼（仿 luz）
 
@@ -276,21 +298,19 @@ E 步與目標函數每一類算一次，乘上人數。結果和不合併相同
 
 - 兩因素 CFA（`sim_cfa()`，N = 300，J = 6，因素相關 0.5）：Gibbs 600 次掃描 3.4 秒，標準化負荷 0.75 到 1.30（真值 0.8 到 1.2），因素相關 0.44。二維 2PL 的乘積格點 ECM（81 個節點）8.3 秒收斂，optim 多爬 9.4e-9。標記題固定的 CFA 加適應式積分（每維 5 點）4.4 秒收斂，邊際 log-likelihood −2398.621，和 lavaan 一致，負荷、殘差變異與 Phi 對到小數第三位。成長曲線 ECM 與 lavaan `growth()` 一致（−1013.090）。SEM 聯合積分 3.7 秒，與 lavaan `sem()` 一致（−2270.720，beta 0.549）。Rasch 加上要估的 sigma 與 `lme4::glmer(nAGQ = 21)` 一致（−1381.351）。Geweke 最大 |z|：CFA 2.99、Wishart 加 logit 2.10。
 
-測試結果見 HANDOFF.md。
+測試在 `tests/testthat/`，共 40 個檔。
 
-## v0.1 的限制
+## 目前的限制
 
-- 讀到區塊的列，每一列最多只能讀這個區塊的一個元素（類別變數造成的動態索引可以，只要給定類別後是一個元素）。多維 theta 同一列讀兩個維度時會停下來並說明原因。
-- 不支援中間有決定性宣告（`eta <- ...`）。
-- 一個變數只能由一個宣告定義。
-- ECM 可以一起積同一組人的好幾個常態或多變量常態變數，但不能混用 `enumerate()` 與 `quadrature()`，也只能列舉一個離散變數。格點是乘積格點，維度高時節點數是每維點數的 D 次方。不積分時 ECM 找的是聯合事後眾數，CFA 的 Phi 會縮向 0（N = 100 時對角約 0.03），這是階層模型聯合眾數的退化，不是邊際 ML，所以估 Phi 要標 `quadrature()`。
+前四條在 0.10.0 重新測過。其餘是早期版本留下的說明，這一版沒有逐條重測。
+
+- 一個變數只能由一個宣告定義。重複定義會在 `jaba_model()` 被擋下。
+- 混合模型的 ECM 要自己給不對稱的起始值（例如兩類的 p 一高一低）。對稱的起始值會停在兩類完全相同的點，而且回報收斂（2 類 LCA、150 人、6 題：兩類的 p 平均都是 0.49，`converged` 是 `TRUE`）。Gibbs 有標籤交換的問題，目前沒有處理。
+- `cond_gibbs()` 一次只跑一條鏈。
+- 不可識別的模型不會在擬合時被擋下。`cond_se()` 把不可識別的元素標成 `NA`，要自己看。
+- 格點是乘積格點，維度高時節點數是每維點數的 D 次方。不積分時 ECM 找的是聯合事後眾數，CFA 的 Phi 會縮向 0（N = 100 時對角約 0.03）。這是階層模型聯合眾數的退化，不是邊際 ML，所以估 Phi 要標 `quadrature()`。
 - 適應式積分在階段之間換格點，目標函數換成另一個數值近似，所以只有每個階段之內保證單調。`enumerate()` 的變數要是類別或 Bernoulli。不積分的類別變數 ECM 會停下來。
-- 混合模型的 ECM 要自己給不對稱的起始值（例如兩類的 p 一高一低），對稱的起始值會停在鞍點。Gibbs 有標籤交換的問題，目前沒有處理。
-- 兩個類別變數同時列舉（例如 DINA 的屬性組合 2^A 類，或 LCA 加連續潛在變數）還沒有。
-- 有序反應（`ordered_logistic`）、`lkj_corr()`（中間有決定性宣告）、`categorical(logit = ...)` 的潛在類別迴歸都還沒有。
-- 多變量常態區塊每個人在 R 裡各做一次 Cholesky，N 大時慢（N = 300、D = 2 每次掃描約 6 毫秒）。之後可以搬到 C++。
 - 成長曲線與 SEM 用的是集中參數化。先驗很模糊（例如 `mu ~ normal(0, 10)`）而人數很少時，平均與潛在變數一起移動，混合很慢。
-
 - ML 不存在的資料（例如參數往邊界跑）SQUAREM 幫不上忙：外插大多被拒絕，每輪多花一步 ECM。
 
 ## 來源
@@ -352,50 +372,9 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 
 時間與記憶體基準：`bench/run.sh <library 路徑> <輸出 tsv>`，每個案例一個 Rscript，記錄秒數、R 堆積最大用量（gc 的 max used）與行程最大常駐記憶體（/usr/bin/time -l）。基準要用乾淨的編譯版：先刪掉 `src/*.o`，`devtools::load_all()` 留下的 -O0 物件檔會讓 `R CMD INSTALL` 慢一倍。
 
-## 0.3.0 新增
+## 更新紀錄
 
-下面的 `cond_code()`、`cond_messages()`、`cond_rules()` 現在放在 jaba.code 套件，用法相同。
-
-- **寫出可以跑的程式**：`cond_code(cm, "gibbs")` 或 `cond_code(cm, "ecm")` 把一個模型的 Gibbs 抽樣器或 ECM 寫成純 R 的程式（含 Metropolis 區塊），可以讀、可以改、可以直接跑。`file =` 存成檔案。
-- **訊息圖**：`cond_messages(cm)` 給出模型的訊息圖，Gibbs 與 ECM 的程式都從同一組訊息寫出來。圖可以改：`set_message()`、`add_message()`、`drop_message()` 改訊息，`change_node()`、`add_node()` 改節點。改過的圖交給 `cond_code(g)`、`cond_gibbs(g)`、`cond_ecm(g)`。
-- **用規則定義演算法**：`cond_rules(g, "gibbs" | "em" | "ecm" | "marginal")` 把演算法寫成圖上每個節點一條規則（抽、取眾數、加總掉）。`set_rule()` 改一個節點的規則，`set_order()` 改順序，`cond_fit(r)` 執行。沒改過的圖配內建規則就交給引擎跑。
-- **邊際抽樣的 Gibbs 重寫**：`cond_gibbs(collapse = TRUE)` 每輪從三種動作挑一種：整組的獨立提議（常態近似混 t 分配）、隨機漫步、格點上的資料擴充掃描。掃描讓鏈走得進漏斗形的尾巴（斜率接近 0 的題目的難度）。結果多了 `moves`、`accept_rw`、`accept_da`、`proposal`，可以給 `init`。`cond_check_grid()` 檢查格點夠不夠細。
-  - 格點跟著參數走的模型（能力的標準差或共變異數要估、多個積分變數）：每算一次邊際概似就依那組參數重放格點。這類模型不做掃描，改用沿單一參數的切片抽樣補尾巴。每輪比不用 `collapse` 慢 10 到 30 倍。
-  - 起點不在眾數時會自己處理：鞍點（NRM）沿往上彎的方向離開，鏡像的眾數取斜率為正的那邊；ECM 把參數放在界上時照樣抽。
-  - 階層先驗套在參數區塊上（`b ~ normal(0, sg)`）、尺度被 ECM 送到 0 時會報錯，請改用 `collapse = FALSE`。
-- **ECM 離開鞍點**：`cond_ecm(saddle = TRUE)`（預設）。對稱的起點（NRM 的斜率、高階 DINA 的高階斜率從 0 出發）會讓 ECM 停在鞍點卻回報收斂。現在停下來後檢查曲率，是鞍點就走出去再跑，`left_saddle` 記離開幾次。適應式格點、bifactor、參數在界上時不檢查。
-
-## 0.2.0 新增
-
-- **自訂分配**：`cond_distribution("gumbel", c("mu", "beta"), logd = function(x, mu, beta) ...)` 登記之後，模型裡可以寫 `y ~ gumbel(m[g], s, observed = TRUE)` 或 `b ~ gumbel(0, 1, dim = J)`。只收每列一個數、引數都是純量的分配。套件不知道它的形式，所以相關的參數在 Gibbs 用 MH，在 ECM 用數值牛頓法。需要 jaba.ir 的 feat/inv-gamma 分支。
-- **邊際抽樣的 Gibbs**：`cond_gibbs(collapse = TRUE)`。能力用和 ECM 相同的格點消去，後驗相同的人合併成一類，參數直接從邊際後驗抽（collapsed Gibbs）。抽的是 `cond_ecm(prior = "map")` 求眾數的那個後驗。先跑 ECM，再算眾數的曲率，之後每次從常態近似一次提議全部參數（MH），只算一次邊際概似，成本看類數，不看人數。每個人的能力回傳事後平均與標準差（`eap`、`psd`）。需要一個 `quadrature()` 變數，參數區塊的元素要彼此獨立。預設關閉。
-- **步驟、ctx 與回呼**：`cond_setup()`、`set_step()`、`add_step()`、`cond_fit()`、`cond_callback()`，仿 luz（見上面）。Gibbs 的一次掃描與 ECM 的一輪改成一串有名字的步驟，內建的抽樣與估計結果不變。
-- **修正**：ECM 遇到某些節點上機率在數值上是 0 或 1 的式子（例如把互補 log-log 連結寫成 `1 - exp(-exp(eta))`），權重 0 乘上 −Inf 變成 NaN，CM 步不動卻回報收斂。現在這些節點不計入；期望值算不出來時會警告。
-- **仿射快速路徑**：線性預測式對積分變數是仿射時，E 步與 CM 步在 C++ 裡展開節點（`R/affine.R`、`src/nodes.cpp`），多類別模型快 3 到 4 倍，二元與常態模型快 2 到 3 倍。
-- **多緒**：`cond_threads(n)`。ECM 的核心用 RcppParallel，結果和執行緒數無關。`cond_gibbs(rng = "stream")` 讓 PG 與 probit 擴充變數平行抽，每 4096 列一條 xoshiro256++ 亂數流，種子由 `set.seed()` 決定。
-- **概似與梯度一次算完**：PCM、GPCM、TPPCM、NRM 與 GRM（logit、probit）的 Newton 提議（Gibbs）與牛頓 CM 步（ECM），值、梯度、Hessian 走過資料一次就算好（`.score_by`、`.affine_score`），不用逐方向差分。二元與常態模型照舊。
-- **多群組的多類別模型**：`theta ~ normal(mu[g], sqrt(s2[g])) |> quadrature()` 現在也能配 `partial_credit()`。適應式格點在事後分配移動太遠時會自動更換。沒給 `init` 時，`cond_ecm()` 用 `cond_start()` 從條件概似得到起始難度。
-- **位置的參數擴展**：能力先驗的平均用 `fix()` 固定一個元素時（參照組），ML 先放開它收斂，再平移回來，概似不變。少了這一步，EM 沿整體平移的方向每步只走一點點。
-- **多群組的 Gibbs 移動**：整體平移會帶著各群的平均走。和其他群連結弱的群，連同主要由它們作答的題目一起移動，方向在燒入期由作答資訊算出。
-- **標準誤**：`cond_se(fit)`，ECM 的 ML 或 MAP 用觀察資訊（數值 Hessian）加 delta 法。`method = "xpd"` 是分數外積。不可識別的元素給 NA。Gibbs 用事後標準差，不需要這個。
-- **貝氏 lasso**：`b ~ double_exponential(0, s)`（要 jaba.ir 0.4.2）。ECM 是軟門檻，Gibbs 是 Park 與 Casella 的尺度混合。
-- **尖峰與厚板**：`gam ~ bernoulli(pi)` 與 `lam ~ normal(0, sqrt(gam * v1 + (1 - gam) * v0))` 是 SSVS。`gam` 加 `|> enumerate()` 是 EMVS，要從好的起始值（例如 ML）開始，不然會停在全部是尖峰的局部極大。
-- **bifactor**：一般因素 `g ~ normal(0, 1, dim = N) |> quadrature()` 加特定因素 `s ~ normal(0, 1, dim = c(N, S)) |> quadrature()` 自動做維度縮減，每人的成本是 S Q^2。
-- **Stroud 7**：`cond_ecm(n_nodes = "stroud7")` 給 3 到 6 維的 multi_normal，3 維 27 點。不做適應時偏粗，不是預設。
-- **多維 GRM**：multi_normal 的非共軛子宣告（次序反應）在 Gibbs 改用逐單位 MH。
-- **探索式 CDM**：二元、加法主效果的 SSVS 版（見 `tests/testthat/test-ecdm.R`）。
-- **廣義 EM**：沒有封閉解的 CM 步（次序與名義題目的參數）預設只走一步牛頓（`cond_ecm(cm_steps = 1)`）。PCM、GPCM、GRM、TPPCM 快 7 到 13 倍，收斂到同一個解。
-- **觀測資料檢查**：`cond_model()` 擋下超出定義域的觀測值（bernoulli 的 2、poisson 的負數或小數、NA）。截斷常數在兩尾不再下溢。
-- **記憶體保護**：ECM 建格點前估計主要陣列大小，超過實體記憶體一半就報錯。`options(jaba.memory_limit_gb = )` 可改，`Inf` 關掉。
-- **Gibbs 的 MH 提議**：`cond_gibbs(mh = "newton")`（預設）把共用單位的區塊（一題的 `a` 與 `cc`）合成一組，用燒入期學到的曲率一次提議整組。每 5 次掃描有一次改用隨機漫步。`mh = "rw"` 回到逐元素隨機漫步。
-- **群移動**：`cond_gibbs(moves = TRUE)`（預設）自動找出讓概似不變的平移、縮放與剪切（`theta + d` 配切點 `+ a d`，`theta * k` 配 `a / k`，`zeta + d theta` 配 `rho - d`），沿著軌道用切片抽樣。`cond_check_mixing()` 用完整的對數聯合密度檢查這兩種步驟。GRM、PCM、GPCM、NRM、TPPCM 的 ESS／秒明顯提高（數字見 lab-log E43）。共軛的 2PL 只提高一點（每秒 55 → 64）。
-- **式子的 C++ 求值**（`R/expr.R`、`src/expr.cpp`）：宣告的式子第一次用到時編譯，索引只算一次，之後求值、算概似、加總在一個多緒的 C++ 迴圈做完。每個式子先抽幾列和逐列求值比對，不一致就改走逐列求值。經過類別變數的索引與不認得的函數照舊走 R。Gibbs（N = 1000，J = 8，3000 次掃描，4 執行緒）：GRM 37.8 → 10.0 秒，TPPCM 48.7 → 13.0，NRM 222.8 → 10.4，2PL（J = 10）12.2 → 4.9。
-- **亂數**：`cond_gibbs(rng = "stream")` 成為預設，PG 與 probit 擴充變數多緒抽，結果和執行緒數無關。`rng = "r"` 用 R 的亂數，單緒。
-- **修正**：`X %*% b` 與 `inprod()` 以前把所有列加總成一個數，平均是錯的。
-- **聯合 CM 步**：同一題的斜率與截距走一步聯合牛頓。NRM 的 ML 從 5.9 秒降到 1.1 秒（N = 1000，J = 8），和 TPPCM 同速。
-- **非對稱 Laplace**：`asymmetric_laplace()` 的概似在 Gibbs 用常態混合（Kozumi 與 Kobayashi，2011），平均的區塊是共軛的。ECM 會警告：密度有折點，積分不準。
-- **測過的 RT 與其他模型**（`tests/testthat/test-rt.R`）：聯合 RT-IRT（null、latreg、cross）、testlet、條件相依、右設限、MNLFA、rank-1 TPPCM、LNIRT。右設限寫成 `one ~ bernoulli(probit = (mu - lim) / s)`，rank-1 寫成 `disc = al[item] * g[1:L]`。
-- **多變量常態抽樣**：`mvn_draw` 改用 libjaba 的 `rmvn_prec`，一次呼叫抽所有單位，抽樣和舊版相同，CFA 的 Gibbs 快 4.6 倍。
+各版本新增與修正的內容見 [NEWS.md](NEWS.md)。
 
 ## 授權
 

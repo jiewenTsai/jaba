@@ -14,16 +14,16 @@ cond_draw_pg(size, eta)
 
 \item{var}{Name of a block.}
 
-\item{values}{Values to evaluate at (a list like `ctx$values`).}
+\item{values}{Values to evaluate at (a list like \code{ctx$values}).}
 
-\item{size, eta}{The parameters of the Pólya–Gamma distribution (`size` is
-1 for a Bernoulli row, `eta` its linear predictor).}
+\item{size, eta}{The parameters of the Pólya–Gamma distribution (\code{size} is
+1 for a Bernoulli row, \code{eta} its linear predictor).}
 }
 \value{
 A numeric vector.
 }
 \description{
-`cond_log_conditional()` gives, for every element of a block, the log of
+\code{cond_log_conditional()} gives, for every element of a block, the log of
 its full conditional density up to a constant: the log prior plus the log
 likelihood of the rows that read the element (no augmentation variables).
 It is what a Metropolis–Hastings step needs. For a block whose rows read
@@ -31,5 +31,5 @@ several elements at once (the step parameters of an item) the values are
 per unit (item).
 }
 \details{
-`cond_draw_pg()` draws Pólya–Gamma variables `PG(size, eta)`.
+\code{cond_draw_pg()} draws Pólya–Gamma variables \code{PG(size, eta)}.
 }
