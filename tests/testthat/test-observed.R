@@ -27,10 +27,10 @@ test_that("out-of-support observed data stop with a message", {
 })
 
 test_that("truncation mass stays accurate far in either tail", {
-  entry <- jaba.cond:::dist_entry("dnorm")
+  entry <- jaba:::dist_entry("dnorm")
   a <- list(mean = 0, sd = 1)
   for (b in list(list(lower = 40, upper = 41), list(lower = -41, upper = -40), list(lower = -1, upper = 2))) {
-    got <- jaba.cond:::log_trunc_mass(entry, b, a)
+    got <- jaba:::log_trunc_mass(entry, b, a)
     ref <- if (b$lower > 0) {
       lu <- pnorm(b$lower, lower.tail = FALSE, log.p = TRUE)
       lu + log(-expm1(pnorm(b$upper, lower.tail = FALSE, log.p = TRUE) - lu))

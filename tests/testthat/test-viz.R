@@ -34,9 +34,9 @@ test_that("a block without a closed form is marked", {
   })
   cm <- cond_model(m, d)
   plan <- cond_plan(cm)
-  gd <- jaba.cond:::model_graph_data(cm, "plan")
+  gd <- jaba:::model_graph_data(cm, "plan")
   i <- match("a", gd$nodes$id)
   expect_identical(gd$nodes$role[i], plan$a$update)
-  open <- !plan$a$update %in% jaba.cond:::viz_closed_updates
+  open <- !plan$a$update %in% jaba:::viz_closed_updates
   expect_identical(gd$nodes$fill[i], if (open) "#FFF5F5" else "#E6FFFA")
 })

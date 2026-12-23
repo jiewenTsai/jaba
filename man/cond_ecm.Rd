@@ -161,7 +161,7 @@ per number: the unit-by-node weights, the unit-by-node-by-dimension node
 array, and the row-by-node log likelihood of the largest child. If the sum
 exceeds half of the physical memory (macOS `hw.memsize`, Linux `MemTotal`),
 `cond_ecm()` stops with a message instead of exhausting memory.
-`options(jaba.cond.memory_limit_gb = )` sets another limit in GB; `Inf`
+`options(jaba.memory_limit_gb = )` sets another limit in GB; `Inf`
 turns the check off.
 }
 \section{Graphs and rules}{

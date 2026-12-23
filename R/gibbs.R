@@ -151,7 +151,7 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = NULL) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
     if (!requireNamespace("jaba.code", quietly = TRUE)) {
-      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+      stop("jaba: install 'jaba.code' to run message graphs or rules", call. = FALSE)
     }
     # 沒改過的圖配內建的 "gibbs" 規則：就是套件引擎做的事，交給引擎（所有設定都適用）
     g <- jaba.code::code_graph_engine(cm, "gibbs")
@@ -169,7 +169,7 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
 # cond_gibbs() 與 cond_fit() 共用的迴圈。custom：使用者的步驟（R/fit.R），callbacks：回呼。
 # 兩者都沒有時不建 ctx，和原本的迴圈完全相同
 gibbs_run <- function(cm, plan, n_iter, n_burn, init, monitor, rng, mh, moves, custom = list(), callbacks = list()) {
-  old <- options(jaba.cond.rng = rng)
+  old <- options(jaba.rng = rng)
   on.exit(options(old), add = TRUE)
   init <- if (is.null(init)) enforce_fixed(cm, cm$values) else if (identical(init, cm$values)) enforce_fixed(cm, init) else grid_init(cm, init)
   own <- own_blocks(plan, custom)
@@ -358,7 +358,7 @@ own_blocks <- function(plan, custom = list()) {
 # weight：每列權重（ECM 是節點的事後權重）
 child_gamma_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
-  if (is.null(child$elem)) stop("jaba.cond: precision/variance block does not support multi-element rows", call. = FALSE)
+  if (is.null(child$elem)) stop("jaba: precision/variance block does not support multi-element rows", call. = FALSE)
   fam <- cm$families[[child$decl]]
   rows <- !is.na(child$elem)
   w <- rep_len(weight, length(rows))[rows]
@@ -423,7 +423,7 @@ augment <- function(cm, plan, values) {
   out <- lapply(decls, \(k) {
     fam <- cm$families[[k]]
     eta <- eval_decl(cm, k, fam$eta, values)
-    stream <- identical(getOption("jaba.cond.rng"), "stream")
+    stream <- identical(getOption("jaba.rng"), "stream")
     if (fam$type == "logit") {
       size <- rep_len(eval_decl(cm, k, fam$size, values), length(eta))
       if (stream) return(.draw_aug_stream(0L, dbl(size), eta, stream_seed(), stream_seed()))

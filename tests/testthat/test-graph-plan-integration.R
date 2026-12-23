@@ -1,4 +1,4 @@
-# Step 3: jaba.cond <-> jaba.ir 0.6.0 統一計算圖計畫與雙射原語整合測試
+# Step 3: jaba <-> jaba.ir 0.6.0 統一計算圖計畫與雙射原語整合測試
 
 test_that("standard planning, CML, bifactor, and NRM ECM run with zero jitter_values() probing", {
   # 1. 2PL + precision/variance conjugate blocks + Laplace lasso block
@@ -25,7 +25,7 @@ test_that("standard planning, CML, bifactor, and NRM ECM run with zero jitter_va
   cm_conj <- cond_model(m_conj, dat_conj)
   expect_s3_class(cm_conj$graph_plan, "jaba_ir_graph_plan")
 
-  orig_jitter <- jaba.cond:::jitter_values
+  orig_jitter <- jaba:::jitter_values
   local({
     testthat::local_mocked_bindings(
       jitter_values = function(...) {
@@ -41,7 +41,7 @@ test_that("standard planning, CML, bifactor, and NRM ECM run with zero jitter_va
         }
         orig_jitter(...)
       },
-      .package = "jaba.cond"
+      .package = "jaba"
     )
     pl <- cond_plan(cm_conj)
     expect_equal(pl$b$update, "normal")
@@ -118,8 +118,8 @@ test_that("constraint bijections delegate cleanly to jaba.ir 0.6.0", {
   }
 })
 
-test_that("3-backend ML parity holds across jaba.cond, jaba, and jaba.torch on jaba.ir 0.6.0", {
-  skip_if_not_installed("jaba")
+test_that("3-backend ML parity holds across jaba, jaba.rtmb, and jaba.torch on jaba.ir 0.6.0", {
+  skip_if_not_installed("jaba.rtmb")
   skip_if_not_installed("jaba.torch")
   set.seed(101)
   N <- 40L
@@ -136,11 +136,11 @@ test_that("3-backend ML parity holds across jaba.cond, jaba, and jaba.torch on j
     y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
   })
   f_cond <- cond_ecm(cond_model(m, dat), prior = "ml", n_nodes = 21)
-  f_rtmb <- jaba::jaba(m, data = dat, method = "ml", silent = TRUE)
+  f_rtmb <- jaba.rtmb::jaba(m, data = dat, method = "ml", silent = TRUE)
   # jaba.torch 的 ML 入口是 jaba_fit(method = "mml")，回傳 lumos_fit，估計值在 $par（torch tensor）
   f_torch <- jaba.torch::jaba_fit(m, data = dat, method = "mml", se = FALSE, checks = FALSE)
   b_cond <- as.numeric(f_cond$values$b)
-  b_rtmb <- as.numeric(jaba::jaba_values(f_rtmb)$b)
+  b_rtmb <- as.numeric(jaba.rtmb::jaba_values(f_rtmb)$b)
   b_torch <- as.numeric(f_torch$par$b$cpu())
   expect_lt(max(abs(b_cond - b_rtmb)), 5e-4)
   expect_lt(max(abs(b_cond - b_torch)), 5e-4)
@@ -182,7 +182,7 @@ test_that("ordered() unconstrained bijection gives finite SE and exact EM-identi
   setup <- fit_tight$setup
   setup$stack_cache <- new.env(parent = emptyenv())
   setup$stack_init <- fit_tight$values
-  mf <- jaba.cond:::marginal_frame(cm, setup, plan[setup$params], fit_tight$values, with_jacobian = TRUE)
+  mf <- jaba:::marginal_frame(cm, setup, plan[setup$params], fit_tight$values, with_jacobian = TRUE)
   g_em <- mf$grad(mf$u0, h = 1e-5)
   eps <- 1e-5
   g_fd <- vapply(seq_len(mf$p), \(i) {
@@ -193,7 +193,7 @@ test_that("ordered() unconstrained bijection gives finite SE and exact EM-identi
 })
 
 test_that("collapse_patterns, is_prob_identity, is_mvn_affine, and is_mvn_mean_affine use zero jitter_values()", {
-  orig_jitter <- jaba.cond:::jitter_values
+  orig_jitter <- jaba:::jitter_values
   local({
     testthat::local_mocked_bindings(
       jitter_values = function(...) {
@@ -208,7 +208,7 @@ test_that("collapse_patterns, is_prob_identity, is_mvn_affine, and is_mvn_mean_a
         }
         orig_jitter(...)
       },
-      .package = "jaba.cond"
+      .package = "jaba"
     )
 
     # 1. collapse_patterns on Rasch

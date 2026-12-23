@@ -1,7 +1,7 @@
-Package: jaba.cond
+Package: jaba
 Title: Conditional Updates (Gibbs and ECM) Planned from the jaba.ir Graph
-Version: 0.4.0
-Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre"))
+Version: 0.10.0
+Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
 Description: Reads the intermediate representation of a 'jaba.ir' model and
     plans how each block of parameters is updated: exact normal draws through
     Polya-Gamma (logit) or Albert-Chib (probit) augmentation, normal

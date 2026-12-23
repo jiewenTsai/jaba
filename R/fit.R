@@ -55,13 +55,13 @@
 #' @export
 cond_setup <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), ...) {
   method <- match.arg(method)
-  if (!inherits(cm, "jaba_cond")) stop("jaba.cond: `cm` must come from cond_model()", call. = FALSE)
+  if (!inherits(cm, "jaba_cond")) stop("jaba: `cm` must come from cond_model()", call. = FALSE)
   options <- list(...)
   engine <- if (method == "gibbs") cond_gibbs else cond_ecm
   allowed <- setdiff(names(formals(engine)), c("cm", "plan", "n_iter", "n_burn", "max_iter"))
   bad <- setdiff(names(options), allowed)
   if (length(bad) > 0 || (length(options) > 0 && is.null(names(options)))) {
-    stop(sprintf("jaba.cond: unknown setting for method \"%s\": %s (available: %s)", method,
+    stop(sprintf("jaba: unknown setting for method \"%s\": %s (available: %s)", method,
       paste(if (length(bad) > 0) bad else "<unnamed>", collapse = ", "), paste(allowed, collapse = ", ")), call. = FALSE)
   }
   structure(list(cm = cm, plan = plan, method = method, options = options, custom = list()), class = "jaba_cond_setup")
@@ -108,11 +108,11 @@ cond_setup <- function(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), ...
 #' @export
 set_step <- function(object, name, run, replaces = name, about = "your own step") {
   check_setup(object)
-  if (!is.function(run) || length(formals(run)) < 1) stop("jaba.cond: `run` must be a function of `ctx`", call. = FALSE)
-  if (!is.character(name) || length(name) != 1) stop("jaba.cond: `name` must be one string", call. = FALSE)
+  if (!is.function(run) || length(formals(run)) < 1) stop("jaba: `run` must be a function of `ctx`", call. = FALSE)
+  if (!is.character(name) || length(name) != 1) stop("jaba: `name` must be one string", call. = FALSE)
   bad <- setdiff(replaces, names(object$plan))
   if (length(bad) > 0) {
-    stop(sprintf("jaba.cond: no block named %s; the blocks are: %s", paste(bad, collapse = ", "),
+    stop(sprintf("jaba: no block named %s; the blocks are: %s", paste(bad, collapse = ", "),
       paste(names(object$plan), collapse = ", ")), call. = FALSE)
   }
   object$custom[[name]] <- list(name = name, run = run, replaces = as.character(replaces), about = about)
@@ -126,7 +126,7 @@ add_step <- function(object, name, run, about = "your own step") {
 }
 
 check_setup <- function(object) {
-  if (!inherits(object, "jaba_cond_setup")) stop("jaba.cond: `object` must come from cond_setup()", call. = FALSE)
+  if (!inherits(object, "jaba_cond_setup")) stop("jaba: `object` must come from cond_setup()", call. = FALSE)
 }
 
 #' Run the steps of a setup
@@ -161,13 +161,13 @@ check_setup <- function(object) {
 #' @export
 cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
   if (inherits(object, "jaba_cond_messages")) {
-    stop("jaba.cond: a graph needs rules to be run: cond_fit(cond_rules(g, \"gibbs\")), or \"em\", \"ecm\"", call. = FALSE)
+    stop("jaba: a graph needs rules to be run: cond_fit(cond_rules(g, \"gibbs\")), or \"em\", \"ecm\"", call. = FALSE)
   }
   if (inherits(object, "jaba_cond_rules")) {
     if (!requireNamespace("jaba.code", quietly = TRUE)) {
-      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+      stop("jaba: install 'jaba.code' to run message graphs or rules", call. = FALSE)
     }
-    if (length(callbacks) > 0) stop("jaba.cond: callbacks are not available for rules; the program is in `fit$code`", call. = FALSE)
+    if (length(callbacks) > 0) stop("jaba: callbacks are not available for rules; the program is in `fit$code`", call. = FALSE)
     kind <- jaba.code::code_rules_kind(object)
     if (!is.null(jaba.code::code_graph_engine(object, if (kind == "sampler") "gibbs" else "ecm"))) {
       if (kind == "sampler") return(cond_gibbs(object, n_iter = n_iter %||% 2000, n_burn = n_burn %||% 1000))
@@ -178,13 +178,13 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
   check_setup(object)
   if (inherits(callbacks, "jaba_cond_callback")) callbacks <- list(callbacks)
   if (!all(vapply(callbacks, inherits, logical(1), "jaba_cond_callback"))) {
-    stop("jaba.cond: `callbacks` must come from cond_callback()", call. = FALSE)
+    stop("jaba: `callbacks` must come from cond_callback()", call. = FALSE)
   }
   cm <- object$cm
   o <- object$options
   if (object$method == "gibbs" && isTRUE(o$collapse)) {
     if (length(object$custom) > 0 || length(callbacks) > 0) {
-      stop("jaba.cond: steps and callbacks are not available with collapse = TRUE", call. = FALSE)
+      stop("jaba: steps and callbacks are not available with collapse = TRUE", call. = FALSE)
     }
     return(gibbs_grid(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$monitor, o$n_nodes,
       n_weights = o$n_weights, init = o$init))
@@ -230,7 +230,7 @@ cond_callback <- function(name = "callback", on_fit_begin = NULL, on_iter_begin 
     on_step_end = on_step_end, on_iter_end = on_iter_end, on_fit_end = on_fit_end)
   for (h in names(hooks)) {
     if (!is.null(hooks[[h]]) && (!is.function(hooks[[h]]) || length(formals(hooks[[h]])) < 1)) {
-      stop(sprintf("jaba.cond: `%s` must be a function of `ctx`", h), call. = FALSE)
+      stop(sprintf("jaba: `%s` must be a function of `ctx`", h), call. = FALSE)
     }
   }
   structure(c(list(name = name), hooks), class = "jaba_cond_callback")
@@ -285,7 +285,7 @@ new_ctx <- function(cm, plan, method, callbacks = list()) {
 
 #' @export
 print.jaba_cond_ctx <- function(x, ...) {
-  cat(sprintf("jaba.cond context (%s), iteration %d", x$method, x$iter))
+  cat(sprintf("jaba context (%s), iteration %d", x$method, x$iter))
   if (!is.null(x$step)) cat(sprintf(", step %s", x$step))
   shown <- setdiff(sort(ls(x)), c("callbacks", "records", "log"))
   cat(sprintf("\n  fields: %s\n  functions: log(name, value)\n", paste(shown, collapse = ", ")))
@@ -321,7 +321,7 @@ ctx_records <- function(ctx) {
 # 寫錯的步驟常讓參數一路發散，放著不管的話後面的抽樣會停不下來
 check_values <- function(cm, before, after, where) {
   if (identical(before, after)) return(after)
-  fail <- function(msg) stop(sprintf("jaba.cond: after `%s`, %s", where, msg), call. = FALSE)
+  fail <- function(msg) stop(sprintf("jaba: after `%s`, %s", where, msg), call. = FALSE)
   if (!is.list(after) || !identical(names(before), names(after))) fail("ctx$values no longer has the variables of the model")
   for (v in names(before)) {
     if (identical(before[[v]], after[[v]])) next
@@ -398,7 +398,7 @@ cond_steps <- function(object) {
 #' @export
 print.jaba_cond_setup <- function(x, ...) {
   tab <- cond_steps(x)
-  cat(sprintf("jaba.cond setup: %s, %d steps%s\n",
+  cat(sprintf("jaba setup: %s, %d steps%s\n",
     if (x$method == "gibbs") "one Gibbs sweep" else "one ECM pass", nrow(tab),
     if (length(x$custom) > 0) sprintf(" (%d of your own)", length(x$custom)) else ""))
   for (i in seq_len(nrow(tab))) {
@@ -468,9 +468,9 @@ step_about <- function(method, update) {
 #' @export
 cond_log_conditional <- function(ctx, var, values = ctx$values) {
   b <- ctx$plan[[var]]
-  if (is.null(b)) stop(sprintf("jaba.cond: no block named %s", var), call. = FALSE)
+  if (is.null(b)) stop(sprintf("jaba: no block named %s", var), call. = FALSE)
   if (!b$update %in% c("mh", "normal", "lasso", "gamma", "invgamma", "beta") || length(b$mvn_children) > 0) {
-    stop(sprintf("jaba.cond: cond_log_conditional() is not available for the %s block `%s`", b$update, var), call. = FALSE)
+    stop(sprintf("jaba: cond_log_conditional() is not available for the %s block `%s`", b$update, var), call. = FALSE)
   }
   if (!is.null(b$unit)) unit_logtarget(ctx$cm, b, values) else block_logtarget(ctx$cm, b, values)
 }
@@ -481,7 +481,7 @@ cond_log_conditional <- function(ctx, var, values = ctx$values) {
 #' @export
 cond_draw_pg <- function(size, eta) {
   if (!all(is.finite(eta)) || !all(is.finite(size)) || any(size <= 0)) {
-    stop("jaba.cond: cond_draw_pg() needs finite `eta` and positive `size`", call. = FALSE)
+    stop("jaba: cond_draw_pg() needs finite `eta` and positive `size`", call. = FALSE)
   }
   as.vector(.draw_pg(rep_len(as.numeric(size), length(eta)), as.numeric(eta)))
 }

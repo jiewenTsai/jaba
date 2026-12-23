@@ -3,7 +3,7 @@
 # 這個腳本印一列：案例、秒數、R 堆積的最大用量（MB，gc 的 max used）、迭代或抽樣次數、目標值
 args <- commandArgs(TRUE)
 case <- args[1]
-suppressPackageStartupMessages(library(jaba.cond))
+suppressPackageStartupMessages(library(jaba))
 source(file.path(args[2], "tests", "testthat", "helper-models.R"))
 
 run <- function(expr) {

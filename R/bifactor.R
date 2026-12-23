@@ -44,7 +44,7 @@ bifactor_shape <- function(cm, plan, latent) {
 }
 
 bifactor_setup <- function(cm, plan, bf, setup, n_nodes) {
-  if (identical(n_nodes, "stroud7")) stop("jaba.cond: n_nodes = \"stroud7\" is not available for bifactor models", call. = FALSE)
+  if (identical(n_nodes, "stroud7")) stop("jaba: n_nodes = \"stroud7\" is not available for bifactor models", call. = FALSE)
   gh <- gauss_hermite(n_nodes %||% 21)
   Q <- length(gh$nodes)
   n_units <- length(bf$person)

@@ -106,7 +106,7 @@ rdirichlet_safe <- function(alpha) {
 # 每一列從對數權重（n × K）抽一個類別 1..K（整列 -Inf 或非有限時安全報錯，不靜默塞入 NA）
 draw_rows_cat <- function(logw) {
   top <- apply(logw, 1, max)
-  if (any(!is.finite(top))) stop("jaba.cond: discrete conditional probabilities are all zero (-Inf) or NaN", call. = FALSE)
+  if (any(!is.finite(top))) stop("jaba: discrete conditional probabilities are all zero (-Inf) or NaN", call. = FALSE)
   logw <- logw - top
   p <- exp(logw)
   cum <- p
@@ -180,7 +180,7 @@ dirichlet_children <- function(cm, v) {
   decls <- sort(unique(ir$row_decl[var_reads(cm, v)$row]))
   decls <- setdiff(decls, which(vapply(ir$decls, \(d) d$target == v, logical(1))))
   fail <- function() {
-    stop(sprintf("jaba.cond: `%s` has a dirichlet prior; every declaration that reads it must be categorical(%s)", v, v),
+    stop(sprintf("jaba: `%s` has a dirichlet prior; every declaration that reads it must be categorical(%s)", v, v),
       call. = FALSE)
   }
   lapply(decls, \(k) {
@@ -313,7 +313,7 @@ dirichlet_draw <- function(cm, b, values) {
 # Beta 區塊的成功與失敗次數，依元素加總
 child_beta_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
-  if (is.null(child$elem)) stop(sprintf("jaba.cond: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
+  if (is.null(child$elem)) stop(sprintf("jaba: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
   fam <- cm$families[[child$decl]]
   rows <- !is.na(child$elem)
   w <- rep_len(weight, length(rows))[rows]
@@ -431,13 +431,13 @@ plan_discrete_joint <- function(cm, v, prior_decl) {
   children <- lapply(setdiff(sort(unique(decl)), prior_decl), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba.cond: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]
     units <- tapply(unit_of[sub$elem], sub$row, \(u) if (length(unique(u)) == 1) u[1] else NA_integer_)
     if (anyNA(units)) {
-      stop(sprintf("jaba.cond: a row of `%s` reads elements of `%s` from different rows (persons)", d$target, v),
+      stop(sprintf("jaba: a row of `%s` reads elements of `%s` from different rows (persons)", d$target, v),
         call. = FALSE)
     }
     unit <- rep(NA_integer_, d$n_rows)

@@ -14,32 +14,32 @@
 # 所以 b[item] + c[step]（RSM）、設計矩陣乘權重（LLTM）都可以。哪幾列是同一題由 delta 的值分組。
 
 cml_setup <- function(cm, latent, any_slope = FALSE) {
-  if (!latent %in% cm$est_vars) stop(sprintf("jaba.cond: cml = `%s` is not an estimated variable", latent), call. = FALSE)
+  if (!latent %in% cm$est_vars) stop(sprintf("jaba: cml = `%s` is not an estimated variable", latent), call. = FALSE)
   decls <- cm$ir$decls
   reads <- lapply(decls, \(d) unique(unlist(lapply(jaba.ir::ir_dist_args(d), all.vars))))
   readers <- which(vapply(seq_along(decls), \(k) decls[[k]]$type == "stoch" && latent %in% reads[[k]], logical(1)))
   if (length(readers) != 1 || decls[[readers]]$target %in% cm$est_vars) {
-    stop(sprintf("jaba.cond: CML needs `%s` to be read by exactly one observed declaration", latent), call. = FALSE)
+    stop(sprintf("jaba: CML needs `%s` to be read by exactly one observed declaration", latent), call. = FALSE)
   }
   k <- readers
   d <- decls[[k]]
   rt <- jaba.ir::ir_rasch_trait(cm$ir, k, latent, any_slope = any_slope, est_vars = cm$est_vars, templates = list())
   if (!rt$ok) {
     if (identical(rt$reason, "non-unit disc")) {
-      stop("jaba.cond: CML needs the Rasch family; remove disc (the slope must be 1)", call. = FALSE)
+      stop("jaba: CML needs the Rasch family; remove disc (the slope must be 1)", call. = FALSE)
     }
     if (identical(rt$reason, "unsupported distribution")) {
-      stop("jaba.cond: CML is available for partial_credit() without disc and bernoulli(logit = )", call. = FALSE)
+      stop("jaba: CML is available for partial_credit() without disc and bernoulli(logit = )", call. = FALSE)
     }
     if (!any_slope || !all(expr_call_heads(jaba.ir::ir_dist_args(d)$eta %||% jaba.ir::ir_dist_args(d)$prob) %in% std_ast_funs)) {
-      stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
+      stop(sprintf("jaba: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
     }
   }
   pred <- rt$pred
   cut <- rt$cut
   unit_slope <- rt$ok && is.numeric(rt$c1) && length(rt$c1) == 1L && isTRUE(abs(rt$c1 - 1) < 1e-12)
   if (!unit_slope) {
-    stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
+    stop(sprintf("jaba: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
   }
   # 符號層已證明 pred = c0 + 1 * latent[idx] 且 cut 不讀 latent：直接在 cm$values 取每列對應的人編號（零 jitter_values）
   v0 <- cm$values
@@ -48,7 +48,7 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   v1[[latent]][] <- seq_along(v1[[latent]])
   person <- eval_decl(cm, k, pred, v1) - eval_decl(cm, k, pred, v0)
   ok <- all(is.finite(person)) && all(abs(person - round(person)) < 1e-8) && all(round(person) >= 1)
-  if (!ok) stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
+  if (!ok) stop(sprintf("jaba: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
   person <- as.integer(round(person))
 
   # theta 與只服務它的超參數不估計
@@ -62,12 +62,12 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
     excluded <- c(excluded, add)
   }
   item_vars <- setdiff(intersect(unique(c(all.vars(pred), all.vars(cut))), cm$est_vars), excluded)
-  if (length(item_vars) == 0) stop("jaba.cond: CML found no item parameters", call. = FALSE)
+  if (length(item_vars) == 0) stop("jaba: CML found no item parameters", call. = FALSE)
   for (v in item_vars) {
-    if (v %in% names(cm$ordered)) stop(sprintf("jaba.cond: ordered() on `%s` is not supported with CML", v), call. = FALSE)
+    if (v %in% names(cm$ordered)) stop(sprintf("jaba: ordered() on `%s` is not supported with CML", v), call. = FALSE)
     kp <- which(vapply(decls, \(dd) dd$target == v && dd$type == "stoch", logical(1)))[1]
     if (!is.na(kp) && decls[[kp]]$dist %in% c("dcat", "dcatlogit", "dbern", "dbin", "dpois", "ddirch", mat_dists)) {
-      stop(sprintf("jaba.cond: CML item parameter `%s` cannot have a %s prior", v, decls[[kp]]$dist), call. = FALSE)
+      stop(sprintf("jaba: CML item parameter `%s` cannot have a %s prior", v, decls[[kp]]$dist), call. = FALSE)
     }
   }
   supports <- lapply(item_vars, \(v) var_support(cm, v))
@@ -106,7 +106,7 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   x <- decl_target(cm, k, cm$values)
   score <- if (d$dist == "dpcm") x - 1 else x
   if (anyDuplicated((person * (J + 1) + item)[!is.na(score)])) {
-    stop("jaba.cond: CML needs at most one response per person and item", call. = FALSE)
+    stop("jaba: CML needs at most one response per person and item", call. = FALSE)
   }
   N <- length(cm$values[[latent]])
   X <- matrix(NA_real_, N, J)
@@ -201,7 +201,7 @@ cml_mode <- function(cm, plan, prior, init, max_iter) {
   b <- plan$.cml
   hyper <- setdiff(cm$est_vars, c(cm$cml$excluded, cm$cml$item_vars))
   if (prior == "map" && length(hyper) > 0) {
-    stop(sprintf("jaba.cond: cond_ecm() with cml cannot estimate the hyperparameter `%s`; use cond_gibbs()", hyper[1]), call. = FALSE)
+    stop(sprintf("jaba: cond_ecm() with cml cannot estimate the hyperparameter `%s`; use cond_gibbs()", hyper[1]), call. = FALSE)
   }
   init <- if (identical(init, cm$values)) enforce_fixed(cm, init) else grid_init(cm, init)
   pack <- function(values) unlist(lapply(b$vars, \(v) to_free(values[[v]][b$free[[v]]], b$support[[v]])))
@@ -409,7 +409,7 @@ num_grad <- function(f, u, h = 1e-5) {
 #' @export
 print.jaba_cond_cml <- function(x, ...) {
   what <- if (x$prior == "ml") "conditional ML" else "posterior mode (conditional likelihood x prior)"
-  cat(sprintf("jaba.cond %s: converged = %s, objective = %.6f, max |gradient| = %.1e\n",
+  cat(sprintf("jaba %s: converged = %s, objective = %.6f, max |gradient| = %.1e\n",
     what, x$converged, x$objective, x$gradient))
   cat(sprintf("%d items, %d steps per item, %d response patterns\n", x$cm$cml$J, x$cm$cml$L, length(x$cm$cml$patterns)))
   invisible(x)

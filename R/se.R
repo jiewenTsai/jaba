@@ -31,7 +31,7 @@
 #' @export
 cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   method <- match.arg(method)
-  if (!inherits(fit, "jaba_cond_ecm")) stop("jaba.cond: cond_se() needs a cond_ecm() fit", call. = FALSE)
+  if (!inherits(fit, "jaba_cond_ecm")) stop("jaba: cond_se() needs a cond_ecm() fit", call. = FALSE)
   # 壓縮過的 fit 用組型算目標函數（值相同，快很多）
   cm <- fit$collapse$cm %||% fit$cm
   setup <- fit$collapse$setup %||% fit$setup
@@ -41,14 +41,14 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
     setup <- fit$setup
   }
   blocks <- fit$plan[setup$params]
-  if (method == "xpd" && fit$prior != "ml") stop("jaba.cond: method = \"xpd\" needs prior = \"ml\"", call. = FALSE)
+  if (method == "xpd" && fit$prior != "ml") stop("jaba: method = \"xpd\" needs prior = \"ml\"", call. = FALSE)
   if (method == "xpd" && is.null(setup$latent) && !isTRUE(setup$joint)) {
-    stop("jaba.cond: method = \"xpd\" needs a quadrature or enumerated variable (per-unit scores)", call. = FALSE)
+    stop("jaba: method = \"xpd\" needs a quadrature or enumerated variable (per-unit scores)", call. = FALSE)
   }
   if (method == "xpd" && length(setup$other_decls) > 0) {
     other_vars <- unique(unlist(lapply(cm$ir$decls[setup$other_decls], \(d) unlist(lapply(jaba.ir::ir_dist_args(d), all.vars)))))
     if (any(other_vars %in% setup$params)) {
-      stop("jaba.cond: method = \"xpd\" needs every declaration with parameters to belong to units of the integrated variable; use method = \"hessian\"",
+      stop("jaba: method = \"xpd\" needs every declaration with parameters to belong to units of the integrated variable; use method = \"hessian\"",
         call. = FALSE)
     }
   }
@@ -116,17 +116,17 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   }
   # 目標函數完全不依賴的元素（例如被 mk = 1 遮掉的負荷）：資訊為 0，不可識別，標準誤 NA
   if (any(!is.finite(info))) {
-    warning("jaba.cond: the objective is not finite near the estimate; standard errors of those elements are NA", call. = FALSE)
+    warning("jaba: the objective is not finite near the estimate; standard errors of those elements are NA", call. = FALSE)
   }
   flat <- apply(abs(info), 1, max, na.rm = TRUE) <= 1e-8 * max(abs(info), na.rm = TRUE) | apply(!is.finite(info), 1, any)
   vcov_free <- matrix(NA_real_, p, p)
   inv <- tryCatch(solve(info[!flat, !flat, drop = FALSE]), error = function(e) NULL)
   if (is.null(inv)) {
-    warning("jaba.cond: the information matrix is singular; standard errors are NA", call. = FALSE)
+    warning("jaba: the information matrix is singular; standard errors are NA", call. = FALSE)
   } else {
     sub_info <- info[!flat, !flat, drop = FALSE]
     if (nrow(sub_info) > 0 && any(eigen((sub_info + t(sub_info)) / 2, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
-      warning("jaba.cond: the information matrix is not positive definite (the fit may not be at a mode); non-positive variances get NA",
+      warning("jaba: the information matrix is not positive definite (the fit may not be at a mode); non-positive variances get NA",
         call. = FALSE)
     }
     vcov_free[!flat, !flat] <- inv
@@ -187,7 +187,7 @@ unit_log_marginal <- function(cm, setup, values) {
 
 #' @export
 print.jaba_cond_se <- function(x, ...) {
-  cat(sprintf("jaba.cond standard errors (%s, %d objective evaluations)\n", x$method, x$n_eval))
+  cat(sprintf("jaba standard errors (%s, %d objective evaluations)\n", x$method, x$n_eval))
   out <- data.frame(estimate = x$estimate, se = x$se_vector)
   print(utils::head(out, 30), digits = 5)
   if (nrow(out) > 30) cat(sprintf("... %d more\n", nrow(out) - 30))

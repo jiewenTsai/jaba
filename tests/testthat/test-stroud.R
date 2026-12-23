@@ -2,7 +2,7 @@
 
 test_that("stroud7() integrates Gaussian moments up to degree 7 exactly", {
   for (d in 3:5) {
-    r <- jaba.cond:::stroud7(d)
+    r <- jaba:::stroud7(d)
     x <- r$nodes
     w <- r$weights
     expect_equal(sum(w), 1, tolerance = 1e-12)
@@ -14,8 +14,8 @@ test_that("stroud7() integrates Gaussian moments up to degree 7 exactly", {
     expect_equal(sum(w * x[, 1]^2 * x[, 2]^2 * x[, 3]^2), 1, tolerance = 1e-10)
     expect_equal(sum(w * x[, 1]^3 * x[, 2]), 0, tolerance = 1e-12)
   }
-  expect_equal(nrow(jaba.cond:::stroud7(3)$nodes), 27L)
-  expect_error(jaba.cond:::stroud7(2), "3- to 6-dimensional")
+  expect_equal(nrow(jaba:::stroud7(3)$nodes), 27L)
+  expect_error(jaba:::stroud7(2), "3- to 6-dimensional")
 })
 
 test_that("3-D 2PL: Stroud 7 ECM is close to a dense product grid", {

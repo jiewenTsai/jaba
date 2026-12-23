@@ -46,12 +46,12 @@ test_that("fixed elements get NA and MAP uses the log posterior", {
   # 引擎 B：optimHess（梯度差分）在同一個目標函數上的共變數
   setup <- map$setup
   blocks <- map$plan[setup$params]
-  u <- jaba.cond:::ecm_pack(blocks, map$values)
-  free <- is.finite(u) & unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, jaba.cond:::block_n_free(b)) else b$free))
+  u <- jaba:::ecm_pack(blocks, map$values)
+  free <- is.finite(u) & unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, jaba:::block_n_free(b)) else b$free))
   f <- function(v) {
     w <- u
     w[free] <- v
-    jaba.cond:::ecm_objective(map$cm, setup, jaba.cond:::ecm_unpack(blocks, w, map$values))$value
+    jaba:::ecm_objective(map$cm, setup, jaba:::ecm_unpack(blocks, w, map$values))$value
   }
   H <- stats::optimHess(u[free], f)
   expect_lt(max(abs(solve(-H) - s_map$vcov_free) / sqrt(outer(diag(solve(-H)), diag(solve(-H))))), 1e-3)

@@ -6,7 +6,7 @@
 #   節點陣列   單位 × Q × D（node_values()、適應式格點、node_stack() 都是這個大小）
 #   列 × 節點  最大的子宣告的 列 × Q（eval_decl_nodes()、對數概似）
 # R 計算時還有暫存的複本，所以這是下限；門檻因此只取實體記憶體的一半。
-# 選項 jaba.cond.memory_limit_gb 改門檻（GB），Inf 關掉檢查。
+# 選項 jaba.memory_limit_gb 改門檻（GB），Inf 關掉檢查。
 
 # 實體記憶體（GB）：macOS 用 sysctl hw.memsize，Linux 用 /proc/meminfo 的 MemTotal。
 # 讀不到時 NA（不檢查）。結果存起來，只讀一次
@@ -32,10 +32,10 @@ physical_memory_gb <- function() {
 
 # 門檻（GB）：選項優先，否則實體記憶體的一半；都沒有時 Inf
 memory_limit_gb <- function(physical = physical_memory_gb()) {
-  opt <- getOption("jaba.cond.memory_limit_gb")
+  opt <- getOption("jaba.memory_limit_gb")
   if (!is.null(opt)) {
     if (!is.numeric(opt) || length(opt) != 1 || is.na(opt) || opt <= 0) {
-      stop("jaba.cond: options(jaba.cond.memory_limit_gb = ) must be one positive number (Inf turns the check off)",
+      stop("jaba: options(jaba.memory_limit_gb = ) must be one positive number (Inf turns the check off)",
         call. = FALSE)
     }
     return(as.numeric(opt))
@@ -64,14 +64,14 @@ ecm_memory_check <- function(cm, n_units, Q, D, decls = integer()) {
     weights = sprintf("the unit-by-node weights, %s units x %s nodes", fmt_n(n_units), fmt_n(Q)),
     node_array = sprintf("the node array, %s units x %s nodes x %d dimensions", fmt_n(n_units), fmt_n(Q), D),
     rows_by_nodes = sprintf("the row-by-node log-likelihood, %s rows x %s nodes", fmt_n(rows), fmt_n(Q)))
-  src <- if (!is.null(getOption("jaba.cond.memory_limit_gb"))) {
-    "options(jaba.cond.memory_limit_gb)"
+  src <- if (!is.null(getOption("jaba.memory_limit_gb"))) {
+    "options(jaba.memory_limit_gb)"
   } else {
     sprintf("half of the %s GB of physical memory", fmt_gb(physical))
   }
-  stop(sprintf(paste0("jaba.cond: the ECM quadrature would allocate about %s GB (largest array: %s), ",
+  stop(sprintf(paste0("jaba: the ECM quadrature would allocate about %s GB (largest array: %s), ",
     "above the limit of %s GB (%s). Use fewer nodes (n_nodes), n_nodes = \"stroud7\" for a 3- to 6-dimensional ",
-    "multi_normal() variable, or set options(jaba.cond.memory_limit_gb = ...) (Inf turns the check off)."),
+    "multi_normal() variable, or set options(jaba.memory_limit_gb = ...) (Inf turns the check off)."),
     fmt_gb(gb), what, fmt_gb(limit), src), call. = FALSE)
 }
 

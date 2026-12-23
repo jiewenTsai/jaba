@@ -20,7 +20,7 @@ test_that("invgamma conditionals match the declarations (constant difference)", 
   skip_if_not(has_inv_gamma, "jaba.ir has no inv_gamma()")
   set.seed(3)
   cm <- cond_model(model_var, sim_2pl())
-  cm$values <- jaba.cond:::jitter_values(cm, cm$values)
+  cm$values <- jaba:::jitter_values(cm, cm$values)
   expect_lt(max(cond_check_conditionals(cm)), tol_constant_spread)
 })
 

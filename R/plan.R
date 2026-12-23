@@ -45,14 +45,14 @@ cond_plan_impl <- function(cm) {
   for (v in names(cm$fixed)) {
     b <- blocks[[v]]
     if (!b$update %in% c("mh", "normal", "lasso", "gamma", "invgamma", "beta") || length(b$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: fix() on `%s` is supported for MH and independent conjugate blocks; it is a %s block",
+      stop(sprintf("jaba: fix() on `%s` is supported for MH and independent conjugate blocks; it is a %s block",
         v, b$update), call. = FALSE)
     }
     blocks[[v]]$free <- free_mask(cm, v, b$n_elem)
   }
   for (v in names(cm$ordered)) {
     if (blocks[[v]]$update != "mh") {
-      stop(sprintf("jaba.cond: ordered() on `%s` needs an MH block; it is a %s block", v, blocks[[v]]$update),
+      stop(sprintf("jaba: ordered() on `%s` needs an MH block; it is a %s block", v, blocks[[v]]$update),
         call. = FALSE)
     }
   }
@@ -76,7 +76,7 @@ plan_block <- function(cm, v) {
   ir <- cm$ir
   prior_decl <- which(vapply(ir$decls, \(d) d$target == v && d$type == "stoch", logical(1)))
   if (length(prior_decl) != 1) {
-    stop(sprintf("jaba.cond: `%s` must be defined by exactly one declaration in v0.1", v), call. = FALSE)
+    stop(sprintf("jaba: `%s` must be defined by exactly one declaration in v0.1", v), call. = FALSE)
   }
   prior <- ir$decls[[prior_decl]]
   if (prior$dist == "dmnorm") return(plan_mvn_block(cm, v, prior_decl))
@@ -98,7 +98,7 @@ plan_block <- function(cm, v) {
       all(vapply(children, \(ch) !isTRUE(ch$dynamic) && is_affine(cm, v, ch), logical(1))) &&
       all(vapply(mvn_kids, \(ch) is_mvn_mean_affine(cm, v, ch), logical(1)))
     if (!ok) {
-      stop(sprintf(paste("jaba.cond: `%s` is read by the mean of a multi_normal(); v0.1 needs an untruncated normal",
+      stop(sprintf(paste("jaba: `%s` is read by the mean of a multi_normal(); v0.1 needs an untruncated normal",
         "prior and every reader affine in it"), v), call. = FALSE)
     }
     return(list(var = v, prior_decl = prior_decl, n_elem = prior$n_rows, children = children,
@@ -229,12 +229,12 @@ child_maps <- function(cm, v, skip = integer()) {
   out <- lapply(setdiff(sort(unique(decl)), skip), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba.cond: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]
     if (d$target == v) {
-      stop(sprintf("jaba.cond: the prior of `%s` reads `%s` itself; v0.1 does not handle this", v, v), call. = FALSE)
+      stop(sprintf("jaba: the prior of `%s` reads `%s` itself; v0.1 does not handle this", v, v), call. = FALSE)
     }
     if (anyDuplicated(sub$row)) {
       # 索引裡有類別變數（p[item, cls[person]]）：每列讀的元素依目前的類別而定
@@ -414,7 +414,7 @@ print.jaba_cond_plan <- function(x, ...) {
     )
   })
   tab <- do.call(rbind, rows)
-  cat("jaba.cond plan: one block per variable\n")
+  cat("jaba plan: one block per variable\n")
   print(tab, row.names = FALSE)
   invisible(x)
 }
@@ -460,7 +460,7 @@ plan_unit_block <- function(cm, v, prior_decl, children) {
       ch$unit_row[unique(ch$row)] <- unit[first]
     } else if (isTRUE(ch$dynamic)) {
       if (max(unit) > 1) {
-        stop(sprintf("jaba.cond: `%s` has multiple coupled units and is read through a discrete index", v), call. = FALSE)
+        stop(sprintf("jaba: `%s` has multiple coupled units and is read through a discrete index", v), call. = FALSE)
       }
       ch$unit_row <- rep(NA_integer_, length(ch$elem))
     } else {
@@ -490,7 +490,7 @@ unit_logtarget <- function(cm, b, values, rows_ll = NULL) {
   for (ch in b$children) {
     ur <- if (isTRUE(ch$dynamic)) {
       ca <- child_at(cm, ch, values)
-      if (is.null(ca$elem)) stop(sprintf("jaba.cond: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
+      if (is.null(ca$elem)) stop(sprintf("jaba: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
       b$unit[ca$elem]
     } else {
       ch$unit_row

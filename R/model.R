@@ -1,4 +1,4 @@
-# 從 jaba.ir 的 IR 建立 jaba.cond 的模型物件 ------------------------------------------
+# 從 jaba.ir 的 IR 建立 jaba 的模型物件 ------------------------------------------
 
 #' Compile a jaba.ir model for conditional updating
 #'
@@ -53,7 +53,7 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
   cm$def_elems <- lapply(seq_along(ir$decls), \(k) decl_def_elems(ir, k))
   cm$est_vars <- estimated_vars(ir)
   if (length(translated$tie) > 0) {
-    stop("jaba.cond: tie() is not supported yet", call. = FALSE)
+    stop("jaba: tie() is not supported yet", call. = FALSE)
   }
   cm$fixed <- Filter(Negate(is.null), translated$fix[intersect(names(translated$fix), cm$est_vars)])
   ord_raw <- translated$ordered[intersect(names(translated$ordered), cm$est_vars)]
@@ -127,7 +127,7 @@ check_observed <- function(cm) {
     if (length(rows) == 0) next
     x <- decl_target(cm, k, cm$values)[rows]
     bad <- function(what, i) {
-      stop(sprintf("jaba.cond: observed %s has %s (first at element %d: %s)", d$target, what,
+      stop(sprintf("jaba: observed %s has %s (first at element %d: %s)", d$target, what,
         e[rows][i[1]], format(x[i[1]])), call. = FALSE)
     }
     if (anyNA(x)) bad("missing values; drop those rows or leave them unobserved", which(is.na(x)))
@@ -188,7 +188,7 @@ decl_topo_order <- function(ir) {
   out <- integer()
   while (length(out) < n) {
     ready <- which(!done & vapply(parents, \(p) all(done[p]), logical(1)))
-    if (length(ready) == 0) stop("jaba.cond: the declarations have a cycle", call. = FALSE)
+    if (length(ready) == 0) stop("jaba: the declarations have a cycle", call. = FALSE)
     out <- c(out, ready)
     done[ready] <- TRUE
   }
@@ -203,7 +203,7 @@ eval_decl <- function(cm, k, expr, values) {
   out <- as.numeric(eval_rows(cm, k, expr, values, vector_eval(cm, k, expr)))
   if (length(out) == 1) out <- rep(out, d$n_rows)
   if (length(out) != d$n_rows) {
-    stop(sprintf("jaba.cond: `%s` does not evaluate row by row in a vector", deparse1(expr)), call. = FALSE)
+    stop(sprintf("jaba: `%s` does not evaluate row by row in a vector", deparse1(expr)), call. = FALSE)
   }
   out
 }
@@ -504,7 +504,7 @@ clamp_prob <- function(p) {
 
 dist_entry <- function(dist) {
   entry <- dist_table[[dist]] %||% custom_dists[[dist]]
-  if (is.null(entry)) stop(sprintf("jaba.cond: distribution %s is not supported yet", dist), call. = FALSE)
+  if (is.null(entry)) stop(sprintf("jaba: distribution %s is not supported yet", dist), call. = FALSE)
   entry
 }
 
@@ -633,11 +633,11 @@ inline_determ <- function(code) {
       d <- defs[[as.character(e[[2]])]]
       args <- lapply(as.list(e)[-(1:2)], subst_expr)
       if (any(vapply(args, \(a) identical(a, quote(expr = )), logical(1)))) {
-        stop(sprintf("jaba.cond: empty slice on deterministic declaration `%s` is not supported", as.character(e[[2]])),
+        stop(sprintf("jaba: empty slice on deterministic declaration `%s` is not supported", as.character(e[[2]])),
           call. = FALSE)
       }
       if (length(args) != length(d$idx)) {
-        stop(sprintf("jaba.cond: `%s` is a deterministic declaration read with a different number of indices",
+        stop(sprintf("jaba: `%s` is a deterministic declaration read with a different number of indices",
           as.character(e[[2]])), call. = FALSE)
       }
       env <- stats::setNames(args, d$idx)
@@ -674,7 +674,7 @@ inline_determ <- function(code) {
           orig = body[[3]])
         next
       }
-      stop(sprintf("jaba.cond: deterministic declaration of `%s` must index its loop variables directly",
+      stop(sprintf("jaba: deterministic declaration of `%s` must index its loop variables directly",
         deparse1(lhs)), call. = FALSE)
     }
     out[[length(out) + 1]] <- subst_expr(st)
@@ -785,7 +785,7 @@ check_switches <- function(cm) {
     for (v in states) {
       m <- eval_decl(cm, k, sw$w, v)
       if (any(abs(m) > 1e-12 & abs(m - 1) > 1e-12)) {
-        stop(sprintf("jaba.cond: the mixing weight `%s` in `%s` is not always 0 or 1", deparse1(sw$w), sw$target),
+        stop(sprintf("jaba: the mixing weight `%s` in `%s` is not always 0 or 1", deparse1(sw$w), sw$target),
           call. = FALSE)
       }
     }
@@ -838,7 +838,7 @@ cond_graph <- function(cm) cm$graph
 
 #' @export
 print.jaba_cond_graph <- function(x, ...) {
-  cat("jaba.cond graph: one node per declaration\n")
+  cat("jaba graph: one node per declaration\n")
   n <- x$nodes
   n$type <- ifelse(n$type == "determ", "determ (inlined)", ifelse(n$estimated, "stoch", "stoch (data)"))
   print(n[, c("target", "type", "parents", "children")], row.names = FALSE, right = FALSE)
@@ -945,7 +945,7 @@ order_pairs <- function(x, ord) {
 # （cdf 支援 lower.tail／log.p 時用，否則退回直接相減）
 log_trunc_mass <- function(entry, b, args) {
   if (is.null(entry$cdf) && is.null(entry$cdf_log)) {
-    stop("jaba.cond: truncation (lower / upper) is not supported for custom distributions without a CDF", call. = FALSE)
+    stop("jaba: truncation (lower / upper) is not supported for custom distributions without a CDF", call. = FALSE)
   }
   direct <- function() log(entry$cdf(b$upper, args) - entry$cdf(b$lower, args))
   if (is.null(entry$cdf_log)) return(direct())
@@ -998,18 +998,18 @@ custom_dists <- new.env(parent = emptyenv())
 #' @export
 cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, Inf), center = NULL) {
   if (!is.character(name) || length(name) != 1 || !grepl("^[A-Za-z][A-Za-z0-9_]*$", name)) {
-    stop("jaba.cond: `name` must be one name made of letters, digits and _", call. = FALSE)
+    stop("jaba: `name` must be one name made of letters, digits and _", call. = FALSE)
   }
   args <- as.character(args)
   if (!is.function(logd) || !all(args %in% names(formals(logd)))) {
-    stop(sprintf("jaba.cond: `logd` must be function(x, %s)", paste(args, collapse = ", ")), call. = FALSE)
+    stop(sprintf("jaba: `logd` must be function(x, %s)", paste(args, collapse = ", ")), call. = FALSE)
   }
   if (!is.numeric(support) || length(support) != 2 || !(support[1] < support[2])) {
-    stop("jaba.cond: `support` must be c(lower, upper)", call. = FALSE)
+    stop("jaba: `support` must be c(lower, upper)", call. = FALSE)
   }
   pick <- function(a) {
     miss <- setdiff(args, names(a))
-    if (length(miss) > 0) stop(sprintf("jaba.cond: %s() needs the argument %s", name, miss[1]), call. = FALSE)
+    if (length(miss) > 0) stop(sprintf("jaba: %s() needs the argument %s", name, miss[1]), call. = FALSE)
     a[args]
   }
   call_with_args <- function(fn, first, a) {
@@ -1021,12 +1021,12 @@ cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, I
     logd = function(x, a) {
       out <- call_with_args(logd, list(x), a)
       if (length(out) != length(x)) {
-        stop(sprintf("jaba.cond: the log density of %s() returned %d values for %d rows", name, length(out), length(x)), call. = FALSE)
+        stop(sprintf("jaba: the log density of %s() returned %d values for %d rows", name, length(out), length(x)), call. = FALSE)
       }
       out
     },
     rand = function(n, a) {
-      if (is.null(rand)) stop(sprintf("jaba.cond: %s() was registered without `rand`, so it cannot be simulated", name), call. = FALSE)
+      if (is.null(rand)) stop(sprintf("jaba: %s() was registered without `rand`, so it cannot be simulated", name), call. = FALSE)
       call_with_args(rand, list(n), a)
     },
     support = support,

@@ -18,7 +18,7 @@ viz_node_colour <- function(kind) {
 model_graph_data <- function(cm, view = c("plan", "dag", "moral"), show_determ = TRUE) {
   view <- match.arg(view)
   gd <- jaba.ir::ir_graph_data(cm, view = if (view == "plan") "dag" else view, show_determ = show_determ)
-  gd$title <- sprintf("jaba.cond model (%s)", view)
+  gd$title <- sprintf("jaba model (%s)", view)
   if (view != "plan") return(gd)
   plan <- tryCatch(cond_plan(cm), error = function(e) NULL)
   if (is.null(plan)) return(gd)

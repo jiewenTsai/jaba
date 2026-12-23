@@ -39,7 +39,7 @@ cond_scores <- function(fit, method = c("wle", "jeffreys", "map", "eap"), range 
   setup <- fit$setup
   if (is.null(setup$latent) || length(setup$latent) != 1 || isTRUE(setup$has_discrete) || isTRUE(setup$discrete) ||
     ncol(setup$nodes) != 1 || length(fit$values[[setup$latent]]) != (setup$n_units %||% length(fit$values[[setup$latent]]))) {
-    stop("jaba.cond: cond_scores() needs one one-dimensional quadrature() variable", call. = FALSE)
+    stop("jaba: cond_scores() needs one one-dimensional quadrature() variable", call. = FALSE)
   }
   if (method == "eap") return(data.frame(theta = fit$eap, se = fit$psd))
   cm <- fit$cm
@@ -140,7 +140,7 @@ category_logp <- function(cm, k, values) {
     return(list(logp = logp, index = x + 1))
   }
   if (cm$families[[k]]$type == "gauss") return(list(logp = NULL, obs = decl_loglik(cm, k, values)))
-  stop(sprintf("jaba.cond: cond_scores() does not handle the %s responses of `%s`", d$dist, d$target), call. = FALSE)
+  stop(sprintf("jaba: cond_scores() does not handle the %s responses of `%s`", d$dist, d$target), call. = FALSE)
 }
 
 latent_prior_slope <- function(cm, values, v, t, h = 1e-4) {

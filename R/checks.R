@@ -301,9 +301,9 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
                         n_warmup = 1000, max_elem = 10, mh = c("newton", "rw"), moves = TRUE) {
   custom <- list()
   if (inherits(cm, "jaba_cond_setup")) {
-    if (cm$method != "gibbs") stop("jaba.cond: cond_geweke() needs a setup with method \"gibbs\"", call. = FALSE)
+    if (cm$method != "gibbs") stop("jaba: cond_geweke() needs a setup with method \"gibbs\"", call. = FALSE)
     if (isTRUE(cm$options$collapse)) {
-      stop("jaba.cond: cond_geweke() tests the uncollapsed Gibbs sweep; use cond_check_grid() for collapse = TRUE", call. = FALSE)
+      stop("jaba: cond_geweke() tests the uncollapsed Gibbs sweep; use cond_check_grid() for collapse = TRUE", call. = FALSE)
     }
     custom <- cm$custom
     plan <- cm$plan

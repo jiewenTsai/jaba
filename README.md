@@ -1,24 +1,58 @@
-# jaba.cond 0.3.0
+# jaba
 
-jaba.cond 讀 jaba.ir 編出來的 IR，替每個參數區塊決定更新方式，再用同一份計畫跑 Gibbs 抽樣和 ECM。使用者只寫 `jaba_model()`，不用手推全條件分配。
+jaba 讀 `jaba_model()` 寫的模型，替每個參數區塊決定怎麼更新，再用同一份計畫跑 Gibbs 抽樣和 ECM。使用者只寫模型，不用手推全條件分配。
+
+目前版本 0.10.0。
+
+## 這個套件做什麼
+
+| 工作 | 函數 | 說明 |
+|---|---|---|
+| 建模型 | `cond_model()` | 讀 jaba.ir 的模型與資料，檢查觀測值，建好宣告層級的圖 |
+| 規劃 | `cond_plan()` | 每個參數區塊一列：支撐、讀到它的宣告、更新方式（常態、Gamma、離散、多變量常態、MH 等） |
+| Gibbs 抽樣 | `cond_gibbs()` | logit 用 Pólya–Gamma 擴充，probit 用 Albert–Chib，共軛區塊精確抽，其餘用 MH。`collapse = TRUE` 把能力積掉再抽 |
+| ECM | `cond_ecm()` | Gauss–Hermite 求積的邊際最大概似或事後眾數，含 SQUAREM 加速與離開鞍點 |
+| 標準誤與分數 | `cond_se()`、`cond_scores()` | 觀察資訊加 delta 法。個人分數 |
+| 條件最大概似 | `cond_model(..., cml = "theta")` | Rasch 家族的 CML 與貝氏 CML |
+| 看步驟、換步驟 | `cond_setup()`、`set_step()`、`add_step()`、`cond_fit()`、`cond_callback()` | 仿 luz：演算法是一串有名字的步驟，可以換掉一步或掛回呼 |
+| 檢查 | `cond_check_conditionals()`、`cond_geweke()`、`cond_check_ecm()`、`cond_check_mixing()`、`cond_check_grid()` | 任何規劃得出來的模型都能跑的通用檢查 |
+| 畫圖 | `cond_mermaid()`、`cond_dot()`、`plot()` | 模型的 DAG、道德圖或更新計畫，輸出 Mermaid、Graphviz DOT 或 base R 圖 |
+| 自訂分配 | `cond_distribution()` | 登記自己的對數密度 |
+
+把抽樣器或 ECM 寫成可以讀、可以改的純 R 程式（`cond_code()`），以及訊息圖與規則（`cond_messages()`、`cond_rules()`），放在另一個套件 jaba.code。
+
+支援的模型見下面各節：IRT（2PL、probit、PCM、GPCM、GRM、NRM、TPPCM）、多群組、bifactor、潛在類別與混合模型、認知診斷模型、CFA、成長曲線與 SEM、反應時間模型、貝氏 lasso 與尖峰厚板。
 
 ## 安裝
 
-需要 R 4.4 以上，以及 C++ 編譯器（Windows 用 Rtools）。
+需要 R 4.4 以上，以及 C++ 編譯器（Windows 用 Rtools）。先裝 jaba.ir（模型語言）和 libjaba（C++ 標頭），再裝 jaba。
 
 ```r
 # install.packages("remotes")
 remotes::install_github("jiewenTsai/jaba.ir")
-remotes::install_local("jaba.cond")          # 解壓後的資料夾
+remotes::install_github("jiewenTsai/libjaba")
+remotes::install_local("jaba")          # 這個套件的資料夾
 ```
 
 測試要用到 pgladder 與 birtRcpp 時，也一起裝。沒有裝的話，那幾個測試會自動略過。
+
+## 相關套件
+
+| 套件 | 做什麼 |
+|---|---|
+| jaba.ir | 模型語言 `jaba_model()`、圖的中間表示、參數轉換、宣告層級的圖計畫。其他套件都讀它 |
+| jaba | 這個套件。從圖規劃條件更新，跑 Gibbs 與 ECM（C++ 核心） |
+| jaba.code | 把 jaba 的模型寫成可以單獨執行的 R 程式。訊息圖與規則可以逐條改 |
+| jaba.rtmb | RTMB 引擎。每個未知數各用自己的積分方法（求積、格點、加總、Laplace），外層 ML、ELGM 或 MCMC |
+| jaba.torch | R torch 引擎。把模型寫成 lumos 的函數模型，做 MML、MAP、Laplace、變分與抽樣 |
+| lumos | float64 的 torch 原語、雙射、求積與批次引擎，jaba.torch 的底層 |
+| libjaba | header-only 的 C++ 核心（Pólya–Gamma、截斷常態、次序反應、初等對稱函數），jaba 連結它 |
 
 ## 用法
 
 ```r
 library(jaba.ir)
-library(jaba.cond)
+library(jaba)
 
 model <- jaba_model({
   a ~ normal(1, 0.5, dim = J, lower = 0)
@@ -91,7 +125,7 @@ stop_early <- cond_callback(on_iter_end = function(ctx) if (ctx$iter >= 50) ctx$
 - **式子與連結函數**：模型裡可以寫任何 R 式子，或自己的函數（`options(jaba.ir.custom_funs = list(f = ...))`，或直接用呼叫環境裡的函數）。規劃器認不出的形式用 MH（Gibbs）與數值牛頓（ECM）。
 - **更新方式**：`set_step()`、`add_step()`。
 - **過程中的觀察與控制**：`cond_callback()`。
-- **新的分配**：還不行。分配表在 jaba.ir（`dsl_dists`）與 jaba.cond（`dist_table`）裡，要改套件才能加。
+- **新的分配**：還不行。分配表在 jaba.ir（`dsl_dists`）與 jaba（`dist_table`）裡，要改套件才能加。
 
 ## 規劃器怎麼決定
 
@@ -314,11 +348,13 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 
 ### C++ 核心（libjaba）與基準
 
-抽樣器與分配核心放在 header-only 的 libjaba（`LinkingTo: libjaba`），jaba.cond 的 src 只剩逐元素的迴圈與節點堆疊的核心。改用 libjaba 前後，同一個種子的抽樣與概似值逐位相同。
+抽樣器與分配核心放在 header-only 的 libjaba（`LinkingTo: libjaba`），jaba 的 src 只剩逐元素的迴圈與節點堆疊的核心。改用 libjaba 前後，同一個種子的抽樣與概似值逐位相同。
 
 時間與記憶體基準：`bench/run.sh <library 路徑> <輸出 tsv>`，每個案例一個 Rscript，記錄秒數、R 堆積最大用量（gc 的 max used）與行程最大常駐記憶體（/usr/bin/time -l）。基準要用乾淨的編譯版：先刪掉 `src/*.o`，`devtools::load_all()` 留下的 -O0 物件檔會讓 `R CMD INSTALL` 慢一倍。
 
 ## 0.3.0 新增
+
+下面的 `cond_code()`、`cond_messages()`、`cond_rules()` 現在放在 jaba.code 套件，用法相同。
 
 - **寫出可以跑的程式**：`cond_code(cm, "gibbs")` 或 `cond_code(cm, "ecm")` 把一個模型的 Gibbs 抽樣器或 ECM 寫成純 R 的程式（含 Metropolis 區塊），可以讀、可以改、可以直接跑。`file =` 存成檔案。
 - **訊息圖**：`cond_messages(cm)` 給出模型的訊息圖，Gibbs 與 ECM 的程式都從同一組訊息寫出來。圖可以改：`set_message()`、`add_message()`、`drop_message()` 改訊息，`change_node()`、`add_node()` 改節點。改過的圖交給 `cond_code(g)`、`cond_gibbs(g)`、`cond_ecm(g)`。
@@ -350,7 +386,7 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 - **探索式 CDM**：二元、加法主效果的 SSVS 版（見 `tests/testthat/test-ecdm.R`）。
 - **廣義 EM**：沒有封閉解的 CM 步（次序與名義題目的參數）預設只走一步牛頓（`cond_ecm(cm_steps = 1)`）。PCM、GPCM、GRM、TPPCM 快 7 到 13 倍，收斂到同一個解。
 - **觀測資料檢查**：`cond_model()` 擋下超出定義域的觀測值（bernoulli 的 2、poisson 的負數或小數、NA）。截斷常數在兩尾不再下溢。
-- **記憶體保護**：ECM 建格點前估計主要陣列大小，超過實體記憶體一半就報錯。`options(jaba.cond.memory_limit_gb = )` 可改，`Inf` 關掉。
+- **記憶體保護**：ECM 建格點前估計主要陣列大小，超過實體記憶體一半就報錯。`options(jaba.memory_limit_gb = )` 可改，`Inf` 關掉。
 - **Gibbs 的 MH 提議**：`cond_gibbs(mh = "newton")`（預設）把共用單位的區塊（一題的 `a` 與 `cc`）合成一組，用燒入期學到的曲率一次提議整組。每 5 次掃描有一次改用隨機漫步。`mh = "rw"` 回到逐元素隨機漫步。
 - **群移動**：`cond_gibbs(moves = TRUE)`（預設）自動找出讓概似不變的平移、縮放與剪切（`theta + d` 配切點 `+ a d`，`theta * k` 配 `a / k`，`zeta + d theta` 配 `rho - d`），沿著軌道用切片抽樣。`cond_check_mixing()` 用完整的對數聯合密度檢查這兩種步驟。GRM、PCM、GPCM、NRM、TPPCM 的 ESS／秒明顯提高（數字見 lab-log E43）。共軛的 2PL 只提高一點（每秒 55 → 64）。
 - **式子的 C++ 求值**（`R/expr.R`、`src/expr.cpp`）：宣告的式子第一次用到時編譯，索引只算一次，之後求值、算概似、加總在一個多緒的 C++ 迴圈做完。每個式子先抽幾列和逐列求值比對，不一致就改走逐列求值。經過類別變數的索引與不認得的函數照舊走 R。Gibbs（N = 1000，J = 8，3000 次掃描，4 執行緒）：GRM 37.8 → 10.0 秒，TPPCM 48.7 → 13.0，NRM 222.8 → 10.4，2PL（J = 10）12.2 → 4.9。
@@ -360,3 +396,9 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 - **非對稱 Laplace**：`asymmetric_laplace()` 的概似在 Gibbs 用常態混合（Kozumi 與 Kobayashi，2011），平均的區塊是共軛的。ECM 會警告：密度有折點，積分不準。
 - **測過的 RT 與其他模型**（`tests/testthat/test-rt.R`）：聯合 RT-IRT（null、latreg、cross）、testlet、條件相依、右設限、MNLFA、rank-1 TPPCM、LNIRT。右設限寫成 `one ~ bernoulli(probit = (mu - lim) / s)`，rank-1 寫成 `disc = al[item] * g[1:L]`。
 - **多變量常態抽樣**：`mvn_draw` 改用 libjaba 的 `rmvn_prec`，一次呼叫抽所有單位，抽樣和舊版相同，CFA 的 Gibbs 快 4.6 倍。
+
+## 授權
+
+jaba 是自由軟體，以 GNU General Public License 第 3 版或之後的版本（GPL (>= 3)）釋出，全文見 [LICENSE.md](LICENSE.md)。Copyright (C) 2026 Jie-Wen Tsai。
+
+jaba 連結 libjaba（GPL (>= 3)），並呼叫 Rcpp、RcppArmadillo 與 RcppParallel，這些套件不包含在本套件內。

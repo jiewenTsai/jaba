@@ -61,7 +61,7 @@ test_that("the location expansion does not change the ML solution (2PL groups)",
   expect_false(is.null(location_relax(cm, cond_plan(cm))))
   one <- cond_ecm(cm, prior = "ml", tol = 1e-10)
   two <- local({
-    testthat::local_mocked_bindings(location_relax = function(...) NULL, .package = "jaba.cond")
+    testthat::local_mocked_bindings(location_relax = function(...) NULL, .package = "jaba")
     cond_ecm(cm, prior = "ml", tol = 1e-10)
   })
   expect_close(utils::tail(one$objective, 1), utils::tail(two$objective, 1), 1e-5)

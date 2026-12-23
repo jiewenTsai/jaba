@@ -1,4 +1,4 @@
-useDynLib(jaba.cond, .registration = TRUE)
+useDynLib(jaba, .registration = TRUE)
 importFrom(Rcpp, sourceCpp)
 importFrom(RcppParallel, RcppParallelLibs)
 export(cond_threads)

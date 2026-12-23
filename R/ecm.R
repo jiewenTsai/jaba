@@ -49,7 +49,7 @@
 #' array, and the row-by-node log likelihood of the largest child. If the sum
 #' exceeds half of the physical memory (macOS `hw.memsize`, Linux `MemTotal`),
 #' `cond_ecm()` stops with a message instead of exhausting memory.
-#' `options(jaba.cond.memory_limit_gb = )` sets another limit in GB; `Inf`
+#' `options(jaba.memory_limit_gb = )` sets another limit in GB; `Inf`
 #' turns the check off.
 #'
 #' @param cm A `jaba_cond` object.
@@ -140,7 +140,7 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      collapse = TRUE, saddle = TRUE) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
     if (!requireNamespace("jaba.code", quietly = TRUE)) {
-      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+      stop("jaba: install 'jaba.code' to run message graphs or rules", call. = FALSE)
     }
     # 沒改過的圖配內建的規則：交給引擎（所有設定都適用）
     g <- jaba.code::code_graph_engine(cm, "ecm")
@@ -214,7 +214,7 @@ ecm_fit <- function(cm, plan, prior, n_nodes, max_iter, tol, init, accelerate, a
                     cm_steps, collapse, custom = list(), callbacks = list()) {
   hooked <- length(custom) > 0 || length(callbacks) > 0
   if (!is.null(cm$cml)) {
-    if (hooked) stop("jaba.cond: steps and callbacks are not available for conditional ML (cml = )", call. = FALSE)
+    if (hooked) stop("jaba: steps and callbacks are not available for conditional ML (cml = )", call. = FALSE)
     return(cml_mode(cm, plan, prior, init %||% cm$values, max_iter))
   }
   if (length(custom) > 0) collapse <- FALSE
@@ -237,18 +237,18 @@ ecm_fit <- function(cm, plan, prior, n_nodes, max_iter, tol, init, accelerate, a
   setup <- keep_seed(ecm_setup(cm, plan, prior, n_nodes))
   adaptive <- adaptive %||% (isTRUE(setup$prior_varies) && !is.null(setup$grid_z) && length(setup$disc_cols) == 0)
   if (adaptive && length(setup$disc_cols) > 0) {
-    stop("jaba.cond: adaptive quadrature is not available when a discrete variable is enumerated with it", call. = FALSE)
+    stop("jaba: adaptive quadrature is not available when a discrete variable is enumerated with it", call. = FALSE)
   }
   if (adaptive && !is.null(setup$bifactor)) {
-    stop("jaba.cond: adaptive quadrature is not available for the bifactor reduction (it needs one grid shared by a person's groups)",
+    stop("jaba: adaptive quadrature is not available for the bifactor reduction (it needs one grid shared by a person's groups)",
       call. = FALSE)
   }
   adapt <- if (isTRUE(setup$joint) || isFALSE(setup$latent_block$conjugate)) adapt_setup_numeric else adapt_setup
   if (adaptive && is.null(setup$grid_z)) {
-    stop("jaba.cond: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
+    stop("jaba: adaptive quadrature is available for a multi_normal() |> quadrature() variable", call. = FALSE)
   }
   if (adaptive && length(custom) > 0) {
-    stop("jaba.cond: your own CM steps need a fixed grid; adaptive quadrature moves it for every person", call. = FALSE)
+    stop("jaba: your own CM steps need a fixed grid; adaptive quadrature moves it for every person", call. = FALSE)
   }
   ctx <- if (hooked) new_ctx(cm, plan, "ecm", callbacks)
   setup$custom <- custom
@@ -294,7 +294,7 @@ ald_blocks_numeric <- function(plan) {
   has_ald <- vapply(plan, \(b) any(vapply(b$children, \(ch) identical(ch$type, "ald"), logical(1))), logical(1))
   for (v in names(plan)[has_ald]) if (plan[[v]]$update == "normal") plan[[v]]$update <- "mh"
   if (any(has_ald)) {
-    warning("jaba.cond: an asymmetric Laplace likelihood has kinks, so quadrature over a variable it reads is ",
+    warning("jaba: an asymmetric Laplace likelihood has kinks, so quadrature over a variable it reads is ",
       "inaccurate; compare several `n_nodes`, or use cond_gibbs()", call. = FALSE)
   }
   plan
@@ -658,11 +658,11 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
     # （依參數而定，每次算目標函數時重算）
     lb <- plan[[enumerated]]
     if (lb$update != "discrete") {
-      stop(sprintf("jaba.cond: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", enumerated),
+      stop(sprintf("jaba: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", enumerated),
         call. = FALSE)
     }
     if (length(lb$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: multi_normal() declarations reading the integrated variable `%s` are not supported", enumerated),
+      stop(sprintf("jaba: multi_normal() declarations reading the integrated variable `%s` are not supported", enumerated),
         call. = FALSE)
     }
     ecm_memory_check(cm, length(cm$values[[enumerated]]), length(lb$levels), 1, child_decls(lb))
@@ -682,7 +682,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
     # 多變量常態：先驗平均與共變數要是常數，節點是乘積 Gauss–Hermite 格點 m + A z（A A' = 共變數）
     lb <- plan[[latent]]
     if (length(lb$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: multi_normal() declarations reading the integrated variable `%s` are not supported", latent),
+      stop(sprintf("jaba: multi_normal() declarations reading the integrated variable `%s` are not supported", latent),
         call. = FALSE)
     }
     pr <- mvn_prior(cm, lb$prior_decl, cm$values)
@@ -742,7 +742,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
   } else if (length(latent) == 1) {
     lb <- plan[[latent]]
     if (length(lb$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: multi_normal() declarations reading the integrated variable `%s` are not supported", latent),
+      stop(sprintf("jaba: multi_normal() declarations reading the integrated variable `%s` are not supported", latent),
         call. = FALSE)
     }
     a <- decl_args(cm, lb$prior_decl, cm$values)
@@ -750,7 +750,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
     # 積分只要先驗是常態；條件分配是不是常態（PG 可以抽）不重要，次序反應的 theta 在 Gibbs 是 MH 區塊
     normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist == "dnorm" && !cm$ir$decls[[lb$prior_decl]]$truncated
     if (!normal_prior || !constant) {
-      stop(sprintf("jaba.cond v0.1: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
+      stop(sprintf("jaba v0.1: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
         call. = FALSE)
     }
     ecm_memory_check(cm, length(cm$values[[latent]]), n_nodes %||% 21, 1, child_decls(lb))
@@ -795,7 +795,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
   )
   discrete_params <- Filter(\(v) plan[[v]]$update %in% c("discrete", "discrete_joint"), setup$params)
   if (length(discrete_params) > 0) {
-    stop(sprintf("jaba.cond: ECM needs the discrete variable `%s` integrated out with |> enumerate()", discrete_params[1]),
+    stop(sprintf("jaba: ECM needs the discrete variable `%s` integrated out with |> enumerate()", discrete_params[1]),
       call. = FALSE)
   }
   setup
@@ -816,7 +816,7 @@ child_decls <- function(lb) vapply(lb$children, `[[`, integer(1), "decl")
 stroud7 <- function(d) {
   d <- as.integer(d)
   if (is.na(d) || !(d %in% 3:6)) {
-    stop("jaba.cond: n_nodes = \"stroud7\" needs a 3- to 6-dimensional quadrature variable", call. = FALSE)
+    stop("jaba: n_nodes = \"stroud7\" needs a 3- to 6-dimensional quadrature variable", call. = FALSE)
   }
   parts <- function(tt) c(1 - (d - 1) * (tt - 1)^2 / (2 * tt^2) - 1 / tt^2, 3 - (d - 1) * (tt - 1) / tt - 1 / tt, 16 - 2 * d)
   f <- function(tt) {
@@ -883,24 +883,24 @@ joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
     lb <- plan[[v]]
     is_disc <- v %in% discrete_vars
     if (length(lb$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: multi_normal() declarations reading the integrated variable `%s` are not supported", v),
+      stop(sprintf("jaba: multi_normal() declarations reading the integrated variable `%s` are not supported", v),
         call. = FALSE)
     }
     if (is_disc && !lb$update %in% c("discrete", "discrete_joint")) {
-      stop(sprintf("jaba.cond: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", v),
+      stop(sprintf("jaba: `%s` is marked enumerate() but is not a categorical or Bernoulli variable", v),
         call. = FALSE)
     }
     normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist %in% c("dnorm", "dmnorm") && !cm$ir$decls[[lb$prior_decl]]$truncated
     if (!is_disc && !(lb$update %in% c("normal", "mvnormal") || (lb$update == "mh" && normal_prior))) {
-      stop(sprintf("jaba.cond: `%s` is marked quadrature() but is not a normal or multi_normal variable", v),
+      stop(sprintf("jaba: `%s` is marked quadrature() but is not a normal or multi_normal variable", v),
         call. = FALSE)
     }
     if (lb$update == "normal" && cm$ir$decls[[lb$prior_decl]]$truncated) {
-      stop(sprintf("jaba.cond: quadrature() needs an untruncated prior for `%s`", v), call. = FALSE)
+      stop(sprintf("jaba: quadrature() needs an untruncated prior for `%s`", v), call. = FALSE)
     }
     ue <- if (lb$update %in% c("mvnormal", "discrete_joint")) lb$unit_elems else matrix(seq_len(lb$n_elem))
     if (!is.null(n_units) && nrow(ue) != n_units) {
-      stop("jaba.cond: variables integrated together need the same number of units (persons)", call. = FALSE)
+      stop("jaba: variables integrated together need the same number of units (persons)", call. = FALSE)
     }
     n_units <- nrow(ue)
     u <- integer(length(cm$values[[v]]))
@@ -917,7 +917,7 @@ joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
     old <- row_unit[[key]] %||% rep(NA_integer_, cm$ir$decls[[k]]$n_rows)
     clash <- !is.na(old) & !is.na(units) & old != units
     if (any(clash)) {
-      stop(sprintf("jaba.cond: a row of `%s` reads different persons of the integrated variables", cm$ir$decls[[k]]$target),
+      stop(sprintf("jaba: a row of `%s` reads different persons of the integrated variables", cm$ir$decls[[k]]$target),
         call. = FALSE)
     }
     old[is.na(old)] <- units[is.na(old)]
@@ -929,7 +929,7 @@ joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
     priors <- c(priors, lb$prior_decl)
     put(lb$prior_decl, if (lb$update == "mvnormal") seq_len(n_units) else unit_of[[v]][cm$elem_of_row[[lb$prior_decl]]])
     for (ch in lb$children) {
-      if (isTRUE(ch$dynamic)) stop("jaba.cond: integrated variables cannot be read through a class index", call. = FALSE)
+      if (isTRUE(ch$dynamic)) stop("jaba: integrated variables cannot be read through a class index", call. = FALSE)
       e <- if (lb$update %in% c("mvnormal", "discrete_joint")) ch$unit else unit_of[[v]][ch$elem]
       put(ch$decl, e)
     }
@@ -939,7 +939,7 @@ joint_latent_setup <- function(cm, plan, latent, setup, n_nodes) {
   disc_cols <- unlist(lapply(Filter(\(p) p$discrete, parts), `[[`, "cols"))
   cont_cols <- setdiff(seq_len(D), disc_cols)
   if (identical(n_nodes, "stroud7")) {
-    stop("jaba.cond: n_nodes = \"stroud7\" is available for one multi_normal() |> quadrature() variable", call. = FALSE)
+    stop("jaba: n_nodes = \"stroud7\" is available for one multi_normal() |> quadrature() variable", call. = FALSE)
   }
   gh <- gauss_hermite(n_nodes %||% c(21, 9, 5)[min(max(length(cont_cols), 1), 3)])
   setup$joint <- TRUE
@@ -1362,7 +1362,7 @@ expected_prior_normal_part <- function(cm, setup, b, values, weights) {
   k <- b$prior_decl
   e <- cm$elem_of_row[[k]]
   rows <- latent_elem(setup, k)
-  if (anyNA(rows)) stop(sprintf("jaba.cond: every row of the prior of `%s` must read the enumerated variable", b$var), call. = FALSE)
+  if (anyNA(rows)) stop(sprintf("jaba: every row of the prior of `%s` must read the enumerated variable", b$var), call. = FALSE)
   prec <- numeric(b$n_elem)
   num <- numeric(b$n_elem)
   for (q in seq_len(nrow(setup$nodes))) {
@@ -1477,7 +1477,7 @@ cm_gamma <- function(cm, setup, b, values, weights) {
   part <- if (b$prior_decl %in% setup$weighted_decls) {
     k <- b$prior_decl
     rows <- latent_elem(setup, k)
-    if (anyNA(rows)) stop(sprintf("jaba.cond: every row of the prior of `%s` must read the integrated variable", b$var), call. = FALSE)
+    if (anyNA(rows)) stop(sprintf("jaba: every row of the prior of `%s` must read the integrated variable", b$var), call. = FALSE)
     sh <- rt <- numeric(b$n_elem)
     for (q in seq_len(nrow(setup$nodes))) {
       pr <- prior_gamma_part(cm, b, set_node(setup, values, q))
@@ -1547,7 +1547,7 @@ cm_dirichlet <- function(cm, setup, b, values, weights) {
   })$n %||% numeric(b$n_elem)
   prior_term <- if (b$prior_decl %in% setup$weighted_decls) {
     rows <- latent_elem(setup, b$prior_decl)
-    if (anyNA(rows) || length(rows) != 1) stop(sprintf("jaba.cond: prior of `%s` cannot vary across multiple units", b$var), call. = FALSE)
+    if (anyNA(rows) || length(rows) != 1) stop(sprintf("jaba: prior of `%s` cannot vary across multiple units", b$var), call. = FALSE)
     pr <- numeric(b$n_elem)
     for (q in seq_len(nrow(setup$nodes))) {
       pr <- pr + weights[rows, q] * (ddirch_alpha(cm, b$prior_decl, set_node(setup, values, q)) - 1)
@@ -1570,7 +1570,7 @@ cm_beta <- function(cm, setup, b, values, weights) {
   if (b$prior_decl %in% setup$weighted_decls) {
     k <- b$prior_decl
     rows <- latent_elem(setup, k)
-    if (anyNA(rows)) stop(sprintf("jaba.cond: every row of the prior of `%s` must read the integrated variable", b$var), call. = FALSE)
+    if (anyNA(rows)) stop(sprintf("jaba: every row of the prior of `%s` must read the integrated variable", b$var), call. = FALSE)
     for (q in seq_len(nrow(setup$nodes))) {
       pr <- prior_beta_part(cm, b, set_node(setup, values, q))
       wq <- numeric(b$n_elem)
@@ -1724,7 +1724,7 @@ warn_not_number <- function(cm, v, f, setup = NULL) {
   key <- paste0("nan_", v)
   if (!anyNA(f) || is.null(cm$memo) || !is.null(cm$memo[[key]])) return(invisible())
   cm$memo[[key]] <- TRUE
-  warning(sprintf("jaba.cond: the expected log likelihood of `%s` is not a number at the current values; these elements are not updated", v),
+  warning(sprintf("jaba: the expected log likelihood of `%s` is not a number at the current values; these elements are not updated", v),
     call. = FALSE)
 }
 
@@ -1760,7 +1760,7 @@ cm_newton <- function(cm, setup, b, values, weights, n_steps = 10, h = 1e-4) {
 
 #' @export
 print.jaba_cond_ecm <- function(x, ...) {
-  cat(sprintf("jaba.cond ECM (%s): %d iterations, converged = %s, objective = %.6f\n",
+  cat(sprintf("jaba ECM (%s): %d iterations, converged = %s, objective = %.6f\n",
     x$prior, x$iterations, x$converged, utils::tail(x$objective, 1)))
   if (isTRUE(x$accelerate)) {
     cat(sprintf("SQUAREM: %d ECM steps, %d of %d extrapolations accepted\n",
@@ -1806,16 +1806,16 @@ apply_bounds <- function(plan, bounds, values) {
   if (is.null(bounds)) return(plan)
   for (v in names(bounds)) {
     b <- plan[[v]]
-    if (is.null(b)) stop(sprintf("jaba.cond: bounds names `%s`, which is not an estimated variable", v), call. = FALSE)
+    if (is.null(b)) stop(sprintf("jaba: bounds names `%s`, which is not an estimated variable", v), call. = FALSE)
     if (!b$update %in% c("normal", "mh")) {
-      stop(sprintf("jaba.cond: bounds are available for normal and MH blocks; `%s` is a %s block", v, b$update),
+      stop(sprintf("jaba: bounds are available for normal and MH blocks; `%s` is a %s block", v, b$update),
         call. = FALSE)
     }
     r <- bounds[[v]]
-    if (length(r) != 2 || !(r[1] < r[2])) stop(sprintf("jaba.cond: bounds$%s must be c(lower, upper)", v), call. = FALSE)
+    if (length(r) != 2 || !(r[1] < r[2])) stop(sprintf("jaba: bounds$%s must be c(lower, upper)", v), call. = FALSE)
     x <- values[[v]]
     if (any(x <= r[1] | x >= r[2])) {
-      stop(sprintf("jaba.cond: starting values of `%s` must lie strictly inside its bounds", v), call. = FALSE)
+      stop(sprintf("jaba: starting values of `%s` must lie strictly inside its bounds", v), call. = FALSE)
     }
     b$support <- c(max(b$support[1], r[1]), min(b$support[2], r[2]))
     b$bounded <- TRUE

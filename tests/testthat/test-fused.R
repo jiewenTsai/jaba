@@ -3,7 +3,7 @@
 `%|na|%` <- function(a, b) if (is.na(a)) b else unname(a)
 
 without_fused <- function(code) {
-  testthat::local_mocked_bindings(has_score = function(cm, k) FALSE, .package = "jaba.cond")
+  testthat::local_mocked_bindings(has_score = function(cm, k) FALSE, .package = "jaba")
   code
 }
 model_grm_probit <- jaba.ir::jaba_model({

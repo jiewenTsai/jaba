@@ -27,7 +27,7 @@ sim_bifactor <- function(N = 300, S = 3, per = 4, seed = 3) {
 test_that("bifactor marginal log-likelihood equals brute-force (1 + S)-dimensional quadrature", {
   dd <- sim_bifactor(N = 40, S = 2, per = 3)
   cm <- cond_model(model_bifactor, dd)
-  setup <- jaba.cond:::ecm_setup(cm, cond_plan(cm), "ml", 9)
+  setup <- jaba:::ecm_setup(cm, cond_plan(cm), "ml", 9)
   setup$use_prior <- FALSE
   setup$stack_cache <- new.env(parent = emptyenv())
   expect_false(is.null(setup$bifactor))
@@ -36,9 +36,9 @@ test_that("bifactor marginal log-likelihood equals brute-force (1 + S)-dimension
   v$ag <- stats::runif(dd$J, 0.5, 2)
   v$as <- stats::runif(dd$J, 0.3, 1.5)
   v$b <- stats::rnorm(dd$J)
-  o <- jaba.cond:::ecm_objective(cm, setup, v)
+  o <- jaba:::ecm_objective(cm, setup, v)
   # 引擎 B：每人在 9^3 的乘積格點上直接積分
-  gh <- jaba.cond:::gauss_hermite(9)
+  gh <- jaba:::gauss_hermite(9)
   G <- as.matrix(expand.grid(gh$nodes, gh$nodes, gh$nodes))
   W <- apply(as.matrix(expand.grid(gh$weights, gh$weights, gh$weights)), 1, prod)
   Y <- matrix(dd$y, dd$N)
@@ -79,7 +79,7 @@ test_that("bifactor refuses adaptive quadrature; xpd scores are per person", {
   fit <- cond_ecm(cm, prior = "ml", n_nodes = 7, tol = 1e-8)
   setup <- fit$setup
   setup$stack_cache <- new.env(parent = emptyenv())
-  lp <- jaba.cond:::unit_log_marginal(cm, setup, fit$values)
+  lp <- jaba:::unit_log_marginal(cm, setup, fit$values)
   expect_length(lp, dd$N)
   expect_equal(sum(lp), tail(fit$objective, 1), tolerance = 1e-8)
 })

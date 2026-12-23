@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 用法：bench/run.sh <R library 路徑（含 jaba.cond 與 libjaba）> <輸出 tsv> [案例 ...]
+# 用法：bench/run.sh <R library 路徑（含 jaba 與 libjaba）> <輸出 tsv> [案例 ...]
 # 每個案例一個 Rscript，依序跑（不平行，避免互相影響時間）
 lib=$1; out=$2; shift 2
 pkg=${0:A:h:h}
