@@ -557,3 +557,23 @@ test_that("a sampled scale of the quadrature variable: tail near 0 and eap agree
   theta <- colMeans(plain$draws[, grep("^theta", colnames(plain$draws))])
   expect_lt(max(abs(as.numeric(g$eap) - theta)), 0.1)
 })
+
+test_that("the slice step is exact on a known target (log of an exponential variable)", {
+  # u = log X，X 是 Exp(1)：密度的對數是 u - exp(u)，下尾是指數形的，P(u < c) = 1 - exp(-exp(c))
+  m <- list(lp = function(u) list(value = u[1] - exp(u[1])))
+  set.seed(11)
+  n <- 20000
+  draws <- numeric(n)
+  u <- 0
+  cur <- m$lp(u)
+  for (t in seq_len(n)) {
+    at <- grid_slice(m, u, cur, 1, 1)
+    u <- at$u
+    cur <- at$state
+    draws[t] <- u
+  }
+  expect_identical(cur$value, m$lp(u)$value)
+  expect_lt(abs(mean(draws < -3) - (1 - exp(-exp(-3)))), 0.008)
+  expect_lt(abs(mean(draws < -5) - (1 - exp(-exp(-5)))), 0.003)
+  expect_lt(abs(mean(draws > 1) - exp(-exp(1))), 0.008)
+})
