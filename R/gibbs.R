@@ -143,15 +143,49 @@
 #'   distribution with 4 degrees of freedom. The default is 50 points per
 #'   free parameter, and at least 200: with fewer points and many parameters
 #'   `mcse` itself is too small. `0` skips this.
+#' @param chains Number of chains. They are run one after another with R's
+#'   random numbers, so `set.seed()` fixes all of them. With more than one,
+#'   `draws` holds the chains one after another, `chain` says which chain a
+#'   row comes from, and the R-hat of `summary()` compares the chains. All
+#'   chains start from `init` unless `init` is an unnamed list with one set of
+#'   starting values per chain; chains that start apart are what makes R-hat
+#'   able to show more than one mode.
 #' @return A `jaba_cond_gibbs` object: a list with `draws` (a matrix, one
 #'   column per element), `accept` (MH acceptance rates by block), `values`
 #'   (the last state) and `plan`. `summary()` gives posterior means, standard
 #'   deviations, quantiles, effective sample sizes and split R-hat; see
-#'   [jaba-methods].
+#'   [jaba-methods]. With `chains` above 1 also `chain` and `n_chains`;
+#'   `values`, `accept` and the other fields are those of the first chain,
+#'   except `eap` and `psd` (`collapse = TRUE`), which pool the chains.
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
-                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = NULL) {
+                       mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = NULL,
+                       chains = 1) {
+  if (!is.numeric(chains) || length(chains) != 1L || !is.finite(chains) || chains < 1 || chains != round(chains)) {
+    stop("jaba: `chains` must be one whole number, 1 or more", call. = FALSE)
+  }
+  # init 是每條鏈一組起始值：沒有名稱的 list，每個元素是具名 list
+  per_chain <- !missing(init) && is.list(init) && is.null(names(init)) && length(init) > 0L &&
+    all(vapply(init, is.list, logical(1)))
+  if (per_chain && length(init) != chains) {
+    stop(sprintf("jaba: `init` holds %d sets of starting values but `chains` is %d", length(init), chains), call. = FALSE)
+  }
+  if (chains > 1L || per_chain) {
+    args <- list(cm = cm, n_iter = n_iter, n_burn = n_burn, moves = moves, collapse = collapse, n_nodes = n_nodes,
+      n_weights = n_weights, chains = 1L)
+    if (!missing(plan)) args$plan <- plan
+    if (!missing(monitor)) args$monitor <- monitor
+    if (!missing(rng)) args$rng <- rng
+    if (!missing(mh)) args$mh <- mh
+    shared_init <- if (!missing(init) && !per_chain) list(init)
+    fits <- lapply(seq_len(chains), \(k) {
+      a_k <- args
+      if (per_chain) a_k$init <- init[[k]] else if (!is.null(shared_init)) a_k$init <- shared_init[[1]]
+      do.call(cond_gibbs, a_k)
+    })
+    return(gibbs_combine(fits))
+  }
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
     if (!requireNamespace("jaba.code", quietly = TRUE)) {
       stop("jaba: install 'jaba.code' to run message graphs or rules", call. = FALSE)
@@ -167,6 +201,27 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
       init = if (missing(init)) NULL else init))
   }
   gibbs_run(cm, plan, n_iter, n_burn, init, monitor, match.arg(rng), match.arg(mh), moves)
+}
+
+# 幾條鏈合成一個結果：draws 一條接一條，chain 記每列是哪一條。其餘欄位用第一條的，
+# 只有逐人的 eap 與 psd 把各鏈合起來（psd 是鏈內變異的平均加上鏈間 eap 的變異）
+gibbs_combine <- function(fits) {
+  out <- fits[[1]]
+  n <- vapply(fits, \(f) nrow(f$draws), integer(1))
+  out$draws <- do.call(rbind, lapply(fits, \(f) f$draws))
+  out$chain <- rep(seq_along(fits), n)
+  out$n_chains <- length(fits)
+  if (length(fits) > 1L && is.numeric(out$eap) && is.numeric(out$psd) && all(n == n[1])) {
+    eap <- vapply(fits, \(f) as.vector(f$eap), numeric(length(out$eap)))
+    psd <- vapply(fits, \(f) as.vector(f$psd), numeric(length(out$psd)))
+    eap <- matrix(eap, ncol = length(fits))
+    psd <- matrix(psd, ncol = length(fits))
+    centre <- rowMeans(eap)
+    pooled <- sqrt(rowMeans(psd^2) + rowMeans((eap - centre)^2))
+    out$eap[] <- centre
+    out$psd[] <- pooled
+  }
+  out
 }
 
 # cond_gibbs() 與 cond_fit() 共用的迴圈。custom：使用者的步驟（R/fit.R），callbacks：回呼。

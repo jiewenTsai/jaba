@@ -106,3 +106,61 @@ test_that("a mixture left at the symmetric point is reported", {
   expect_gt(utils::tail(fit2$objective, 1), utils::tail(fit$objective, 1) + 50)
   expect_equal(sort(rowMeans(fit2$values$p)), c(0.2, 0.8), tolerance = 0.1)
 })
+
+test_that("several chains: R-hat compares the chains and matches posterior::rhat_basic", {
+  set.seed(8)
+  n <- 2000
+  ar <- function(shift = 0) as.numeric(stats::arima.sim(list(ar = 0.5), n)) + shift
+  same <- c(ar(), ar(), ar())
+  apart <- c(ar(), ar(), ar(3))
+  chain <- rep(1:3, each = n)
+  expect_lt(mcmc_rhat(same, chain), 1.01)
+  # 每條鏈自己都平穩，切半的 R-hat 看不出來，跨鏈才看得出
+  expect_lt(max(vapply(split(apart, chain), mcmc_split_rhat, numeric(1))), 1.01)
+  expect_gt(mcmc_rhat(apart, chain), 1.5)
+  expect_equal(mcmc_rhat(same, NULL), mcmc_split_rhat(same))
+  expect_equal(mcmc_ess_chains(same, chain), sum(vapply(split(same, chain), mcmc_ess, numeric(1))))
+  skip_if_not_installed("posterior")
+  expect_equal(mcmc_rhat(same, chain), posterior::rhat_basic(matrix(same, n, 3), split = TRUE), tolerance = 1e-10)
+  expect_equal(mcmc_rhat(apart, chain), posterior::rhat_basic(matrix(apart, n, 3), split = TRUE), tolerance = 1e-10)
+})
+
+test_that("cond_gibbs(chains = ) stacks the chains and is reproducible", {
+  d <- sim_2pl(N = 120, J = 5)
+  cm <- cond_model(model_2pl, d)
+  set.seed(4)
+  g <- cond_gibbs(cm, n_iter = 150, n_burn = 100, monitor = c("a", "b"), chains = 3)
+  expect_s3_class(g, "jaba_cond_gibbs")
+  expect_equal(nrow(g$draws), 450)
+  expect_equal(g$chain, rep(1:3, each = 150))
+  expect_equal(g$n_chains, 3)
+  # 三條鏈用的亂數不同
+  expect_gt(max(abs(g$draws[1:150, ] - g$draws[151:300, ])), 1e-3)
+  s <- summary(g)
+  expect_equal(attr(s, "n_chains"), 3)
+  expect_true(all(is.finite(s$rhat)) && all(s$rhat < 1.3))
+  expect_equal(s$rhat[1], mcmc_rhat(g$draws[, 1], g$chain))
+  expect_output(print(g), "3 chains")
+  set.seed(4)
+  g2 <- cond_gibbs(cm, n_iter = 150, n_burn = 100, monitor = c("a", "b"), chains = 3)
+  expect_identical(g$draws, g2$draws)
+  # 一條鏈時結果與不給 chains 相同
+  set.seed(4)
+  one <- cond_gibbs(cm, n_iter = 150, n_burn = 100, monitor = c("a", "b"))
+  expect_identical(one$draws, g$draws[1:150, , drop = FALSE])
+  expect_null(one$chain)
+  # 每條鏈自己的起始值
+  inits <- list(cm$values, cm$values)
+  inits[[2]]$b <- inits[[2]]$b + 1
+  set.seed(5)
+  g3 <- cond_gibbs(cm, n_iter = 50, n_burn = 50, monitor = "b", init = inits, chains = 2)
+  expect_equal(nrow(g3$draws), 100)
+  expect_error(cond_gibbs(cm, n_iter = 5, n_burn = 5, init = inits, chains = 3), "2 sets of starting values")
+  expect_error(cond_gibbs(cm, n_iter = 5, n_burn = 5, chains = 0), "whole number")
+  # theta 積掉的取樣器：eap 與 psd 把各鏈合起來
+  set.seed(6)
+  gc <- cond_gibbs(cm, n_iter = 100, n_burn = 100, collapse = TRUE, chains = 2)
+  expect_equal(nrow(gc$draws), 200)
+  expect_length(gc$eap, d$N)
+  expect_true(all(gc$psd > 0))
+})

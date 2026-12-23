@@ -87,12 +87,15 @@ For Gibbs draws:
 \itemize{
 \item \code{summary()} gives the posterior mean, standard deviation and quantiles
 of every monitored element, with the effective sample size \code{ess} and
-\code{rhat}. \code{\link[=cond_gibbs]{cond_gibbs()}} runs one chain, so \code{rhat} is the split R-hat of
-that chain (first half against second half; Gelman et al., 2013): it
-detects a chain that is still drifting, not a chain stuck in one of
-several modes. Run the sampler again from other starting values (\code{init})
-to check that. \code{ess} uses the initial monotone sequence estimator of
-Geyer (1992) and is capped at \code{n * log10(n)}.
+\code{rhat}. With one chain (the default of \code{\link[=cond_gibbs]{cond_gibbs()}}) \code{rhat} is the
+split R-hat of that chain (first half against second half; Gelman et
+al., 2013): it detects a chain that is still drifting, not a chain stuck
+in one of several modes. With \code{chains} above 1 every chain is split in
+two and \code{rhat} compares all the halves, so chains that sit in different
+places show up; give each chain its own starting values (\code{init}) for
+that. \code{ess} uses the initial monotone sequence estimator of Geyer (1992),
+capped at \code{n * log10(n)} per chain and summed over the chains. Neither is
+rank-normalized.
 \item \code{coef()} gives the posterior means, \code{vcov()} the posterior covariance
 matrix, and \code{as.matrix()} the draws.
 }

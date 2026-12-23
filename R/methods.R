@@ -55,12 +55,15 @@ ecm_prior_part <- function(fit) {
 #' For Gibbs draws:
 #' * `summary()` gives the posterior mean, standard deviation and quantiles
 #'   of every monitored element, with the effective sample size `ess` and
-#'   `rhat`. [cond_gibbs()] runs one chain, so `rhat` is the split R-hat of
-#'   that chain (first half against second half; Gelman et al., 2013): it
-#'   detects a chain that is still drifting, not a chain stuck in one of
-#'   several modes. Run the sampler again from other starting values (`init`)
-#'   to check that. `ess` uses the initial monotone sequence estimator of
-#'   Geyer (1992) and is capped at `n * log10(n)`.
+#'   `rhat`. With one chain (the default of [cond_gibbs()]) `rhat` is the
+#'   split R-hat of that chain (first half against second half; Gelman et
+#'   al., 2013): it detects a chain that is still drifting, not a chain stuck
+#'   in one of several modes. With `chains` above 1 every chain is split in
+#'   two and `rhat` compares all the halves, so chains that sit in different
+#'   places show up; give each chain its own starting values (`init`) for
+#'   that. `ess` uses the initial monotone sequence estimator of Geyer (1992),
+#'   capped at `n * log10(n)` per chain and summed over the chains. Neither is
+#'   rank-normalized.
 #' * `coef()` gives the posterior means, `vcov()` the posterior covariance
 #'   matrix, and `as.matrix()` the draws.
 #'
@@ -196,6 +199,27 @@ mcmc_split_rhat <- function(x) {
   sqrt(((n - 1) / n * w + between / n) / w)
 }
 
+# 幾條鏈的 R-hat：每條鏈切成前後兩半，比各段的平均（Gelman et al., 2013 的 split R-hat）。
+# 各段取相同長度（最短那條鏈的一半）。只有一條鏈時就是 mcmc_split_rhat()
+mcmc_rhat <- function(x, chain = NULL) {
+  if (is.null(chain) || length(unique(chain)) < 2L) return(mcmc_split_rhat(x))
+  if (anyNA(x)) return(NA_real_)
+  parts <- split(x, chain)
+  n <- floor(min(lengths(parts)) / 2)
+  if (n < 2L) return(NA_real_)
+  halves <- unlist(lapply(parts, \(v) list(v[seq_len(n)], v[length(v) - n + seq_len(n)])), recursive = FALSE)
+  w <- mean(vapply(halves, stats::var, numeric(1)))
+  if (!is.finite(w) || w <= 0) return(NA_real_)
+  between <- n * stats::var(vapply(halves, mean, numeric(1)))
+  sqrt(((n - 1) / n * w + between / n) / w)
+}
+
+# 幾條鏈的有效樣本數：各鏈的相加
+mcmc_ess_chains <- function(x, chain = NULL) {
+  if (is.null(chain) || length(unique(chain)) < 2L) return(mcmc_ess(x))
+  sum(vapply(split(x, chain), mcmc_ess, numeric(1)))
+}
+
 #' @rdname jaba-methods
 #' @export
 summary.jaba_cond_gibbs <- function(object, probs = c(0.025, 0.5, 0.975), ...) {
@@ -207,8 +231,10 @@ summary.jaba_cond_gibbs <- function(object, probs = c(0.025, 0.5, 0.975), ...) {
   if (length(probs) == 1L) q <- t(q)
   colnames(q) <- paste0("q", 100 * probs)
   out <- data.frame(par = colnames(d), mean = colMeans(d), sd = apply(d, 2L, stats::sd), q,
-    ess = apply(d, 2L, mcmc_ess), rhat = apply(d, 2L, mcmc_split_rhat), row.names = NULL, check.names = FALSE)
+    ess = apply(d, 2L, mcmc_ess_chains, chain = object$chain), rhat = apply(d, 2L, mcmc_rhat, chain = object$chain),
+    row.names = NULL, check.names = FALSE)
   attr(out, "n_draws") <- nrow(d)
+  attr(out, "n_chains") <- object$n_chains %||% 1L
   out
 }
 
@@ -228,8 +254,9 @@ as.matrix.jaba_cond_gibbs <- function(x, ...) x$draws
 #' @export
 print.jaba_cond_gibbs <- function(x, ...) {
   d <- x$draws
-  cat(sprintf("jaba Gibbs draws: %d kept draws of %d monitored elements, 1 chain%s\n", nrow(d), ncol(d),
-    if (!is.null(x$moves)) " (theta summed out)" else ""))
+  n_chains <- x$n_chains %||% 1L
+  cat(sprintf("jaba Gibbs draws: %d kept draws of %d monitored elements, %d chain%s%s\n", nrow(d), ncol(d), n_chains,
+    if (n_chains > 1L) "s" else "", if (!is.null(x$moves)) " (theta summed out)" else ""))
   acc <- x$accept
   acc <- acc[is.finite(acc)]
   if (length(acc) > 0L) {
@@ -243,7 +270,8 @@ print.jaba_cond_gibbs <- function(x, ...) {
     drift <- sum(s$rhat > 1.05, na.rm = TRUE)
     if (low > 0L) cat(sprintf("note: elements with fewer than 100 effective draws: %d; run more iterations\n", low))
     if (drift > 0L) {
-      cat(sprintf("note: elements with split R-hat above 1.05 (the two halves of the chain differ): %d; run longer\n", drift))
+      cat(sprintf("note: elements with split R-hat above 1.05 (%s): %d; run longer\n",
+        if (n_chains > 1L) "the chains or their halves differ" else "the two halves of the chain differ", drift))
     }
   }
   invisible(x)

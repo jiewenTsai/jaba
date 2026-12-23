@@ -17,7 +17,8 @@ cond_gibbs(
   moves = TRUE,
   collapse = FALSE,
   n_nodes = NULL,
-  n_weights = NULL
+  n_weights = NULL,
+  chains = 1
 )
 
 gibbs_sweep(cm, plan, state)
@@ -145,6 +146,14 @@ distribution with 4 degrees of freedom. The default is 50 points per
 free parameter, and at least 200: with fewer points and many parameters
 \code{mcse} itself is too small. \code{0} skips this.}
 
+\item{chains}{Number of chains. They are run one after another with R's
+random numbers, so \code{set.seed()} fixes all of them. With more than one,
+\code{draws} holds the chains one after another, \code{chain} says which chain a
+row comes from, and the R-hat of \code{summary()} compares the chains. All
+chains start from \code{init} unless \code{init} is an unnamed list with one set of
+starting values per chain; chains that start apart are what makes R-hat
+able to show more than one mode.}
+
 \item{state}{A sampler state (internal).}
 }
 \value{
@@ -152,7 +161,9 @@ A \code{jaba_cond_gibbs} object: a list with \code{draws} (a matrix, one
 column per element), \code{accept} (MH acceptance rates by block), \code{values}
 (the last state) and \code{plan}. \code{summary()} gives posterior means, standard
 deviations, quantiles, effective sample sizes and split R-hat; see
-\link{jaba-methods}.
+\link{jaba-methods}. With \code{chains} above 1 also \code{chain} and \code{n_chains};
+\code{values}, \code{accept} and the other fields are those of the first chain,
+except \code{eap} and \code{psd} (\code{collapse = TRUE}), which pool the chains.
 }
 \description{
 One sweep runs in this order:

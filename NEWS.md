@@ -7,6 +7,10 @@
 - `cond_gibbs()` returns a `jaba_cond_gibbs` object (still a list). `print()` and `summary()` give posterior
   means, standard deviations, quantiles, the effective sample size (Geyer's initial monotone sequence) and the
   split R-hat of the one chain. `coef()`, `vcov()` and `as.matrix()` work on it.
+- `cond_gibbs(chains = )` runs several chains, one after another. `summary()` then splits every chain in two and
+  gives the R-hat over all halves (equal to `posterior::rhat_basic(split = TRUE)`), and sums the effective sample
+  sizes. `init` can be a list with one set of starting values per chain. A 2-class LCA started from swapped
+  labels: R-hat 1.002 from one chain, 8.974 from two.
 - `cond_ecm()` warns when a mixture ends with identical classes (every unit has the same class probabilities).
   That is the symmetric point where ECM stops when it starts from equal classes; it used to be reported as
   converged with no message. `print()` says so too.
