@@ -1,4 +1,4 @@
-# jaba.cond 0.2.0
+# jaba.cond 0.3.0
 
 jaba.cond 讀 jaba.ir 編出來的 IR，替每個參數區塊決定更新方式，再用同一份計畫跑 Gibbs 抽樣和 ECM。使用者只寫 `jaba_model()`，不用手推全條件分配。
 
@@ -317,6 +317,17 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 抽樣器與分配核心放在 header-only 的 libjaba（`LinkingTo: libjaba`），jaba.cond 的 src 只剩逐元素的迴圈與節點堆疊的核心。改用 libjaba 前後，同一個種子的抽樣與概似值逐位相同。
 
 時間與記憶體基準：`bench/run.sh <library 路徑> <輸出 tsv>`，每個案例一個 Rscript，記錄秒數、R 堆積最大用量（gc 的 max used）與行程最大常駐記憶體（/usr/bin/time -l）。基準要用乾淨的編譯版：先刪掉 `src/*.o`，`devtools::load_all()` 留下的 -O0 物件檔會讓 `R CMD INSTALL` 慢一倍。
+
+## 0.3.0 新增
+
+- **寫出可以跑的程式**：`cond_code(cm, "gibbs")` 或 `cond_code(cm, "ecm")` 把一個模型的 Gibbs 抽樣器或 ECM 寫成純 R 的程式（含 Metropolis 區塊），可以讀、可以改、可以直接跑。`file =` 存成檔案。
+- **訊息圖**：`cond_messages(cm)` 給出模型的訊息圖，Gibbs 與 ECM 的程式都從同一組訊息寫出來。圖可以改：`set_message()`、`add_message()`、`drop_message()` 改訊息，`change_node()`、`add_node()` 改節點。改過的圖交給 `cond_code(g)`、`cond_gibbs(g)`、`cond_ecm(g)`。
+- **用規則定義演算法**：`cond_rules(g, "gibbs" | "em" | "ecm" | "marginal")` 把演算法寫成圖上每個節點一條規則（抽、取眾數、加總掉）。`set_rule()` 改一個節點的規則，`set_order()` 改順序，`cond_fit(r)` 執行。沒改過的圖配內建規則就交給引擎跑。
+- **邊際抽樣的 Gibbs 重寫**：`cond_gibbs(collapse = TRUE)` 每輪從三種動作挑一種：整組的獨立提議（常態近似混 t 分配）、隨機漫步、格點上的資料擴充掃描。掃描讓鏈走得進漏斗形的尾巴（斜率接近 0 的題目的難度）。結果多了 `moves`、`accept_rw`、`accept_da`、`proposal`，可以給 `init`。`cond_check_grid()` 檢查格點夠不夠細。
+  - 格點跟著參數走的模型（能力的標準差或共變異數要估、多個積分變數）：每算一次邊際概似就依那組參數重放格點。這類模型不做掃描，改用沿單一參數的切片抽樣補尾巴。每輪比不用 `collapse` 慢 10 到 30 倍。
+  - 起點不在眾數時會自己處理：鞍點（NRM）沿往上彎的方向離開，鏡像的眾數取斜率為正的那邊；ECM 把參數放在界上時照樣抽。
+  - 階層先驗套在參數區塊上（`b ~ normal(0, sg)`）、尺度被 ECM 送到 0 時會報錯，請改用 `collapse = FALSE`。
+- **ECM 離開鞍點**：`cond_ecm(saddle = TRUE)`（預設）。對稱的起點（NRM 的斜率、高階 DINA 的高階斜率從 0 出發）會讓 ECM 停在鞍點卻回報收斂。現在停下來後檢查曲率，是鞍點就走出去再跑，`left_saddle` 記離開幾次。適應式格點、bifactor、參數在界上時不檢查。
 
 ## 0.2.0 新增
 
