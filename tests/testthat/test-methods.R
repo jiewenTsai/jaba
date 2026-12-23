@@ -78,3 +78,31 @@ test_that("ess and split R-hat give known answers", {
   expect_equal(mcmc_ess(x), posterior::ess_basic(x), tolerance = 1e-3)
   expect_equal(mcmc_split_rhat(x), posterior::rhat_basic(x), tolerance = 1e-8)
 })
+
+test_that("a mixture left at the symmetric point is reported", {
+  set.seed(3)
+  N <- 150
+  J <- 6
+  person <- rep(seq_len(N), J)
+  item <- rep(seq_len(J), each = N)
+  z <- stats::rbinom(N, 1, 0.5) + 1
+  p_true <- rbind(rep(0.2, J), rep(0.8, J))
+  y <- stats::rbinom(N * J, 1, p_true[cbind(z[person], item)])
+  lca <- jaba.ir::jaba_model({
+    p ~ beta(1, 1, dim = c(2, J))
+    w ~ dirichlet(c(1, 1))
+    z ~ categorical(w, dim = N) |> enumerate()
+    y ~ bernoulli(p[z[person], item], observed = TRUE)
+  })
+  cm <- cond_model(lca, list(y = y, person = person, item = item, N = N, J = J))
+  # 預設起始值兩類相同：停在對稱點，以前回報收斂而沒有任何訊息
+  expect_warning(fit <- cond_ecm(cm, prior = "ml"), "classes are identical")
+  expect_true(fit$identical_classes)
+  expect_output(print(fit), "The classes are identical")
+  init <- cm$values
+  init$p <- rbind(rep(0.3, J), rep(0.7, J))
+  expect_no_warning(fit2 <- cond_ecm(cm, prior = "ml", init = init))
+  expect_false(fit2$identical_classes)
+  expect_gt(utils::tail(fit2$objective, 1), utils::tail(fit$objective, 1) + 50)
+  expect_equal(sort(rowMeans(fit2$values$p)), c(0.2, 0.8), tolerance = 0.1)
+})

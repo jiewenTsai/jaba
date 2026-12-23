@@ -298,7 +298,8 @@ test_that("gibbs_grid rejects enumerate(), handles 1 response pattern, and cond_
     y ~ bernoulli(p = p[z[person] + 1], observed = TRUE)
   })
   cm_en <- cond_model(m_enum, list(y = rep(0:1, 10), person = rep(1:10, 2)))
-  expect_error(cond_gibbs(cm_en, collapse = TRUE, n_iter = 5, n_burn = 5), "enumerate")
+  # 先跑的 ECM 從等類別的起始值出發，會發「classes are identical」的警告，這裡只看錯誤訊息
+  expect_error(suppressWarnings(cond_gibbs(cm_en, collapse = TRUE, n_iter = 5, n_burn = 5)), "enumerate")
 
   # gibbs_grid with a single collapsed response pattern (all persons identical)
   m_1pat <- jaba.ir::jaba_model({

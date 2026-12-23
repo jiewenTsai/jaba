@@ -450,6 +450,15 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
   if (isTRUE(setup$discrete)) {
     out$posterior <- weights
     colnames(out$posterior) <- setup$nodes[, 1]
+    # 每個人的類別事後機率都一樣：各類的參數相同，資料分不出類別。等類別的起始值讓 ECM 每一步都保持
+    # 對稱，停在這一點而且回報收斂（梯度是 0，但不是極大點）
+    spread <- if (nrow(weights) > 1 && ncol(weights) > 1) max(apply(weights, 2, \(x) max(x) - min(x))) else NA_real_
+    out$identical_classes <- is.finite(spread) && spread < 1e-8
+    if (out$identical_classes) {
+      warning("jaba: every unit has the same class probabilities, so the classes are identical. ECM stops at this ",
+        "symmetric point when it starts from equal classes, and it is not a maximum. Give `init` with different ",
+        "values per class (for example a high and a low probability).", call. = FALSE)
+    }
   } else if (!is.null(setup$latent)) {
     eta <- node_values(setup, nrow(weights))
     out$eap <- sapply(seq_len(dim(eta)[3]), \(j) rowSums(weights * eta[, , j]))
@@ -1777,6 +1786,9 @@ print.jaba_cond_ecm <- function(x, ...) {
   }
   if (length(x$at_bounds) > 0) {
     cat(sprintf("On a bound: %s\n", paste(utils::head(x$at_bounds, 8), collapse = ", ")))
+  }
+  if (isTRUE(x$identical_classes)) {
+    cat("The classes are identical (the symmetric point, not a maximum): give `init` with different values per class.\n")
   }
   tb <- setdiff(x$toward_boundary, x$at_bounds)
   if (length(tb) > 0) {

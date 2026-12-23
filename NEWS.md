@@ -7,6 +7,9 @@
 - `cond_gibbs()` returns a `jaba_cond_gibbs` object (still a list). `print()` and `summary()` give posterior
   means, standard deviations, quantiles, the effective sample size (Geyer's initial monotone sequence) and the
   split R-hat of the one chain. `coef()`, `vcov()` and `as.matrix()` work on it.
+- `cond_ecm()` warns when a mixture ends with identical classes (every unit has the same class probabilities).
+  That is the symmetric point where ECM stops when it starts from equal classes; it used to be reported as
+  converged with no message. `print()` says so too.
 - The help pages are now rendered from markdown (`code` and links were shown as typed before).
 - The package is renamed from jaba.cond to jaba. Load it with `library(jaba)`. The functions and the classes
   keep their names (`cond_model()`, `cond_gibbs()`, `cond_ecm()`, class `jaba_cond`). Messages start with

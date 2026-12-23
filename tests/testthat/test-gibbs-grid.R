@@ -19,7 +19,8 @@ test_that("the merged sampler returns parameters and person summaries", {
   expect_error(cond_gibbs(cm, n_iter = 5, n_burn = 5, collapse = TRUE, monitor = "theta"), "only the parameters")
   s <- cond_setup(cm, "gibbs", collapse = TRUE)
   expect_error(cond_fit(s, callbacks = cond_callback_progress()), "not available with collapse")
-  expect_error(cond_gibbs(cond_model(model_lca, sim_lca()), n_iter = 5, n_burn = 5, collapse = TRUE), "collapse = TRUE needs")
+  expect_error(suppressWarnings(cond_gibbs(cond_model(model_lca, sim_lca()), n_iter = 5, n_burn = 5, collapse = TRUE)),
+    "collapse = TRUE needs")
 })
 
 test_that("the curvature from Louis's identity equals the differenced gradient", {
