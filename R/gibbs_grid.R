@@ -817,7 +817,7 @@ marginal_laplace <- function(m, n_newton = 8, method = c("louis", "dense"), max_
     }
     if (!is.null(downhill) || !(floored || damped || moved > 1)) break
   }
-  if (any(u != u_start)) {
+  if (is.null(downhill) && (floored || damped || moved > 1) && any(u != u_start)) {
     H2 <- if (method == "louis") marginal_hessian_louis(m, u) else NULL
     if (is.null(H2)) H2 <- marginal_hessian_dense(m, u)
     if (all(is.finite(H2))) {
