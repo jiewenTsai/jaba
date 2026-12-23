@@ -295,7 +295,7 @@ E 步與目標函數每一類算一次，乘上人數。結果和不合併相同
 
 ## 來源
 
-抽樣器（Pólya–Gamma、截尾常態、反高斯等）原本從 birtRcpp 的 `src/rng.cpp` 搬來，演算法沒有改，現在放在 libjaba 的 `rng.hpp`。其中 Pólya–Gamma 抽樣器的步驟跟 BayesLogit 的實作相同，純 C++ 的 pnorm、qnorm 移植自 R 的 nmath，聲明在 libjaba 的 `inst/COPYRIGHTS`。`src/blocks.cpp` 照 birtRcpp 的 `blocks_r.cpp` 設計，改成逐元素的通用版本。
+抽樣器（Pólya–Gamma、截尾常態、反高斯等）原本從 birtRcpp 的 `src/rng.cpp` 搬來，演算法沒有改，現在放在 libjaba 的 `rng.hpp`。其中 Pólya–Gamma 抽樣器譯自 Julia 套件 PolyaGammaSamplers.jl（MIT），那個套件的寫法又跟著 BayesLogit，純 C++ 的 pnorm、qnorm 移植自 R 的 nmath，聲明在 libjaba 的 `inst/COPYRIGHTS`。`src/blocks.cpp` 照 birtRcpp 的 `blocks_r.cpp` 設計，改成逐元素的通用版本。
 
 ## 認知診斷模型（DINA、G-DINA、高階 DINA）
 
@@ -401,4 +401,4 @@ Rasch 家族（`partial_credit()` 不給 `disc`，或 `bernoulli(logit = theta[p
 
 jaba 是自由軟體，以 GNU General Public License 第 3 版或之後的版本（GPL (>= 3)）釋出，全文見 [LICENSE.md](LICENSE.md)。Copyright (C) 2026 Jie-Wen Tsai。
 
-jaba 連結 libjaba（GPL (>= 3)）。libjaba 裡有改寫自 R 的 nmath 與 BayesLogit 的部分，聲明在 libjaba 的 `inst/COPYRIGHTS`。jaba 另外呼叫 Rcpp、RcppArmadillo 與 RcppParallel，這些套件不包含在本套件內。
+jaba 連結 libjaba（GPL (>= 3)）。libjaba 裡有改寫自 R 的 nmath、PolyaGammaSamplers.jl 與 BayesLogit 的部分，聲明在 libjaba 的 `inst/COPYRIGHTS`。jaba 另外呼叫 Rcpp、RcppArmadillo 與 RcppParallel，這些套件不包含在本套件內。
