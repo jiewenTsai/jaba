@@ -139,10 +139,13 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
                      adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
                      collapse = TRUE, saddle = TRUE) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
+    if (!requireNamespace("jaba.code", quietly = TRUE)) {
+      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+    }
     # 沒改過的圖配內建的規則：交給引擎（所有設定都適用）
-    g <- graph_engine(cm, "ecm")
+    g <- jaba.code::code_graph_engine(cm, "ecm")
     if (is.null(g)) {
-      return(graph_fit(cm, "ecm", n_iter = if (missing(max_iter)) NULL else max_iter, tol = tol, n_nodes = n_nodes,
+      return(jaba.code::code_graph_fit(cm, "ecm", n_iter = if (missing(max_iter)) NULL else max_iter, tol = tol, n_nodes = n_nodes,
         init = if (missing(init)) list() else init))
     }
     if (missing(plan)) plan <- g$plan
@@ -610,16 +613,16 @@ ecm_squarem <- function(s0, step, evaluate, blocks, max_iter, tol, jump = NULL, 
     stale = moved, history = history)
 }
 
-# 區塊的值和無界尺度向量之間的轉換（SQUAREM 與 cond_check_ecm() 共用）
-ecm_pack <- function(blocks, values) {
-  unlist(lapply(blocks, \(b) block_to_free(b, values[[b$var]])), use.names = FALSE)
+# 區塊的值和無界尺度向量之間的轉換（SQUAREM、cond_se、marginal_frame 與 cond_check_ecm 共用）
+ecm_pack <- function(blocks, values, ordered_free = FALSE) {
+  unlist(lapply(blocks, \(b) block_to_free(b, values[[b$var]], ordered_free = ordered_free)), use.names = FALSE)
 }
 
-ecm_unpack <- function(blocks, u, values) {
+ecm_unpack <- function(blocks, u, values, ordered_free = FALSE) {
   pos <- 0
   for (b in blocks) {
     n <- block_n_free(b)
-    values[[b$var]][] <- block_from_free(b, u[pos + seq_len(n)])
+    values[[b$var]][] <- block_from_free(b, u[pos + seq_len(n)], ordered_free = ordered_free)
     pos <- pos + n
   }
   values

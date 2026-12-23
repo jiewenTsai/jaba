@@ -150,9 +150,12 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
                        mh = c("newton", "rw"), moves = TRUE, collapse = FALSE, n_nodes = NULL, n_weights = NULL) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
+    if (!requireNamespace("jaba.code", quietly = TRUE)) {
+      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+    }
     # 沒改過的圖配內建的 "gibbs" 規則：就是套件引擎做的事，交給引擎（所有設定都適用）
-    g <- graph_engine(cm, "gibbs")
-    if (is.null(g)) return(graph_fit(cm, "gibbs", n_iter = n_iter, n_burn = n_burn, init = if (missing(init)) list() else init))
+    g <- jaba.code::code_graph_engine(cm, "gibbs")
+    if (is.null(g)) return(jaba.code::code_graph_fit(cm, "gibbs", n_iter = n_iter, n_burn = n_burn, init = if (missing(init)) list() else init))
     if (missing(plan)) plan <- g$plan
     cm <- g$cm
   }

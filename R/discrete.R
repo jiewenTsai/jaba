@@ -199,6 +199,15 @@ dirichlet_children <- function(cm, v) {
 is_prob_identity <- function(cm, v, child) {
   fam <- cm$families[[child$decl]]
   if (fam$type != "prob") return(FALSE)
+  if (!isTRUE(child$dynamic) && all(expr_call_heads(fam$prob) %in% std_ast_funs) &&
+      all(expr_call_heads(fam$size) %in% std_ast_funs)) {
+    if (v %in% all.vars(fam$size)) return(FALSE)
+    lf <- jaba.ir::ir_linear_form(fam$prob, v, env = cm$input_env)
+    is_id <- lf$ok && lf$single_elem && identical(lf$degree, 1L) &&
+      is.numeric(lf$c0) && length(lf$c0) == 1L && isTRUE(abs(lf$c0) < 1e-12) &&
+      is.numeric(lf$c1) && length(lf$c1) == 1L && isTRUE(abs(lf$c1 - 1) < 1e-12)
+    return(is_id)
+  }
   for (state in 1:2) {
     values <- jitter_values(cm, cm$values)
     values[[v]][] <- stats::runif(length(values[[v]]), 0.05, 0.95)
@@ -342,8 +351,34 @@ beta_draw <- function(cm, b, values) {
 
 # ---- 無界尺度（SQUAREM、cond_check_ecm()）-----------------------------------------------
 
+# ordered() 無約束雙射（維持與原始變數相同的線性位置，使每個單位的第 h 個座標仍對應同一個位置群組）
+ordered_to_free <- function(x, ord_tr) {
+  u <- as.numeric(x)
+  lo <- ord_tr$lower
+  for (pos_b in ord_tr$blocks) {
+    vals <- u[pos_b]
+    u[pos_b[1L]] <- if (is.finite(lo)) log(pmax(vals[1L] - lo, 0)) else vals[1L]
+    if (length(pos_b) > 1L) u[pos_b[-1L]] <- log(pmax(diff(vals), 0))
+  }
+  u
+}
+
+ordered_from_free <- function(u, ord_tr) {
+  x <- as.numeric(u)
+  lo <- ord_tr$lower
+  for (pos_b in ord_tr$blocks) {
+    ub <- x[pos_b]
+    first_x <- if (is.finite(lo)) lo + exp(pmin(ub[1L], 700)) else ub[1L]
+    x[pos_b] <- if (length(pos_b) == 1L) first_x else cumsum(c(first_x, exp(pmin(ub[-1L], 700))))
+  }
+  x
+}
+
 # Dirichlet 區塊用加法對數比 log(w_k / w_K)，少一維（夾在正值內部避免 x[K] = 0 時 0/0 = NaN 與 ±Inf 擴散）
-block_to_free <- function(b, x) {
+# ordered_free = TRUE（cond_se、marginal_frame、cond_check_ecm）時 ordered() 走無約束對數差雙射；
+# SQUAREM 外插維持原參數化（ordered_free = FALSE）以保持既有 cond_ecm 軌跡逐位一致
+block_to_free <- function(b, x, ordered_free = FALSE) {
+  if (ordered_free && !is.null(b$ordered_tr)) return(ordered_to_free(x, b$ordered_tr))
   if (b$update == "dirichlet") {
     xc <- pmax(x, .Machine$double.xmin)
     xc <- xc / sum(xc)
@@ -353,7 +388,8 @@ block_to_free <- function(b, x) {
   to_free(x, b$support)
 }
 
-block_from_free <- function(b, u) {
+block_from_free <- function(b, u, ordered_free = FALSE) {
+  if (ordered_free && !is.null(b$ordered_tr)) return(ordered_from_free(u, b$ordered_tr))
   if (b$update %in% c("invwishart", "wishart")) return(as.numeric(chol_from_free(u, b$dim)))
   if (b$update == "dirichlet") {
     uc <- pmin(pmax(u, -700), 700)

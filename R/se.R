@@ -52,7 +52,7 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
         call. = FALSE)
     }
   }
-  u_hat <- ecm_pack(blocks, fit$values)
+  u_hat <- ecm_pack(blocks, fit$values, ordered_free = TRUE)
   fixed_ok <- unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, block_n_free(b)) else b$free))
   free <- is.finite(u_hat) & fixed_ok
   p <- sum(free)
@@ -77,7 +77,7 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
     u
   }
   n_eval <- 0
-  values_at <- function(v) ecm_unpack(blocks, full(v), fit$values)
+  values_at <- function(v) ecm_unpack(blocks, full(v), fit$values, ordered_free = TRUE)
   f <- function(v) {
     n_eval <<- n_eval + 1
     ecm_objective(cm, setup, values_at(v))$value

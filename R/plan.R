@@ -468,8 +468,19 @@ plan_unit_block <- function(cm, v, prior_decl, children) {
     }
     ch
   })
+  sup <- block_support(cm, prior_decl)
+  tr_v <- cm$graph_plan$transforms[[v]]
+  ord_tr <- if (!is.null(ord) && !is.null(tr_v) && identical(tr_v$kind, "ordered") && !is.finite(sup[2])) {
+    lo <- tr_v$info$lower %||% -Inf
+    is_log <- logical(n)
+    for (pos_b in tr_v$info$blocks) {
+      if (is.finite(lo)) is_log[pos_b[1L]] <- TRUE
+      if (length(pos_b) > 1L) is_log[pos_b[-1L]] <- TRUE
+    }
+    list(blocks = tr_v$info$blocks, lower = lo, is_log = is_log)
+  }
   list(var = v, prior_decl = prior_decl, n_elem = n, children = children, update = "mh",
-    support = block_support(cm, prior_decl), unit = unit, n_unit = max(unit), pos = pos)
+    support = sup, ordered_tr = ord_tr, unit = unit, n_unit = max(unit), pos = pos)
 }
 
 # 單位區塊每個單位的對數條件密度（不含擴充變數）

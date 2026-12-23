@@ -405,8 +405,8 @@ cond_check_ecm <- function(fit) {
   cm <- fit$collapse$cm %||% fit$cm
   setup <- fit$collapse$setup %||% fit$setup
   blocks <- fit$plan[setup$params]
-  pack <- function(values) ecm_pack(blocks, values)
-  unpack <- function(u) ecm_unpack(blocks, u, fit$values)
+  pack <- function(values) ecm_pack(blocks, values, ordered_free = TRUE)
+  unpack <- function(u) ecm_unpack(blocks, u, fit$values, ordered_free = TRUE)
   u_hat <- pack(fit$values)
   # 停在範圍上的元素（bounds，無界尺度是 ±Inf）固定不動，只檢查其他元素
   fixed_ok <- unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, block_n_free(b)) else b$free))
@@ -429,6 +429,16 @@ cond_check_ecm <- function(fit) {
   at_bound <- unlist(lapply(blocks, \(b) {
     x <- fit$values[[b$var]]
     if (b$update == "dirichlet") return(rep(any(x < 1e-8), block_n_free(b)))
+    if (!is.null(b$ordered_tr)) {
+      ab <- logical(length(x))
+      lo <- b$ordered_tr$lower
+      for (pos_b in b$ordered_tr$blocks) {
+        vals <- as.numeric(x)[pos_b]
+        if (is.finite(lo)) ab[pos_b[1L]] <- abs(vals[1L] - lo) < 1e-8
+        if (length(pos_b) > 1L) ab[pos_b[-1L]] <- diff(vals) < 1e-8
+      }
+      return(ab)
+    }
     # 共變數矩陣在 log-Cholesky 尺度上沒有邊界；特徵值接近 0 才算在邊界
     if (b$update %in% c("invwishart", "wishart")) {
       ev <- eigen(matrix(x, b$dim), symmetric = TRUE, only.values = TRUE)$values

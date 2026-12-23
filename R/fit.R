@@ -164,13 +164,16 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
     stop("jaba.cond: a graph needs rules to be run: cond_fit(cond_rules(g, \"gibbs\")), or \"em\", \"ecm\"", call. = FALSE)
   }
   if (inherits(object, "jaba_cond_rules")) {
+    if (!requireNamespace("jaba.code", quietly = TRUE)) {
+      stop("jaba.cond: install 'jaba.code' to run message graphs or rules", call. = FALSE)
+    }
     if (length(callbacks) > 0) stop("jaba.cond: callbacks are not available for rules; the program is in `fit$code`", call. = FALSE)
-    kind <- rules_kind(object)
-    if (!is.null(graph_engine(object, if (kind == "sampler") "gibbs" else "ecm"))) {
+    kind <- jaba.code::code_rules_kind(object)
+    if (!is.null(jaba.code::code_graph_engine(object, if (kind == "sampler") "gibbs" else "ecm"))) {
       if (kind == "sampler") return(cond_gibbs(object, n_iter = n_iter %||% 2000, n_burn = n_burn %||% 1000))
       return(cond_ecm(object, max_iter = n_iter %||% 1000))
     }
-    return(graph_fit(object, NULL, n_iter = n_iter, n_burn = n_burn))
+    return(jaba.code::code_graph_fit(object, NULL, n_iter = n_iter, n_burn = n_burn))
   }
   check_setup(object)
   if (inherits(callbacks, "jaba_cond_callback")) callbacks <- list(callbacks)
@@ -481,4 +484,19 @@ cond_draw_pg <- function(size, eta) {
     stop("jaba.cond: cond_draw_pg() needs finite `eta` and positive `size`", call. = FALSE)
   }
   as.vector(.draw_pg(rep_len(as.numeric(size), length(eta)), as.numeric(eta)))
+}
+
+#' Draw from a truncated normal distribution
+#'
+#' The sampler the Gibbs steps use for truncated normal conditionals and for
+#' the latent response of a probit row. Standalone code written by
+#' `jaba.code::cond_code()` calls it.
+#'
+#' @param mean,sd Mean and standard deviation before truncation.
+#' @param lower,upper Bounds (`-Inf` and `Inf` for none).
+#' @return A vector as long as `mean`.
+#' @export
+cond_draw_tnorm <- function(mean, sd = 1, lower = -Inf, upper = Inf) {
+  n <- length(mean)
+  as.vector(.draw_tnorm(as.numeric(mean), rep_len(as.numeric(sd), n), rep_len(as.numeric(lower), n), rep_len(as.numeric(upper), n)))
 }

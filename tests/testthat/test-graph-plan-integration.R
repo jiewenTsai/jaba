@@ -144,3 +144,100 @@ test_that("3-backend ML parity holds across jaba.cond, jaba, and jaba.torch on j
   expect_lt(max(abs(b_cond - b_rtmb)), 5e-4)
   expect_lt(max(abs(b_cond - b_torch)), 5e-4)
 })
+
+test_that("ordered() unconstrained bijection gives finite SE and exact EM-identity gradient even for tight cutpoints (< 2h)", {
+  set.seed(77)
+  N <- 60L
+  J <- 2L
+  person <- rep(seq_len(N), each = J)
+  item <- rep(seq_len(J), times = N)
+  th <- stats::rnorm(N)
+  # Item 1 has two very close cutpoints (gap ~ 2e-4 << 2 * h = 2e-3)
+  kap_true <- matrix(c(-0.0001, 0.0001, -0.8, 0.8), nrow = 2, byrow = TRUE)
+  p1 <- stats::plogis(kap_true[item, 1] - th[person])
+  p2 <- stats::plogis(kap_true[item, 2] - th[person]) - p1
+  p3 <- 1 - stats::plogis(kap_true[item, 2] - th[person])
+  probs <- cbind(p1, p2, p3)
+  y <- vapply(seq_len(N * J), \(r) sample.int(3L, 1L, prob = pmax(probs[r, ], 1e-12)), integer(1))
+  # Force at least 1 category-2 observation on item 1, or test directly at tight cutpoint values
+  dat <- list(N = N, J = J, person = person, item = item, y = y)
+  m_grm <- jaba.ir::jaba_model({
+    a ~ lognormal(0, 0.5, dim = J)
+    kap ~ normal(0, 2, dim = c(J, 2)) |> ordered()
+    theta ~ normal(0, 1, dim = N) |> quadrature(points = 11)
+    y ~ ordered_logistic(a[item] * theta[person], kap[item, ], observed = TRUE)
+  })
+  cm <- cond_model(m_grm, dat)
+  fit <- cond_ecm(cm, prior = "map", n_nodes = 11)
+  # Place item 1 cutpoints closer than 2 * h (gap = 2e-4, h = 1e-3) and verify cond_se & marginal_frame grad
+  fit_tight <- fit
+  fit_tight$values$kap[1, ] <- c(0.0, 2e-4)
+  se_res <- expect_no_warning(cond_se(fit_tight, method = "hessian", h = 1e-3))
+  expect_true(all(is.finite(se_res$se$kap)))
+  expect_true(all(se_res$se$kap > 0))
+
+  # Verify marginal_frame EM-identity gradient with Jacobian matches finite-difference lp(v) on ordered_tr
+  plan <- fit_tight$plan
+  setup <- fit_tight$setup
+  setup$stack_cache <- new.env(parent = emptyenv())
+  setup$stack_init <- fit_tight$values
+  mf <- jaba.cond:::marginal_frame(cm, setup, plan[setup$params], fit_tight$values, with_jacobian = TRUE)
+  g_em <- mf$grad(mf$u0, h = 1e-5)
+  eps <- 1e-5
+  g_fd <- vapply(seq_len(mf$p), \(i) {
+    ep <- replace(numeric(mf$p), i, eps)
+    (mf$lp(mf$u0 + ep)$value - mf$lp(mf$u0 - ep)$value) / (2 * eps)
+  }, numeric(1))
+  expect_equal(g_em, g_fd, tolerance = 1e-5)
+})
+
+test_that("collapse_patterns, is_prob_identity, is_mvn_affine, and is_mvn_mean_affine use zero jitter_values()", {
+  orig_jitter <- jaba.cond:::jitter_values
+  local({
+    testthat::local_mocked_bindings(
+      jitter_values = function(...) {
+        callers <- vapply(sys.calls(), \(cl) if (is.name(cl[[1L]])) as.character(cl[[1L]]) else "", character(1))
+        if ("expr_entry" %in% callers) return(orig_jitter(...))
+        forbidden <- intersect(callers, c(
+          "collapse_patterns", "row_score", "is_prob_identity",
+          "is_mvn_affine", "is_mvn_mean_affine"
+        ))
+        if (length(forbidden) > 0L) {
+          stop(sprintf("jitter_values() called by: %s", paste(forbidden, collapse = " -> ")))
+        }
+        orig_jitter(...)
+      },
+      .package = "jaba.cond"
+    )
+
+    # 1. collapse_patterns on Rasch
+    dat_r <- list(N = 20L, J = 3L, person = rep(1:20, each = 3L), item = rep(1:3, times = 20L),
+                  y = rep_len(c(0L, 1L, 1L, 0L, 1L, 0L), 60L))
+    m_r <- jaba.ir::jaba_model({
+      b ~ normal(0, 2, dim = J)
+      theta ~ normal(0, 1, dim = N) |> quadrature(points = 9)
+      y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+    })
+    f_r <- cond_ecm(cond_model(m_r, dat_r), collapse = TRUE)
+    expect_true(!is.null(f_r$collapse))
+
+    # 2. Beta conjugate block (is_prob_identity)
+    m_beta <- jaba.ir::jaba_model({
+      p ~ beta(2, 2, dim = J)
+      y ~ bernoulli(p = p[item], observed = TRUE)
+    })
+    pl_beta <- cond_plan(cond_model(m_beta, dat_r))
+    expect_equal(pl_beta$p$update, "beta")
+
+    # 3. 2D multi_normal + mvn_mean_children (is_mvn_affine + is_mvn_mean_affine)
+    dat_m <- c(dat_r, list(P0 = diag(2), z_mvn = seq(-1, 1, length.out = 60L)))
+    m_mvn <- jaba.ir::jaba_model({
+      mu ~ normal(0, 2, dim = 2)
+      eta ~ multi_normal(mu, prec = P0, dim = N) |> quadrature(points = 5)
+      z_mvn ~ normal(eta[person, 1] + 0.5 * eta[person, 2], 1, observed = TRUE)
+    })
+    pl_mvn <- cond_plan(cond_model(m_mvn, dat_m))
+    expect_equal(pl_mvn$eta$update, "mvnormal")
+    expect_equal(pl_mvn$mu$update, "normal")
+  })
+})

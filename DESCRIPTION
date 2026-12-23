@@ -1,6 +1,6 @@
 Package: jaba.cond
 Title: Conditional Updates (Gibbs and ECM) Planned from the jaba.ir Graph
-Version: 0.3.0
+Version: 0.4.0
 Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre"))
 Description: Reads the intermediate representation of a 'jaba.ir' model and
     plans how each block of parameters is updated: exact normal draws through
@@ -15,8 +15,8 @@ License: GPL (>= 3)
 Encoding: UTF-8
 Depends: R (>= 4.4.0)
 Imports: jaba.ir (>= 0.6.0), Rcpp, RcppParallel, stats, utils
-LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.3.0)
-Suggests: testthat (>= 3.0.0), pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
+LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.4.0)
+Suggests: testthat (>= 3.0.0), jaba.code, pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
 Remotes: jiewenTsai/jaba.ir, jiewenTsai/birtRcpp, jiewenTsai/libjaba
 Config/testthat/edition: 3
 RoxygenNote: 7.3.2

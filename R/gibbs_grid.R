@@ -27,10 +27,16 @@
 # 固定尺度的提議很少進去。所以這時多一種動作：挑一個有界的參數，沿它的座標做切片抽樣
 # （Neal 2003，往外踏再縮回），切片的寬度自己跟著尾巴伸長。
 
+# 逐元素（或 ordered 逐座標）對數 Jacobian 貢獻
+block_elem_log_jacobian <- function(b, u) {
+  if (!is.null(b$ordered_tr)) return(ifelse(b$ordered_tr$is_log, u, 0))
+  log_jacobian(u, b$support)
+}
+
 # 自由尺度的 log |dx / du|，給不是逐元素轉換的區塊
 block_log_jacobian <- function(b, u) {
   if (b$update == "dirichlet") {
-    x <- block_from_free(b, u)
+    x <- block_from_free(b, u, ordered_free = TRUE)
     return(sum(log(x)))
   }
   if (b$update %in% c("invwishart", "wishart")) {
@@ -40,7 +46,7 @@ block_log_jacobian <- function(b, u) {
     L[lower.tri(L, diag = TRUE)] <- u
     return(p * log(2) + sum((p - seq_len(p) + 2) * diag(L)))
   }
-  sum(log_jacobian(u, b$support)[rep_len(b$free %||% TRUE, length(u))])
+  sum(block_elem_log_jacobian(b, u)[rep_len(b$free %||% TRUE, length(u))])
 }
 
 grid_updates <- c("mh", "normal", "lasso", "gamma", "invgamma", "beta")
@@ -524,7 +530,7 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_ja
     }
     at
   }
-  u_hat <- ecm_pack(blocks, values)
+  u_hat <- ecm_pack(blocks, values, ordered_free = TRUE)
   n <- vapply(blocks, block_n_free, numeric(1))
   offset <- cumsum(c(0, n))[seq_along(n)]
   fixed_ok <- unlist(lapply(blocks, \(b) if (block_n_free(b) == b$n_elem) rep_len(b$free %||% TRUE, b$n_elem) else rep(TRUE, block_n_free(b))))
@@ -532,8 +538,10 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_ja
   # 從界內一點出發，marginal_laplace() 會把它移到自由尺度上的眾數
   # MH 區塊不會剛好停在界上，會停在 1e-100 這種值，自由尺度是 -230。這種「很遠」的值也可能是真的
   # （資料的單位很大或很小），所以先照原值找眾數，找不到才用 clamp_far 把它們當成在界上（見 grid_start()）
-  bounded <- unlist(lapply(blocks, \(b) rep(b$update %in% grid_updates && length(b$mvn_children) == 0 &&
-    any(is.finite(b$support)), block_n_free(b))))
+  bounded <- unlist(lapply(blocks, \(b) {
+    if (!is.null(b$ordered_tr)) return(b$ordered_tr$is_log)
+    rep(b$update %in% grid_updates && length(b$mvn_children) == 0 && any(is.finite(b$support)), block_n_free(b))
+  }))
   kink <- unlist(lapply(blocks, \(b) {
     if (b$update == "lasso" && isTRUE(setup$use_prior)) {
       abs(as.numeric(values[[b$var]]) - laplace_args(cm, b, values)$mu) < 1e-8
@@ -550,23 +558,25 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_ja
   } else {
     free <- is.finite(u_hat) & fixed_ok & !far & !kink
   }
-  # 可以做座標切片的元素：有界的參數、共變異數矩陣、機率向量
-  soft <- unlist(lapply(blocks, \(b) rep(b$update %in% c("invwishart", "wishart", "dirichlet") || any(is.finite(b$support)),
-    block_n_free(b))))
+  # 可以做座標切片的元素：有界的參數（含 ordered 的對數差座標）、共變異數矩陣、機率向量
+  soft <- unlist(lapply(blocks, \(b) {
+    if (!is.null(b$ordered_tr)) return(b$ordered_tr$is_log)
+    rep(b$update %in% c("invwishart", "wishart", "dirichlet") || any(is.finite(b$support)), block_n_free(b))
+  }))
   support <- lapply(blocks, \(b) b$support)
   full <- function(v) {
     u <- u_hat
     u[free] <- v
     u
   }
-  values_at <- function(v) ecm_unpack(blocks, full(v), values)
+  values_at <- function(v) ecm_unpack(blocks, full(v), values, ordered_free = TRUE)
   # 元素彼此獨立、有期望目標的區塊用 EM 恆等式算梯度；其他區塊（共變異數矩陣、機率向量、
   # 聯合抽的常態區塊）直接差分邊際後驗
   easy <- vapply(blocks, \(b) b$update %in% grid_updates && length(b$mvn_children) == 0, logical(1))
   jac <- function(u) sum(vapply(seq_along(blocks), \(k) {
     e <- offset[k] + seq_len(n[k])
     if (!easy[k]) return(block_log_jacobian(blocks[[k]], u[e]))
-    sum(log_jacobian(u[e], support[[k]])[free[e]])
+    sum(block_elem_log_jacobian(blocks[[k]], u[e])[free[e]])
   }, numeric(1)))
   lp <- function(v) {
     vals <- values_at(v)
@@ -601,19 +611,20 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_ja
   # （只差數值積分的誤差），所以這還是邊際目標的梯度
   grad <- function(v, h = 1e-4, weights = NULL) {
     u <- full(v)
-    at <- setup_at(ecm_unpack(blocks, u, values))
-    if (is.null(weights) || !is.null(adapt)) weights <- ecm_objective(cm, at, ecm_unpack(blocks, u, values))$weights
+    at <- setup_at(ecm_unpack(blocks, u, values, ordered_free = TRUE))
+    if (is.null(weights) || !is.null(adapt)) weights <- ecm_objective(cm, at, ecm_unpack(blocks, u, values, ordered_free = TRUE))$weights
     g <- numeric(length(u))
     for (gr in groups) {
       b <- blocks[[gr$block]]
       up <- um <- u
       up[gr$index] <- u[gr$index] + h
       um[gr$index] <- u[gr$index] - h
-      tp <- target(b, ecm_unpack(blocks, up, values), weights, at)
-      tm <- target(b, ecm_unpack(blocks, um, values), weights, at)
-      sp <- support[[gr$block]]
+      tp <- target(b, ecm_unpack(blocks, up, values, ordered_free = TRUE), weights, at)
+      tm <- target(b, ecm_unpack(blocks, um, values, ordered_free = TRUE), weights, at)
+      e_k <- offset[gr$block] + seq_len(n[gr$block])
+      loc <- gr$index - offset[gr$block]
       g[gr$index] <- (tp[gr$unit] - tm[gr$unit]) / (2 * h) +
-        if (with_jacobian) (log_jacobian(up[gr$index], sp) - log_jacobian(um[gr$index], sp)) / (2 * h) else 0
+        if (with_jacobian) (block_elem_log_jacobian(b, up[e_k])[loc] - block_elem_log_jacobian(b, um[e_k])[loc]) / (2 * h) else 0
     }
     hard <- which(free & rep(!easy, n))
     for (j in hard) {
@@ -622,7 +633,7 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_ja
     }
     g[free]
   }
-  free_of <- function(vals) ecm_pack(blocks, vals)[free]
+  free_of <- function(vals) ecm_pack(blocks, vals, ordered_free = TRUE)[free]
   # 每個區塊的元素在自由參數向量裡的位置（固定的元素是 NA）
   index <- stats::setNames(lapply(seq_along(blocks), \(k) {
     e <- offset[k] + seq_len(n[k])

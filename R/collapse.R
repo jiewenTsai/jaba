@@ -143,10 +143,40 @@ collapse_cached <- function(cm, v, kids, priors, N) {
   pat
 }
 
+# 確定性參數探測點（完全不呼叫亂數與 jitter_values，在自由尺度以確定性三角波微擾其他參數）
+det_probe_values <- function(cm, v, step_id) {
+  vals <- cm$values
+  if (step_id > 1L) {
+    wave_fn <- if (step_id == 2L) \(s) sin(1.7 * s + 0.3) else \(s) cos(2.3 * s + 0.7)
+    for (w in setdiff(cm$est_vars, v)) {
+      k <- defining_decl(cm, w)
+      d <- cm$ir$decls[[k]]
+      if (is_discrete_var(cm, w) || d$dist %in% c("ddirch", mat_dists)) next
+      sup <- block_support(cm, k)
+      x <- vals[[w]]
+      if (w %in% names(cm$ordered)) {
+        tr_w <- cm$graph_plan$transforms[[w]]
+        if (!is.null(tr_w) && identical(tr_w$kind, "ordered") && !is.finite(sup[2])) {
+          ord_tr <- list(blocks = tr_w$info$blocks, lower = tr_w$info$lower %||% -Inf)
+          uw <- ordered_to_free(x, ord_tr)
+          uw <- ifelse(is.finite(uw), uw, 0) + 0.25 * wave_fn(seq_along(uw))
+          vals[[w]][] <- ordered_from_free(uw, ord_tr)
+          next
+        }
+      }
+      uw <- to_free(x, sup)
+      uw <- ifelse(is.finite(uw), uw, 0) + 0.25 * wave_fn(seq_along(uw))
+      vals[[w]][] <- from_free(uw, sup)
+    }
+    vals <- enforce_fixed(cm, vals)
+  }
+  vals[[v]][] <- c(0.3173, -1.2871, 0.8641)[step_id]
+  vals
+}
+
 # 反應對積分變數的貢獻是不是「已知的分數 × 一個共同的倍數 × t」。是的話回傳每列的分數與基準反應，否則 NULL。
 #   部分給分：前 y - 1 個 disc 的和 × eta 對 t 的斜率，logit：y × 斜率
 # 倍數可以是要估的參數（所有題目共用一個斜率），但每題各有斜率時不行：總分的權重會隨參數變。
-# 在兩組參數值下各求一次係數，兩組要只差一個常數倍；eta 對 t 要是一次式
 row_score <- function(cm, v, k, probes) {
   d <- cm$ir$decls[[k]]
   args <- jaba.ir::ir_dist_args(d)
@@ -162,7 +192,32 @@ row_score <- function(cm, v, k, probes) {
   } else {
     return(NULL)
   }
-  # 每列每一類（基準類以外）的係數
+  # 符號快速判定：eta 對 v 為單一元素仿射，且斜率與 disc 完全不含自由估計參數時，無需多點探測
+  if (all(expr_call_heads(eta) %in% std_ast_funs) &&
+      (is.null(args$disc) || all(expr_call_heads(args$disc) %in% std_ast_funs))) {
+    lf <- jaba.ir::ir_linear_form(eta, v, env = cm$input_env)
+    if (!lf$ok || !lf$single_elem || !identical(lf$degree, 1L)) return(NULL)
+    if (!expr_reads_free_est(cm, list(lf$c1, args$disc))) {
+      vals0 <- probes[[1]]
+      at0 <- function(t) { vals0[[v]][] <- t; eval_decl(cm, k, eta, vals0) }
+      b0 <- at0(1) - at0(0)
+      if (!all(is.finite(b0))) return(NULL)
+      A <- if (!pcm) {
+        matrix(b0)
+      } else {
+        disc <- if (is.null(args$disc)) 1 else eval_decl_mat(cm, k, args$disc, vals0)
+        out <- matrix(disc, d$n_rows, L) * b0
+        for (h in seq_len(L)[-1]) out[, h] <- out[, h] + out[, h - 1]
+        out
+      }
+      ref <- which.max(abs(A))
+      if (length(ref) == 0 || A[ref] == 0) return(NULL)
+      A <- signif(A / A[ref], 12)
+      y <- decl_target(cm, k, cm$values)
+      return(if (pcm) list(score = cbind(0, A)[cbind(seq_along(y), y)], base = 1) else list(score = y * A[, 1], base = 0))
+    }
+  }
+  # 每列每一類（基準類以外）的係數（共用純量斜率參數或含自訂函數時用兩組確定性探測點比對比例不變性）
   coefs <- lapply(probes[2:3], \(vals) {
     at <- function(t) {
       vals[[v]][] <- t
@@ -190,26 +245,14 @@ row_score <- function(cm, v, k, probes) {
 
 # 每個人的類：pattern（長度 N，類的編號）、rep（每一類的代表人）、freq（人數）、rows（每個宣告留下的列
 # 與次數）、used（留下的列讀到的人）。鍵全部用整數碼向量化組合，不逐列、逐人呼叫 paste()。
-#
-# 一列的鍵：反應、讀到的估計變數元素（不含積分變數），以及積分變數設成同一個常數、其他參數取三組值時的
-# 對數概似。共變數這類只出現在式子裡的資料由後者分辨。有充分統計量的列，反應換成同一個基準值再算，
-# 真正的反應只進總分。一個人的鍵是他所有列的鍵（排序後），加上每個子宣告的總分
 collapse_patterns <- function(cm, v, kids, priors, N) {
   ir <- cm$ir
   decls <- vapply(c(kids, priors), `[[`, integer(1), "decl")
   if (is.null(ir$reads)) return(NULL)
   # 一列讀到積分變數的兩個元素（例如 theta[p] - theta[q]）不處理
   if (anyDuplicated(var_reads(cm, v)$row)) return(NULL)
-  # 三組探測值：起始值與兩組擾動值，積分變數在所有元素都設成同一個常數，
-  # 所以讀到哪個單位不影響結果，其他資料不同的列會得到不同的值
-  probes <- keep_seed({
-    set.seed(20261223)
-    lapply(1:3, \(s) {
-      vals <- if (s == 1) cm$values else jitter_values(cm, cm$values)
-      vals[[v]][] <- c(0.3173, -1.2871, 0.8641)[s]
-      vals
-    })
-  })
+  # 三組確定性探測值（零 jitter_values、零亂數）：若 ir_graph_plan 已確認宣告不含數值共變數資料則只需 1 次基準求值
+  probes <- lapply(1:3, \(s) det_probe_values(cm, v, s))
   # 子宣告的列讀到的其他估計變數（同一列重複讀到也無妨：相同的式子重複的方式相同）
   others <- lapply(setdiff(cm$est_vars, v), \(w) {
     r <- var_reads(cm, w)
@@ -229,7 +272,14 @@ collapse_patterns <- function(cm, v, kids, priors, N) {
     suff <- if (!is_prior) tryCatch(row_score(cm, v, k, probes), error = function(e) NULL)
     if (!is.null(suff)) total <- c(total, list(round(sum_by(suff$score, ch$elem, N), 8)))
     cols <- if (is_prior || !is.null(suff)) list() else list(decl_target(cm, k, cm$values))
-    for (vals in probes) {
+    gp_k <- cm$graph_plan$decls[[k]]
+    rhs_args <- jaba.ir::ir_dist_args(d)
+    no_cov <- !is.null(gp_k) && length(gp_k$data_covariates) == 0L && !d$truncated &&
+      all(unlist(lapply(rhs_args, expr_call_heads)) %in% std_ast_funs) &&
+      !any(d$index_names %in% unlist(lapply(rhs_args, \(e) all.vars(if (is.call(e) && identical(e[[1L]], as.name("["))) e[[2L]] else e))))
+    # 注意：當無數值共變數且迴圈變數未直接當數值時，讀到相同估計變數元素的列具有完全相同的概似形式，只需 1 組基準求值
+    use_probes <- if (no_cov && !any(d$index_names %in% jaba.ir:::ir_value_vars(rhs_args))) probes[1L] else probes
+    for (vals in use_probes) {
       if (!is.null(suff)) vals[[d$target]][] <- suff$base
       ll <- tryCatch(decl_loglik(cm, k, vals), error = function(e) NULL)
       if (is.null(ll) || length(ll) != d$n_rows) return(NULL)
