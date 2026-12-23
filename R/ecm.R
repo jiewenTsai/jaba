@@ -101,6 +101,22 @@
 #'   is the same as without collapsing (up to rounding); `eap`, `psd` and the
 #'   node weights are returned for every person. Models outside this scope,
 #'   or with no two persons alike, run without collapsing.
+#' @param saddle Check the point where ECM stops. A fixed point of ECM
+#'   need not be a mode: from a symmetric start (the slopes of a nominal
+#'   response model all at 0) every step keeps the symmetry and ECM stops
+#'   at a saddle point, where the gradient is 0 but the objective still
+#'   rises in some direction. With `saddle = TRUE` the curvature of the
+#'   objective is computed at the end; when it has such a direction, ECM
+#'   is run again from a point along it, at most twice, and the new fit
+#'   is kept when its objective is higher. When both sides give the same
+#'   objective (mirror modes: all slopes and the latent variable change
+#'   sign together) the fit with the larger parameter values is kept, so
+#'   the direction does not depend on rounding. `left_saddle` in the
+#'   result counts the restarts. The check needs a `quadrature()` variable
+#'   on a grid that does not move (it is skipped with adaptive quadrature
+#'   and for the bifactor reduction), and is skipped when a parameter ends
+#'   on a bound. It took up to a third of the time of the fit in what was
+#'   measured (2PL, 3000 persons, 20 items), usually much less.
 #' @section Graphs and rules:
 #' `cm` can also be a graph from [cond_messages()] (with your changes to
 #' messages and nodes) or rules from [cond_rules()] that do not draw. The
@@ -115,12 +131,13 @@
 #'   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
 #'   iterations run in all), `n_accepted` (accepted extrapolations),
 #'   `converged`, `n_patterns` (the number of groups of persons when the fit
-#'   was collapsed, otherwise `NULL`), and the settings.
+#'   was collapsed, otherwise `NULL`), `left_saddle` (see `saddle`), and the
+#'   settings.
 #' @export
 cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes = NULL,
                      max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,
                      adaptive = NULL, max_phases = 6, bounds = NULL, newton = TRUE, cm_steps = 1,
-                     collapse = TRUE) {
+                     collapse = TRUE, saddle = TRUE) {
   if (inherits(cm, c("jaba_cond_messages", "jaba_cond_rules"))) {
     # 沒改過的圖配內建的規則：交給引擎（所有設定都適用）
     g <- graph_engine(cm, "ecm")
@@ -131,8 +148,60 @@ cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes =
     if (missing(plan)) plan <- g$plan
     cm <- g$cm
   }
-  ecm_fit(cm, plan, match.arg(prior), n_nodes, max_iter, tol, if (missing(init)) NULL else init, accelerate,
-    adaptive, max_phases, bounds, newton, cm_steps, collapse)
+  prior <- match.arg(prior)
+  fit_from <- function(init) ecm_fit(cm, plan, prior, n_nodes, max_iter, tol, init, accelerate, adaptive, max_phases,
+    bounds, newton, cm_steps, collapse)
+  fit <- fit_from(if (missing(init)) NULL else init)
+  if (isTRUE(saddle)) fit <- ecm_leave_saddle(cm, fit, fit_from)
+  fit
+}
+
+# ECM 的不動點不一定是眾數。對稱的起點（NRM 的斜率全從 0 出發）每一步都保持對稱，ECM 停在鞍點：
+# 梯度是 0，但目標函數在某個方向還往上彎。在停下來的點算曲率（和 collapse 抽樣器的起點用同一套，
+# 見 R/gibbs_grid.R）。有往上彎的方向就沿它走出去再跑，最多兩次。兩邊一樣高（鏡像的眾數）時兩邊都跑，
+# 取參數值加起來比較大的。新的解目標函數沒有比較高就不換，所以結果不會比原來差
+ecm_leave_saddle <- function(cm, fit, fit_from, max_escapes = 2) {
+  fit$left_saddle <- 0L
+  for (k in seq_len(max_escapes)) {
+    down <- tryCatch(ecm_downhill(fit), error = function(e) NULL)
+    if (is.null(down)) break
+    fits <- lapply(grid_escape(down$m, down$downhill), \(v) {
+      init <- cm$values
+      init[down$params] <- v[down$params]
+      tryCatch(fit_from(enforce_fixed(cm, init)), error = function(e) NULL)
+    })
+    fits <- Filter(Negate(is.null), fits)
+    if (length(fits) == 0) break
+    top <- vapply(fits, \(f) utils::tail(f$objective, 1), numeric(1))
+    old <- utils::tail(fit$objective, 1)
+    if (!any(is.finite(top)) || max(top, na.rm = TRUE) <= old + 1e-6 * (1 + abs(old))) break
+    # 一樣高的（鏡像）裡面取參數值加起來比較大的
+    near <- which(is.finite(top) & top >= max(top, na.rm = TRUE) - 1e-6 * (1 + abs(old)))
+    size <- vapply(fits[near], \(f) sum(unlist(f$values[down$params])), numeric(1))
+    fit <- fits[[near[which.max(size)]]]
+    fit$left_saddle <- k
+  }
+  fit
+}
+
+# 停下來的那一點如果是鞍點，回報往上彎的方向；不是、或這個模型檢查不了，回 NULL
+ecm_downhill <- function(fit) {
+  setup <- fit$collapse$setup %||% fit$setup
+  if (is.null(setup) || is.null(setup$latent) || isTRUE(setup$discrete) || isTRUE(setup$adaptive) ||
+    !is.null(setup$bifactor)) return(NULL)
+  ccm <- fit$collapse$cm %||% fit$cm
+  cplan <- fit$collapse$plan %||% fit$plan
+  setup$stack_cache <- new.env(parent = emptyenv())
+  setup$stack_init <- fit$values
+  m <- marginal_frame(ccm, setup, cplan[setup$params], fit$values)
+  if (m$p == 0 || m$n_edge > 0 || m$n_far > 0) return(NULL)
+  H <- marginal_hessian_louis(m, m$u0) %||% marginal_hessian_dense(m, m$u0)
+  if (!all(is.finite(H))) return(NULL)
+  ev <- eigen(-H, symmetric = TRUE)
+  worst <- which.min(ev$values)
+  # 門檻比抽樣器的起點寬（千分之一）：這裡只是要抓對稱造成的鞍點，曲率的數值誤差不要當成鞍點
+  if (ev$values[worst] >= -1e-3 * max(abs(ev$values))) return(NULL)
+  list(m = m, params = setup$params, downhill = list(at = m$u0, dir = ev$vectors[, worst], curv = -ev$values[worst]))
 }
 
 # cond_ecm() 與 cond_fit() 共用。init 是 NULL 時用 cond_start() 的起始值。
@@ -151,7 +220,7 @@ ecm_fit <- function(cm, plan, prior, n_nodes, max_iter, tol, init, accelerate, a
   px <- if (prior == "ml" && is.null(bounds) && accelerate && length(custom) == 0) location_relax(cm, plan)
   if (!is.null(px)) {
     first <- cond_ecm(px$cm, px$plan, "ml", n_nodes, max_iter, tol, init, accelerate, adaptive, max_phases, NULL, newton,
-      cm_steps, collapse)
+      cm_steps, collapse, saddle = FALSE)
     init <- px$back(first$values)
   }
   plan <- ald_blocks_numeric(plan)

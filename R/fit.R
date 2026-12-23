@@ -30,8 +30,8 @@
 #' @param ... Settings of the method: any argument of [cond_gibbs()]
 #'   (`init`, `monitor`, `rng`, `mh`, `moves`) or of [cond_ecm()] (`prior`,
 #'   `n_nodes`, `tol`, `init`, `accelerate`, `adaptive`, `max_phases`,
-#'   `bounds`, `newton`, `cm_steps`, `collapse`). The number of iterations
-#'   goes to [cond_fit()].
+#'   `bounds`, `newton`, `cm_steps`, `collapse`, `saddle`). The number of
+#'   iterations goes to [cond_fit()].
 #' @return An object of class `jaba_cond_setup`.
 #' @examples
 #' \dontrun{
@@ -143,7 +143,9 @@ check_setup <- function(object) {
 #' watch plain ECM. Two things are not passes and are not shown to
 #' callbacks: the fit on the model with free locations that [cond_ecm()]
 #' runs first for `prior = "ml"`, and the jump along drifting elements every
-#' 25 iterations (`newton = TRUE`).
+#' 25 iterations (`newton = TRUE`). The check for a saddle point at the end
+#' (`saddle` in [cond_ecm()]) runs ECM again, so it is left out when there
+#' are steps of your own or callbacks.
 #'
 #' @param object A `jaba_cond_setup` from [cond_setup()], or rules from
 #'   [cond_rules()]. Rules are run as the program [cond_code()] writes for
@@ -188,9 +190,13 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
       o$monitor %||% setdiff(cm$est_vars, cm$cml$excluded), match.arg(o$rng %||% "stream", c("stream", "r")),
       match.arg(o$mh %||% "newton", c("newton", "rw")), o$moves %||% TRUE, object$custom, callbacks))
   }
-  ecm_fit(cm, object$plan, match.arg(o$prior %||% "map", c("map", "ml")), o$n_nodes, n_iter %||% 1000, o$tol %||% 1e-8,
-    o$init, o$accelerate %||% TRUE, o$adaptive, o$max_phases %||% 6, o$bounds, o$newton %||% TRUE, o$cm_steps %||% 1,
-    o$collapse %||% TRUE, object$custom, callbacks)
+  fit_from <- function(init) ecm_fit(cm, object$plan, match.arg(o$prior %||% "map", c("map", "ml")), o$n_nodes,
+    n_iter %||% 1000, o$tol %||% 1e-8, init, o$accelerate %||% TRUE, o$adaptive, o$max_phases %||% 6, o$bounds,
+    o$newton %||% TRUE, o$cm_steps %||% 1, o$collapse %||% TRUE, object$custom, callbacks)
+  fit <- fit_from(o$init)
+  # 鞍點的檢查會重跑 ECM。有自己的步驟或回呼時不做：回呼會看到兩次擬合
+  if (length(object$custom) == 0 && length(callbacks) == 0 && !isFALSE(o$saddle)) fit <- ecm_leave_saddle(cm, fit, fit_from)
+  fit
 }
 
 # ---- 回呼 ---------------------------------------------------------------------

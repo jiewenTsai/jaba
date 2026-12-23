@@ -38,5 +38,7 @@ go down between passes. Use `accelerate = FALSE` in [cond_setup()] to
 watch plain ECM. Two things are not passes and are not shown to
 callbacks: the fit on the model with free locations that [cond_ecm()]
 runs first for `prior = "ml"`, and the jump along drifting elements every
-25 iterations (`newton = TRUE`).
+25 iterations (`newton = TRUE`). The check for a saddle point at the end
+(`saddle` in [cond_ecm()]) runs ECM again, so it is left out when there
+are steps of your own or callbacks.
 }

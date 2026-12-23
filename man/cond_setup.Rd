@@ -16,8 +16,8 @@ cond_setup(cm, method = c("gibbs", "ecm"), plan = cond_plan(cm), ...)
 \item{...}{Settings of the method: any argument of [cond_gibbs()]
 (`init`, `monitor`, `rng`, `mh`, `moves`) or of [cond_ecm()] (`prior`,
 `n_nodes`, `tol`, `init`, `accelerate`, `adaptive`, `max_phases`,
-`bounds`, `newton`, `cm_steps`, `collapse`). The number of iterations
-goes to [cond_fit()].}
+`bounds`, `newton`, `cm_steps`, `collapse`, `saddle`). The number of
+iterations goes to [cond_fit()].}
 }
 \value{
 An object of class `jaba_cond_setup`.

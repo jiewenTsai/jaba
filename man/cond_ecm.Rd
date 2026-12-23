@@ -18,7 +18,8 @@ cond_ecm(
   bounds = NULL,
   newton = TRUE,
   cm_steps = 1,
-  collapse = TRUE
+  collapse = TRUE,
+  saddle = TRUE
 )
 }
 \arguments{
@@ -84,6 +85,23 @@ items, responses and covariates) are grouped, as mirt and TAM do. The fit
 is the same as without collapsing (up to rounding); `eap`, `psd` and the
 node weights are returned for every person. Models outside this scope,
 or with no two persons alike, run without collapsing.}
+
+\item{saddle}{Check the point where ECM stops. A fixed point of ECM
+need not be a mode: from a symmetric start (the slopes of a nominal
+response model all at 0) every step keeps the symmetry and ECM stops
+at a saddle point, where the gradient is 0 but the objective still
+rises in some direction. With `saddle = TRUE` the curvature of the
+objective is computed at the end; when it has such a direction, ECM
+is run again from a point along it, at most twice, and the new fit
+is kept when its objective is higher. When both sides give the same
+objective (mirror modes: all slopes and the latent variable change
+sign together) the fit with the larger parameter values is kept, so
+the direction does not depend on rounding. `left_saddle` in the
+result counts the restarts. The check needs a `quadrature()` variable
+on a grid that does not move (it is skipped with adaptive quadrature
+and for the bifactor reduction), and is skipped when a parameter ends
+on a bound. It took up to a third of the time of the fit in what was
+measured (2PL, 3000 persons, 20 items), usually much less.}
 }
 \value{
 A list with `values`, `objective` (the trace, one entry per
@@ -91,7 +109,8 @@ A list with `values`, `objective` (the trace, one entry per
   (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
   iterations run in all), `n_accepted` (accepted extrapolations),
   `converged`, `n_patterns` (the number of groups of persons when the fit
-  was collapsed, otherwise `NULL`), and the settings.
+  was collapsed, otherwise `NULL`), `left_saddle` (see `saddle`), and the
+  settings.
 }
 \description{
 If the model marks one variable with `|> quadrature()`, that variable is

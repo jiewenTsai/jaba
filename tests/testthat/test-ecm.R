@@ -64,3 +64,61 @@ test_that("ECM with a hierarchical precision (MAP, no quadrature) is monotone", 
   expect_true(all(fit$values$tau > 0) && fit$values$phi > 0)
   expect_gt(fit$iterations, 2)
 })
+
+test_that("ECM leaves a saddle point: NRM slopes that start at 0", {
+  # 斜率全從 0 出發時正負對稱，ECM 每一步都保持對稱，停在斜率是 0 的鞍點還回報收斂
+  d <- sim_poly(N = 400, J = 3, K = 3, type = "gpcm")
+  d$zero <- matrix(c(0, NA, NA), 3, 3, byrow = TRUE)
+  cm <- cond_model(model_nrm, d)
+  stuck <- cond_ecm(cm, saddle = FALSE)
+  expect_true(stuck$converged)
+  expect_lt(max(abs(stuck$values$sl)), 1e-6)
+  expect_null(stuck$left_saddle)
+  fit <- cond_ecm(cm)
+  expect_equal(fit$left_saddle, 1L)
+  expect_true(fit$converged)
+  expect_gt(tail(fit$objective, 1), tail(stuck$objective, 1) + 10)
+  # 兩個鏡像的眾數一樣高，取斜率為正的：能力估計和總分同方向
+  expect_true(all(as.numeric(fit$values$sl)[4:9] > 0.3))
+  expect_gt(cor(as.numeric(fit$eap), as.numeric(tapply(d$y, d$person, sum))), 0.9)
+  # 新的解是眾數：再檢查一次沒有往上彎的方向
+  expect_null(ecm_downhill(fit))
+  # ML 也一樣；cond_fit() 沒有自己的步驟與回呼時走同一條路
+  ml <- cond_ecm(cm, prior = "ml")
+  expect_equal(ml$left_saddle, 1L)
+  expect_true(all(as.numeric(ml$values$sl)[4:9] > 0.3))
+  expect_equal(cond_fit(cond_setup(cm, "ecm"))$values, fit$values)
+  expect_lt(max(abs(cond_fit(cond_setup(cm, "ecm", saddle = FALSE))$values$sl)), 1e-6)
+  # 從鏡像的眾數附近出發的人，留在那個眾數（那不是鞍點）
+  init <- fit$values
+  init$sl <- -init$sl
+  mirror <- cond_ecm(cm, init = init)
+  expect_equal(mirror$left_saddle, 0L)
+  expect_true(all(as.numeric(mirror$values$sl)[4:9] < -0.3))
+  expect_equal(tail(mirror$objective, 1), tail(fit$objective, 1), tolerance = 1e-6)
+})
+
+test_that("the saddle check leaves other fits alone", {
+  cm <- cond_model(model_2pl, sim_2pl(N = 400, J = 8))
+  off <- cond_ecm(cm, saddle = FALSE)
+  on <- cond_ecm(cm)
+  expect_equal(on$left_saddle, 0L)
+  expect_identical(on$values, off$values)
+  expect_identical(on$objective, off$objective)
+  # 參數停在界上時不檢查（反向計分的題目，斜率在下界 0）
+  d <- sim_2pl(N = 300, J = 6, seed = 3)
+  d$y[d$item == 1] <- 1L - d$y[d$item == 1]
+  bound <- cond_ecm(cond_model(model_2pl, d))
+  expect_equal(bound$left_saddle, 0L)
+  expect_lt(bound$values$a[1], 1e-8)
+})
+
+test_that("ECM leaves the saddle of a higher-order DINA model (higher-order slopes that start at 0)", {
+  cm <- cond_model(model_hodina, sim_hodina())
+  stuck <- cond_ecm(cm, saddle = FALSE)
+  expect_lt(max(abs(stuck$values$lam)), 1e-6)
+  fit <- cond_ecm(cm)
+  expect_equal(fit$left_saddle, 1L)
+  expect_true(all(fit$values$lam > 0.5))
+  expect_gt(tail(fit$objective, 1), tail(stuck$objective, 1) + 10)
+})
