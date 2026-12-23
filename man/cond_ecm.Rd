@@ -53,7 +53,7 @@ the posteriors is not counted.}
 \code{list(guess = c(-9.21, 9.21))}, in the scale of the variable. ML
 estimates on the boundary of the parameter space (a probability going to
 0, its logit to -Inf) make EM converge sublinearly; a bound stops such an
-element at the bound (GDINA keeps probabilities in \link{1e-4, 1 - 1e-4},
+element at the bound (GDINA keeps probabilities between \code{1e-4} and \code{1 - 1e-4},
 that is logits in +-9.21) and lets the others converge. \code{fit$at_bounds}
 lists the elements that end on a bound.}
 
@@ -168,9 +168,9 @@ turns the check off.
 }
 \section{Graphs and rules}{
 
-\code{cm} can also be a graph from \code{\link[=cond_messages]{cond_messages()}} (with your changes to
-messages and nodes) or rules from \code{\link[=cond_rules]{cond_rules()}} that do not draw. The
-fit is then the program \code{\link[=cond_code]{cond_code()}} writes, run in plain R: plain ECM
+\code{cm} can also be a graph from \code{\link[jaba.code:cond_messages]{jaba.code::cond_messages()}} (with your changes to
+messages and nodes) or rules from \code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}} that do not draw. The
+fit is then the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes, run in plain R: plain ECM
 with the \code{quadrature()} variable summed out, or EM for the joint mode when
 the model has none. Only \code{n_nodes}, \code{max_iter}, \code{tol} and \code{init} are used.
 The result is the list the program returns, with \code{code} and \code{rules}.

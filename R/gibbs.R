@@ -58,9 +58,9 @@
 #'   answered; the directions in which this is slowest (up to three) are found
 #'   during burn-in and get a random walk step of their own.
 #' @section Graphs and rules:
-#' `cm` can also be a graph from [cond_messages()] (with your changes to
-#' messages and nodes) or rules from [cond_rules()] that draw. The sampler is
-#' then the program [cond_code()] writes, run in plain R: with the same seed
+#' `cm` can also be a graph from [jaba.code::cond_messages()] (with your changes to
+#' messages and nodes) or rules from [jaba.code::cond_rules()] that draw. The sampler is
+#' then the program [jaba.code::cond_code()] writes, run in plain R: with the same seed
 #' the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
 #' mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
 #' The result also has `code` and `rules`. An unchanged graph with the

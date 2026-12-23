@@ -181,9 +181,9 @@ random walk step of each element is tuned toward an acceptance rate of 0.44.
 }
 \section{Graphs and rules}{
 
-\code{cm} can also be a graph from \code{\link[=cond_messages]{cond_messages()}} (with your changes to
-messages and nodes) or rules from \code{\link[=cond_rules]{cond_rules()}} that draw. The sampler is
-then the program \code{\link[=cond_code]{cond_code()}} writes, run in plain R: with the same seed
+\code{cm} can also be a graph from \code{\link[jaba.code:cond_messages]{jaba.code::cond_messages()}} (with your changes to
+messages and nodes) or rules from \code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}} that draw. The sampler is
+then the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes, run in plain R: with the same seed
 the draws of an unchanged graph are those of \code{cond_gibbs(cm, rng = "r", mh = "rw", moves = FALSE)}. Only \code{n_iter}, \code{n_burn} and \code{init} are used.
 The result also has \code{code} and \code{rules}. An unchanged graph with the
 built-in \code{"gibbs"} rules is what this function does already: it is run as

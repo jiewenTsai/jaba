@@ -8,7 +8,7 @@ cond_fit(object, n_iter = NULL, n_burn = NULL, callbacks = list())
 }
 \arguments{
 \item{object}{A \code{jaba_cond_setup} from \code{\link[=cond_setup]{cond_setup()}}, or rules from
-\code{\link[=cond_rules]{cond_rules()}}. Rules are run as the program \code{\link[=cond_code]{cond_code()}} writes for
+\code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}}. Rules are run as the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes for
 them (plain R, without callbacks); the result also has \code{code} and
 \code{rules}. Built-in rules on an unchanged graph that \code{\link[=cond_gibbs]{cond_gibbs()}} or
 \code{\link[=cond_ecm]{cond_ecm()}} already implement are run by those functions.}

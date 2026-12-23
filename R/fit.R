@@ -148,7 +148,7 @@ check_setup <- function(object) {
 #' are steps of your own or callbacks.
 #'
 #' @param object A `jaba_cond_setup` from [cond_setup()], or rules from
-#'   [cond_rules()]. Rules are run as the program [cond_code()] writes for
+#'   [jaba.code::cond_rules()]. Rules are run as the program [jaba.code::cond_code()] writes for
 #'   them (plain R, without callbacks); the result also has `code` and
 #'   `rules`. Built-in rules on an unchanged graph that [cond_gibbs()] or
 #'   [cond_ecm()] already implement are run by those functions.

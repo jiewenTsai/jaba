@@ -1,6 +1,7 @@
 useDynLib(jaba, .registration = TRUE)
 importFrom(Rcpp, sourceCpp)
 importFrom(RcppParallel, RcppParallelLibs)
+importFrom(stats, coef, vcov, logLik, nobs, confint)
 export(cond_threads)
 export(cond_model)
 export(cond_plan)

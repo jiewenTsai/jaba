@@ -73,7 +73,7 @@
 #'   `list(guess = c(-9.21, 9.21))`, in the scale of the variable. ML
 #'   estimates on the boundary of the parameter space (a probability going to
 #'   0, its logit to -Inf) make EM converge sublinearly; a bound stops such an
-#'   element at the bound (GDINA keeps probabilities in [1e-4, 1 - 1e-4],
+#'   element at the bound (GDINA keeps probabilities between `1e-4` and `1 - 1e-4`,
 #'   that is logits in +-9.21) and lets the others converge. `fit$at_bounds`
 #'   lists the elements that end on a bound.
 #' @param newton When elements keep drifting toward the boundary (ML with a
@@ -118,9 +118,9 @@
 #'   on a bound. It took up to a third of the time of the fit in what was
 #'   measured (2PL, 3000 persons, 20 items), usually much less.
 #' @section Graphs and rules:
-#' `cm` can also be a graph from [cond_messages()] (with your changes to
-#' messages and nodes) or rules from [cond_rules()] that do not draw. The
-#' fit is then the program [cond_code()] writes, run in plain R: plain ECM
+#' `cm` can also be a graph from [jaba.code::cond_messages()] (with your changes to
+#' messages and nodes) or rules from [jaba.code::cond_rules()] that do not draw. The
+#' fit is then the program [jaba.code::cond_code()] writes, run in plain R: plain ECM
 #' with the `quadrature()` variable summed out, or EM for the joint mode when
 #' the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
 #' The result is the list the program returns, with `code` and `rules`.
