@@ -5,11 +5,17 @@
 #   1. 參數 | 資料（能力已積掉）：沒有現成的條件分配，用 MH
 #   2. 能力 | 參數、資料：在格點上是精確的離散分配。這裡不抽，直接把它的平均與變異數對抽樣平均
 #      （Rao-Blackwell），得到每個人的 eap 與 psd
-# 第 1 段的提議分配來自眾數的常態近似 N(m, S)，S 是自由尺度上負 Hessian 的反矩陣：
-#   u' = m + rho (u - m) + sqrt(1 - rho^2) L z，L L' = S
-# 這個提議對 N(m, S) 可逆，接受率是 w(u') / w(u)，w 是目標除以 N(m, S)。rho = 0 就是獨立提議。
-# 預燒時依接受率調 rho。之後再走一步隨機漫步 u' = u + rw L z（見迴圈前的說明）。
-# 一輪算兩次邊際目標，成本看類數，不看人數。
+# 第 1 段一輪做一個動作，三種動作隨機挑一種。挑哪一種不看目前的位置，每一種各自保持目標分配，
+# 所以混合起來也保持（Tierney 1994）。S 是自由尺度上負 Hessian 的反矩陣，L L' = S：
+#   獨立提議：0.8 N(m, S) + 0.2 t4(m, S)。只用常態的話，後驗尾巴比它厚時「目標除以提議」沒有上界，
+#     鏈很少被提議到尾巴、到了又很難離開（Mengersen 與 Tweedie 1996），散布偏小而且每個種子不同。
+#     混進 t 就有上界。只用 t 的話維度高時接受率掉很多（121 維：0.11 對常態的 0.43）
+#   隨機漫步：u' = u + rw L z。獨立提議接受率低時的主力
+#   格點上的資料擴充：從能力在格點上的條件分配（就是 E 步的權重）替每個人抽一個節點，
+#     再用 cond_gibbs() 的條件分配把參數更新一輪，能力每次重抽、不留到下一輪（Tanner 與 Wong 1987）。
+#     slope * (theta - b) 這種模型在斜率小的地方難度的範圍變寬（漏斗形），固定尺度的提議在那裡走不動，
+#     條件分配會自己跟著變寬。成本看人數，所以人合併得多時少做（見 grid_da()）
+# 獨立提議與隨機漫步各算一次邊際目標，成本看類數，不看人數。
 # 梯度用 EM 的恆等式：邊際目標的梯度等於期望完整資料對數概似（事後權重固定）的梯度，
 # 所以直接差分 ECM 的 expected_*_target()，一個區塊只要幾次。Hessian 再差分梯度。
 # 格點在一開始的 ECM 解上定好（適應式格點也在那裡定），抽樣時不再移動。
@@ -32,36 +38,47 @@ block_log_jacobian <- function(b, u) {
 
 grid_updates <- c("mh", "normal", "lasso", "gamma", "invgamma", "beta")
 
-gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = 200) {
+gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = 200, init = NULL) {
   if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
+  # 掃描裡的擴充變數用平行亂數流（種子來自 R 的亂數，set.seed() 照樣重現），不看使用者的設定
+  old <- options(jaba.cond.rng = "stream")
+  on.exit(options(old), add = TRUE)
   t0 <- proc.time()[[3]]
-  start <- ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, NULL, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
-  ccm <- start$collapse$cm %||% start$cm
-  cplan <- start$collapse$plan %||% start$plan
-  setup <- start$collapse$setup %||% start$setup
-  blocks <- cplan[setup$params]
-  if (is.null(setup$latent) || isTRUE(setup$discrete)) {
-    stop("jaba.cond: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
+  # 起點要是眾數。ECM 停在鞍點時（例如 NRM 的斜率從 0 出發，正負對稱），負 Hessian 不是正定，
+  # 常態近似沒有意義。沿最負的方向走出去，從那裡再跑一次 ECM，最多三次
+  for (attempt in 1:4) {
+    start <- ecm_fit(cm, plan, "map", n_nodes, 1000, 1e-6, init, TRUE, NULL, 6, NULL, FALSE, 1, TRUE)
+    ccm <- start$collapse$cm %||% start$cm
+    cplan <- start$collapse$plan %||% start$plan
+    setup <- start$collapse$setup %||% start$setup
+    blocks <- cplan[setup$params]
+    if (is.null(setup$latent) || isTRUE(setup$discrete)) {
+      stop("jaba.cond: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
+    }
+    setup$stack_cache <- new.env(parent = emptyenv())
+    setup$stack_init <- start$values
+    m <- marginal_frame(ccm, setup, blocks, start$values)
+    t1 <- proc.time()[[3]]
+    lap <- marginal_laplace(m)
+    if (is.null(lap$downhill) || attempt == 4) break
+    init <- cm$values
+    init[setup$params] <- grid_escape(m, lap$downhill)[setup$params]
   }
-  setup$stack_cache <- new.env(parent = emptyenv())
-  setup$stack_init <- start$values
+  if (!is.null(lap$downhill)) {
+    warning("jaba.cond: the ECM fit that starts the sampler is not at a mode (the curvature there is not negative definite); ",
+      "the proposals may be poor. Give other starting values with `init`", call. = FALSE)
+  }
   monitor <- monitor %||% setup$params
   if (!all(monitor %in% setup$params)) {
     stop("jaba.cond: with collapse = TRUE only the parameters can be monitored; the quadrature variable is summarized in `eap` and `psd`", call. = FALSE)
   }
-  m <- marginal_frame(ccm, setup, blocks, start$values)
-  t1 <- proc.time()[[3]]
-  lap <- marginal_laplace(m)
   t2 <- proc.time()[[3]]
   if (verbose) message(sprintf("jaba.cond: %d free parameters; ECM %.1f s, curvature %.1f s", m$p, t1 - t0, t2 - t1))
   u <- lap$mode
   cur <- m$lp(u)
-  w_of <- function(u, lp) lp + 0.5 * sum(backsolve(lap$R, u - lap$mode, transpose = TRUE)^2)
-  # 獨立提議（rho = 0）用自由度 4 的 t 分配 t(m, S)，不用常態：尾巴比後驗厚，目標除以提議就有上界，
-  # 鏈走到尾巴不會卡住。rho > 0 的提議只對常態可逆，照舊
-  t_df <- 4
-  wt_of <- function(u, lp) lp + 0.5 * (t_df + m$p) * log1p(sum(backsolve(lap$R, u - lap$mode, transpose = TRUE)^2) / t_df)
-  cur_w <- w_of(u, cur$value)
+  # 提議的中心與尺度。先用眾數的常態近似，預燒前半結束後換成抽樣值自己的平均與共變異數（見迴圈）
+  prop <- list(center = lap$mode, R = lap$R, adapted = FALSE, df = 4, share_t = 0.2)
+  da <- grid_da(cm, plan, start, setup, m, cur, lap)
   values <- m$values_at(u)
   col_names <- unlist(lapply(monitor, \(v) elem_names(v, length(values[[v]]))))
   draws <- matrix(NA_real_, n_iter, length(col_names), dimnames = list(NULL, col_names))
@@ -76,51 +93,67 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   stale <- grid_stale(setup, cur$weights)
   mom <- moments(cur$weights)
   m1 <- m2 <- 0
-  step <- 1
-  accepted <- batch <- 0
-  # 第二個提議：隨機漫步 u' = u + rw L z。常態近似的尾巴比後驗薄時，獨立提議很少走到尾巴、走到了又很難離開
-  # （w 沒有上界），抽樣的散布會偏小而且每次不同。隨機漫步在尾巴照樣能動，兩個提議輪流用
+  # 預燒分兩半。前半獨立提議與隨機漫步各半，結束時用這段抽樣值的平均與共變異數（向常態近似收縮）
+  # 換掉提議的中心與尺度。後半量獨立提議的接受率，預燒結束時定下隨機漫步的比例 p_rw。
+  # 隨機漫步的步長整個預燒期都在調（目標接受率 0.25）。預燒之後什麼都不再調
+  p_da <- if (is.null(da)) 0 else da$share
+  p_rw <- 0.5
   rw <- 2.38 / sqrt(m$p)
-  accepted_rw <- batch_rw <- 0
+  half <- floor(n_burn / 2)
+  path <- matrix(NA_real_, half, m$p)
+  tune <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0)
+  count <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0, da_tries = 0)
   # 留一部分自由尺度的抽樣值與它們的邊際後驗，給 cond_check_grid() 在較細的格點上重新加權
   keep <- unique(round(seq(1, max(n_iter, 1), length.out = min(n_iter, 200))))
   free_u <- matrix(NA_real_, length(keep), m$p)
   free_lp <- numeric(length(keep))
   for (it in seq_len(n_burn + n_iter)) {
-    rho <- sqrt(1 - step^2)
-    indep <- step >= 1
-    new_u <- if (indep) {
-      lap$mode + as.numeric(crossprod(lap$R, stats::rnorm(m$p))) / sqrt(stats::rchisq(1, t_df) / t_df)
+    kind <- if (stats::runif(1) < p_da) "da" else if (stats::runif(1) < p_rw) "rw" else "indep"
+    if (kind == "da") {
+      da$state$it <- it
+      da$state <- da$sweep(da$state, values, cur$weights)
+      # 掃描裡 MH 區塊的步長只在預燒期調，預燒結束時把接受次數歸零（回報的是預燒之後的接受率）
+      if (it <= n_burn && da$state$n_sweeps %% 20 == 0) da$state <- adapt_steps(da$state)
+      u <- m$free_of(da$state$values)
+      cur <- m$lp(u)
+      ok <- TRUE
     } else {
-      lap$mode + rho * (u - lap$mode) + step * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
+      z <- as.numeric(crossprod(prop$R, stats::rnorm(m$p)))
+      new_u <- if (kind == "rw") u + rw * z else {
+        prop$center + if (stats::runif(1) < prop$share_t) z / sqrt(stats::rchisq(1, prop$df) / prop$df) else z
+      }
+      new <- m$lp(new_u)
+      log_ratio <- if (!is.finite(new$value)) -Inf else if (kind == "rw") new$value - cur$value else {
+        new$value - proposal_log_q(prop, new_u) - (cur$value - proposal_log_q(prop, u))
+      }
+      ok <- is.finite(log_ratio) && log(stats::runif(1)) < log_ratio
+      if (ok) {
+        u <- new_u
+        cur <- new
+      }
     }
-    new <- m$lp(new_u)
-    ratio_w <- if (indep) wt_of else w_of
-    new_w <- if (is.finite(new$value)) ratio_w(new_u, new$value) else -Inf
-    cur_w <- ratio_w(u, cur$value)
-    if (is.finite(new_w) && log(stats::runif(1)) < new_w - cur_w) {
-      u <- new_u
-      cur <- new
-      cur_w <- new_w
+    if (ok) {
       values <- m$values_at(u)
       mom <- moments(cur$weights)
-      batch <- batch + 1
-      if (it > n_burn) accepted <- accepted + 1
     }
-    new_u <- u + rw * as.numeric(crossprod(lap$R, stats::rnorm(m$p)))
-    new <- m$lp(new_u)
-    if (is.finite(new$value) && log(stats::runif(1)) < new$value - cur$value) {
-      u <- new_u
-      cur <- new
-      values <- m$values_at(u)
-      mom <- moments(cur$weights)
-      batch_rw <- batch_rw + 1
-      if (it > n_burn) accepted_rw <- accepted_rw + 1
-    }
-    if (it <= n_burn && it %% 25 == 0) {
-      step <- min(1, step * exp(batch / 25 - 0.3))
-      rw <- rw * exp(batch_rw / 25 - 0.25)
-      batch <- batch_rw <- 0
+    if (it > n_burn) {
+      count[[paste0(kind, "_tries")]] <- count[[paste0(kind, "_tries")]] + 1
+      if (kind != "da") count[[paste0(kind, "_hits")]] <- count[[paste0(kind, "_hits")]] + ok
+    } else {
+      if (kind == "rw" || (kind == "indep" && it > half)) {
+        tune[[paste0(kind, "_tries")]] <- tune[[paste0(kind, "_tries")]] + 1
+        tune[[paste0(kind, "_hits")]] <- tune[[paste0(kind, "_hits")]] + ok
+      }
+      if (tune[["rw_tries"]] >= 25) {
+        rw <- rw * exp(tune[["rw_hits"]] / tune[["rw_tries"]] - 0.25)
+        tune[c("rw_tries", "rw_hits")] <- 0
+      }
+      if (it <= half) path[it, ] <- u
+      if (it == half) prop <- proposal_adapt(prop, path)
+      if (it == n_burn) {
+        p_rw <- proposal_share(tune[["indep_hits"]], tune[["indep_tries"]])
+        if (!is.null(da)) da$state <- da$reset(da$state)
+      }
     }
     if (it > n_burn) {
       draws[it - n_burn, ] <- unlist(values[monitor], use.names = FALSE)
@@ -133,20 +166,24 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       }
     }
   }
-  proposal <- if (n_weights > 0) proposal_weights(m, lap, n_weights)
+  proposal <- if (n_weights > 0) proposal_weights(m, prop, n_weights)
   if (stale(cur)) {
     warning("jaba.cond: the posterior of the quadrature variable has moved away from the grid set at the start; the draws may be inaccurate", call. = FALSE)
   }
   eap <- m1 / max(n_iter, 1)
   psd <- sqrt(pmax(m2 / max(n_iter, 1) - eap^2, 0))
-  if (is.null(eta)) {
+  if (is.null(eta) || n_iter == 0) {
     eap <- psd <- NULL
   } else {
     pattern <- setup$pattern %||% seq_len(nrow(eap))
     eap <- drop(eap[pattern, , drop = FALSE])
     psd <- drop(psd[pattern, , drop = FALSE])
   }
-  list(draws = draws, accept = accepted / max(n_iter, 1), step = step, accept_rw = accepted_rw / max(n_iter, 1), step_rw = rw,
+  n_moves <- max(n_iter, 1)
+  list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
+    accept_rw = count[["rw_hits"]] / max(count[["rw_tries"]], 1), step_rw = rw,
+    moves = c(independent = count[["indep_tries"]], random_walk = count[["rw_tries"]], augmentation = count[["da_tries"]]) / n_moves,
+    accept_da = if (!is.null(da)) da$accept(da$state), adapted = prop$adapted,
     values = values, plan = plan,
     eap = eap, psd = psd, n_patterns = if (!is.null(start$collapse)) setup$n_units,
     n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
@@ -155,21 +192,123 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       params = setup$params))
 }
 
-# 提議分配 N(m, S) 的品質與邊際概似。從 N(m, S) 獨立抽 n 個點，w = 目標 / 提議：
-#   有效樣本比例 = (sum w)^2 / (n sum w^2)，1 表示後驗就是這個常態
+# 獨立提議 (1 - share_t) N(center, S) + share_t t_df(center, S) 的對數密度，少一項 -log |R|（兩個成分共有）。S = R'R
+proposal_log_q <- function(prop, u) {
+  p <- length(u)
+  d <- sum(backsolve(prop$R, u - prop$center, transpose = TRUE)^2)
+  df <- prop$df
+  a <- log1p(-prop$share_t) - 0.5 * d - 0.5 * p * log(2 * pi)
+  b <- log(prop$share_t) + lgamma((df + p) / 2) - lgamma(df / 2) - 0.5 * p * log(df * pi) - 0.5 * (df + p) * log1p(d / df)
+  top <- max(a, b)
+  top + log(exp(a - top) + exp(b - top))
+}
+
+# 用預燒前半的抽樣值換掉提議的中心與尺度。鏈是相關的，所以只算「不同的點」的數目 n，
+# 新的值 = lam * 抽樣值的 + (1 - lam) * 常態近似的，lam = n / (n + 20 p)。不同的點不到 5 p 個就不換
+proposal_adapt <- function(prop, path) {
+  p <- ncol(path)
+  n <- nrow(unique(path))
+  if (n < 5 * p) return(prop)
+  lam <- n / (n + 20 * p)
+  S <- lam * stats::cov(path) + (1 - lam) * crossprod(prop$R)
+  R <- tryCatch(chol((S + t(S)) / 2), error = function(e) NULL)
+  if (is.null(R)) return(prop)
+  utils::modifyList(prop, list(center = lam * colMeans(path) + (1 - lam) * prop$center, R = R, adapted = TRUE))
+}
+
+# 隨機漫步佔的比例，看獨立提議在預燒後半的接受率。獨立提議被接受一次就是一個幾乎獨立的點，
+# 接受率夠高時讓它佔大部分。隨機漫步至少留兩成，鏈在尾巴才走得動
+proposal_share <- function(hits, tries) {
+  if (tries < 20) return(0.5)
+  rate <- hits / tries
+  if (rate >= 0.2) 0.2 else if (rate >= 0.05) 0.5 else 0.8
+}
+
+# 獨立提議的品質與邊際概似。從它獨立抽 n 個點，w = 目標 / 提議（有上界，所以估計的變異數有限）：
+#   有效樣本比例 = (sum w)^2 / (n sum w^2)，1 表示後驗就是這個提議
 #   log 邊際概似 = log mean(w)，目標含先驗與轉換的 Jacobian，所以是自由尺度上的積分
 # 抽樣結束後才抽，前面的抽樣值不受影響
-proposal_weights <- function(m, lap, n) {
+proposal_weights <- function(m, prop, n) {
   lw <- vapply(seq_len(n), \(i) {
-    z <- stats::rnorm(m$p)
-    v <- m$lp(lap$mode + as.numeric(crossprod(lap$R, z)))$value
-    if (is.finite(v)) v + 0.5 * sum(z^2) else -Inf
+    z <- as.numeric(crossprod(prop$R, stats::rnorm(m$p)))
+    u <- prop$center + if (stats::runif(1) < prop$share_t) z / sqrt(stats::rchisq(1, prop$df) / prop$df) else z
+    v <- m$lp(u)$value
+    if (is.finite(v)) v - proposal_log_q(prop, u) else -Inf
   }, numeric(1))
   top <- max(lw)
   w <- exp(lw - top)
-  log_norm <- 0.5 * m$p * log(2 * pi) + sum(log(diag(lap$R)))
-  list(n = n, ess = sum(w)^2 / (n * sum(w^2)), log_evidence = top + log(mean(w)) + log_norm,
+  list(n = n, ess = sum(w)^2 / (n * sum(w^2)), log_evidence = top + log(mean(w)) + sum(log(diag(prop$R))),
     mcse = stats::sd(w) / (mean(w) * sqrt(n)))
+}
+
+# 格點上的資料擴充掃描。目標是 (參數, 每個人的節點) 的聯合分配：先驗 × prod_i [節點的權重 × 這個人在這個節點的概似]，
+# 它對節點加總就是邊際後驗。一次掃描：
+#   1. 每個人從 節點 | 參數 抽一個節點（機率就是 E 步的權重，合併過的人各抽各的）
+#   2. 積分變數設成抽到的節點的值，其餘區塊照 cond_gibbs() 的步驟更新一輪（積分變數自己的步驟不做）
+# 節點每次掃描重抽，所以這是參數上的一個保持邊際後驗的動作。
+# 做不了時回傳 NULL（兩個積分變數的 bifactor 化簡、和別的區塊聯合處理的積分變數、Gibbs 沒有對應步驟的區塊）。
+# share：掃描佔的比例。一次掃描的成本看人數，一次邊際目標看類數，所以人合併得多時少做：min(0.25, 1.5 類數 / 人數)
+grid_da <- function(cm, plan, start, setup, m, cur, lap) {
+  share <- getOption("jaba.cond.collapse_da")
+  if (isTRUE(share == 0)) return(NULL)
+  lat <- setup$latent
+  if (length(lat) != 1 || !is.null(setup$bifactor) || isTRUE(setup$joint) || is.null(plan[[lat]])) return(NULL)
+  if (!all(setdiff(names(plan), lat) %in% setup$params)) return(NULL)
+  n_units <- nrow(cur$weights)
+  eta <- node_values(setup, n_units)
+  collapsed <- !is.null(start$collapse)
+  if (collapsed && (dim(eta)[3] != 1 || is.null(setup$pattern))) return(NULL)
+  pattern <- if (collapsed) setup$pattern else seq_len(n_units)
+  elems <- if (collapsed || is.null(setup$unit_elems)) matrix(seq_along(pattern)) else setup$unit_elems
+  if (nrow(elems) != length(pattern) || ncol(elems) != dim(eta)[3] || max(elems) > length(cm$values[[lat]])) return(NULL)
+  size <- setup$freq %||% rep(1, n_units)
+  steps <- Filter(\(s) s$name == "(augment)" || all(s$vars %in% setup$params) && length(s$vars) > 0, gibbs_steps(cm, plan))
+  if (!all(setup$params %in% unlist(lapply(steps, `[[`, "vars")))) return(NULL)
+  state <- gibbs_state(cm, plan, cm$values)
+  state$n_sweeps <- 0
+  # MH 區塊的起始步長：常態近似下每個元素的條件標準差（預設的 0.5 離太遠時，掃描次數少就調不過來）
+  csd <- 1 / sqrt(diag(chol2inv(lap$R)))
+  for (v in intersect(names(state$step), setup$params)) {
+    at <- m$index[[v]]
+    if (length(at) == length(state$step[[v]])) state$step[[v]] <- ifelse(is.na(at), state$step[[v]], 1.5 * csd[at])
+  }
+  lasso <- Filter(\(b) b$update == "lasso" && b$var %in% setup$params, plan)
+  n_dim <- dim(eta)[3]
+  sweep <- function(state, values, weights) {
+    # 每個人抽一個節點：累積機率和一個均勻亂數比
+    prob <- weights / size
+    node <- rep(1L, length(pattern))
+    x <- stats::runif(length(pattern))
+    acc <- prob[, 1][pattern]
+    for (q in seq_len(ncol(prob) - 1)) {
+      node <- node + (x > acc)
+      acc <- acc + prob[, q + 1][pattern]
+    }
+    state$values[setup$params] <- values[setup$params]
+    for (d in seq_len(n_dim)) state$values[[lat]][elems[, d]] <- eta[cbind(pattern, node, d)]
+    # lasso 的尺度變數是輔助變數：參數可能剛被別的動作改過，所以每次掃描先依目前的係數重抽，不沿用上一次的
+    for (b in lasso) state$lasso_tau2[[b$var]] <- lasso_tau2_draw(cm, b, state$values)
+    for (s in steps) state <- s$run(state)
+    state$aug <- NULL
+    state$done <- NULL
+    state$n_sweeps <- state$n_sweeps + 1
+    state
+  }
+  # 試跑一次：這個模型的步驟在這裡跑不動就不用這個動作。試跑的結果丟掉，但會用掉亂數
+  ok <- tryCatch({
+    trial <- sweep(state, m$values_at(m$free_of(start$values)), cur$weights)
+    all(is.finite(m$free_of(trial$values)))
+  }, error = function(e) FALSE)
+  if (!ok) return(NULL)
+  list(state = state, sweep = sweep, share = share %||% min(0.25, 1.5 * n_units / length(pattern)),
+    reset = \(state) {
+      for (k in c("accepted", "tries", "batch_accepted", "batch_tries")) state[[k]] <- lapply(state[[k]], \(x) x * 0)
+      state
+    },
+    accept = \(state) {
+      v <- intersect(names(state$tries), setup$params)
+      vapply(v, \(k) sum(state$accepted[[k]]) / max(sum(state$tries[[k]]), 1), numeric(1))
+    })
 }
 
 #' Check the quadrature grid of a marginal sampler
@@ -281,7 +420,13 @@ marginal_frame <- function(cm, setup, blocks, values) {
     }
     g[free]
   }
-  list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at,
+  free_of <- function(vals) ecm_pack(blocks, vals)[free]
+  # 每個區塊的元素在自由參數向量裡的位置（固定的元素是 NA）
+  index <- stats::setNames(lapply(seq_along(blocks), \(k) {
+    e <- offset[k] + seq_len(n[k])
+    ifelse(free[e], cumsum(free)[e], NA_integer_)
+  }), vapply(blocks, `[[`, "", "var"))
+  list(p = sum(free), u0 = u_hat[free], lp = lp, grad = grad, values_at = values_at, free_of = free_of, index = index,
     pattern = if (all(easy)) tryCatch(marginal_pattern(cm, blocks, offset, n, free), error = function(e) NULL),
     freq = setup$freq, plain = is.null(setup$bifactor))
 }
@@ -413,6 +558,9 @@ marginal_laplace <- function(m, n_newton = 3, method = c("louis", "dense")) {
   info <- -H
   ev <- eigen(info, symmetric = TRUE)
   floor <- max(ev$values) * 1e-8
+  # 負的特徵值：這一點不是眾數（鞍點）。回報最負的方向與曲率，給 gibbs_grid() 走出去
+  worst <- which.min(ev$values)
+  downhill <- if (ev$values[worst] < -1e-6 * max(abs(ev$values))) list(dir = ev$vectors[, worst], curv = -ev$values[worst])
   if (any(ev$values < floor)) info <- ev$vectors %*% (pmax(ev$values, floor) * t(ev$vectors))
   S <- solve(info)
   S <- (S + t(S)) / 2
@@ -421,5 +569,23 @@ marginal_laplace <- function(m, n_newton = 3, method = c("louis", "dense")) {
     u <- u + step
     if (max(abs(step) / sqrt(diag(S))) < 0.01) break
   }
-  list(mode = u, cov = S, R = chol(S), method = method)
+  list(mode = u, cov = S, R = chol(S), method = method, downhill = downhill)
+}
+
+# 從鞍點沿邊際後驗往上彎的方向走出去：步長從 1 / sqrt(曲率) 開始，兩個方向取高的，還在變高就加倍（最多 6 次）
+grid_escape <- function(m, downhill) {
+  at <- function(t) {
+    v <- m$lp(m$u0 + t * downhill$dir)$value
+    if (is.finite(v)) v else -Inf
+  }
+  t <- 1 / sqrt(downhill$curv)
+  if (at(-t) > at(t)) t <- -t
+  best <- at(t)
+  for (i in 1:6) {
+    nxt <- at(2 * t)
+    if (nxt <= best) break
+    t <- 2 * t
+    best <- nxt
+  }
+  m$values_at(m$u0 + t * downhill$dir)
 }

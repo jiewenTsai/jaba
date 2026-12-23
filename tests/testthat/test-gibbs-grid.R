@@ -160,18 +160,162 @@ test_that("cond_check_grid() sees a grid that is too coarse and passes the defau
   expect_error(cond_check_grid(cond_gibbs(cm, n_iter = 5, n_burn = 5)), "collapse = TRUE")
 })
 
-test_that("the marginal sampler reaches the tails: its spread matches the Gibbs sampler that draws theta", {
-  # 這筆資料的後驗尾巴比常態近似厚。只有獨立提議時，b 的標準差偏小而且每個種子不同
+test_that("the marginal sampler mixes three moves and reports them", {
+  cm <- cond_model(model_2pl, sim_2pl(N = 80, J = 4))
+  set.seed(1)
+  g <- cond_gibbs(cm, collapse = TRUE, n_iter = 400, n_burn = 400, n_weights = 0)
+  expect_named(g$moves, c("independent", "random_walk", "augmentation"))
+  expect_equal(sum(g$moves), 1)
+  expect_true(all(g$moves > 0))
+  expect_true(g$adapted)
+  expect_false(anyNA(g$draws))
+  # 同一個種子結果相同
+  set.seed(1)
+  again <- cond_gibbs(cm, collapse = TRUE, n_iter = 400, n_burn = 400, n_weights = 0)
+  expect_identical(again$draws, g$draws)
+  # 掃描裡有 MH 區塊時回報它們的接受率
+  cm2 <- cond_model(model_gpcm, sim_poly(N = 120, J = 4, K = 3, type = "gpcm"))
+  set.seed(2)
+  g2 <- cond_gibbs(cm2, collapse = TRUE, n_iter = 300, n_burn = 300, n_weights = 0)
+  expect_gt(g2$moves[["augmentation"]], 0)
+  expect_true(all(g2$accept_da > 0 & g2$accept_da < 1))
+  # 很短的預燒也跑得動（不換提議、不調比例）
+  set.seed(3)
+  short <- cond_gibbs(cm, collapse = TRUE, n_iter = 20, n_burn = 1, n_weights = 0)
+  expect_false(short$adapted)
+  expect_false(anyNA(short$draws))
+  set.seed(3)
+  none <- cond_gibbs(cm, collapse = TRUE, n_iter = 20, n_burn = 0, n_weights = 0)
+  expect_false(anyNA(none$draws))
+  # 不留抽樣值也不會錯
+  empty <- cond_gibbs(cm, collapse = TRUE, n_iter = 0, n_burn = 10, n_weights = 0)
+  expect_equal(nrow(empty$draws), 0)
+  expect_null(empty$eap)
+  # 使用者的亂數設定不影響結果（掃描一律用平行亂數流）
+  old <- options(jaba.cond.rng = "r")
+  set.seed(1)
+  other <- cond_gibbs(cm, collapse = TRUE, n_iter = 400, n_burn = 400, n_weights = 0)
+  options(old)
+  expect_identical(other$draws, g$draws)
+  # 測試用的開關：0 與 0L 都是關掉掃描
+  for (off in list(0, 0L)) {
+    old <- options(jaba.cond.collapse_da = off)
+    set.seed(1)
+    no_da <- cond_gibbs(cm, collapse = TRUE, n_iter = 30, n_burn = 30, n_weights = 0)
+    options(old)
+    expect_equal(no_da$moves[["augmentation"]], 0)
+    expect_null(no_da$accept_da)
+  }
+})
+
+test_that("a start at a saddle point is left before the sampler takes the curvature", {
+  # NRM 的斜率從 0 出發：正負對稱，ECM 停在鞍點，那裡的負 Hessian 不是正定
+  d <- sim_poly(N = 400, J = 3, K = 3, type = "gpcm")
+  d$zero <- matrix(c(0, NA, NA), 3, 3, byrow = TRUE)
+  cm <- cond_model(model_nrm, d)
+  set.seed(1)
+  expect_no_warning(g <- cond_gibbs(cm, collapse = TRUE, n_iter = 600, n_burn = 600, n_weights = 0))
+  expect_gt(g$accept, 0.1)
+  # 斜率離開了 0
+  expect_gt(max(abs(colMeans(g$draws)[grepl("^sl", colnames(g$draws))])), 0.3)
+  # 起點也可以自己給
+  init <- cm$values
+  init$sl[, -1] <- matrix(c(0.7, 1.4), 3, 2, byrow = TRUE)
+  set.seed(1)
+  h <- cond_gibbs(cm, collapse = TRUE, n_iter = 50, n_burn = 50, n_weights = 0, init = init)
+  expect_gt(mean(h$draws[, "sl[9]"]), 0)
+})
+
+test_that("the sweep tunes its Metropolis steps even when it is rare", {
+  # 合併得多時掃描佔的比例很小。步長從常態近似的條件標準差出發，接受率不會掉到接近 0
+  cm <- cond_model(model_gpcm, sim_poly(N = 1500, J = 4, K = 3, type = "gpcm"))
+  set.seed(6)
+  g <- cond_gibbs(cm, collapse = TRUE, n_iter = 1500, n_burn = 800, n_weights = 0)
+  expect_lt(g$moves[["augmentation"]], 0.15)
+  expect_true(all(g$accept_da > 0.2 & g$accept_da < 0.8))
+})
+
+# 批次平均的有效樣本數
+batch_ess <- function(x) {
+  n <- length(x)
+  if (stats::var(x) == 0) return(0)
+  nb <- floor(sqrt(n))
+  len <- n %/% nb
+  bm <- colMeans(matrix(x[seq_len(nb * len)], len, nb))
+  min(n, n * stats::var(x) / (len * stats::var(bm)))
+}
+
+test_that("the three moves have the same target: the sampler agrees with the sweep-only and the no-sweep chains, tails included", {
+  # 這筆資料的後驗是漏斗形：斜率小的地方難度的範圍寬 2 到 3 倍。固定尺度的提議在尾巴走不動
   skip_if_not(identical(Sys.getenv("JABA_COND_LONG"), "true"))
   d <- sim_2pl(N = 200, J = 5)
   cm <- cond_model(model_2pl, d)
+  run <- function(da, seed, n_iter) {
+    old <- options(jaba.cond.collapse_da = da)
+    on.exit(options(old))
+    set.seed(seed)
+    cond_gibbs(cm, collapse = TRUE, n_iter = n_iter, n_burn = 3000, n_weights = 0)
+  }
+  # 只做格點上的資料擴充：和邊際抽樣同一個目標分配，當參考
+  ref <- run(1, 11, 40000)
+  fit <- run(NULL, 1, 40000)
+  off <- run(0, 2, 40000)
+  expect_equal(ref$moves[["augmentation"]], 1)
+  expect_equal(off$moves[["augmentation"]], 0)
+  expect_gt(fit$moves[["augmentation"]], 0.1)
+  sd_ref <- apply(ref$draws, 2, sd)
+  expect_lt(max(abs(log(apply(fit$draws, 2, sd) / sd_ref))), 0.1)
+  expect_lt(max(abs(colMeans(fit$draws) - colMeans(ref$draws)) / sd_ref), 0.1)
+  # 沒有掃描的鏈目標相同，但在這筆資料上混合差，所以門檻放寬
+  expect_lt(max(abs(log(apply(off$draws, 2, sd) / sd_ref))), 0.35)
+  expect_lt(max(abs(colMeans(off$draws) - colMeans(ref$draws)) / sd_ref), 0.2)
+  # 尾巴：參考鏈的 5% 與 95% 分位數以外的比例，以及這兩個指標的有效樣本數（Vehtari 等 2021 的 tail-ESS 的想法）
+  lo <- apply(ref$draws, 2, quantile, 0.05)
+  hi <- apply(ref$draws, 2, quantile, 0.95)
+  below <- sweep(fit$draws, 2, lo, "<")
+  above <- sweep(fit$draws, 2, hi, ">")
+  expect_true(all(abs(colMeans(below) - 0.05) < 0.015))
+  expect_true(all(abs(colMeans(above) - 0.05) < 0.015))
+  tail_ess <- pmin(apply(below, 2, batch_ess), apply(above, 2, batch_ess))
+  expect_gt(min(tail_ess), 1000)
+  # 沒有資料擴充的鏈在尾巴的有效樣本數比較少
+  tail_off <- pmin(apply(sweep(off$draws, 2, lo, "<"), 2, batch_ess), apply(sweep(off$draws, 2, hi, ">"), 2, batch_ess))
+  expect_gt(median(tail_ess), median(tail_off))
+  # 和抽連續能力的一般 Gibbs 也相符（目標差在格點誤差，21 個節點時很小）
   set.seed(13)
-  ref <- cond_gibbs(cm, n_iter = 20000, n_burn = 2000)
-  set.seed(1)
-  fit <- cond_gibbs(cm, collapse = TRUE, n_iter = 30000, n_burn = 2000, n_weights = 0)
+  gibbs <- cond_gibbs(cm, n_iter = 20000, n_burn = 2000)
   cn <- colnames(fit$draws)
-  expect_gt(fit$accept_rw, 0.1)
-  expect_lt(fit$accept_rw, 0.5)
-  expect_lt(max(abs(log(apply(fit$draws, 2, sd) / apply(ref$draws[, cn], 2, sd)))), 0.2)
-  expect_lt(max(abs(colMeans(fit$draws) - colMeans(ref$draws[, cn])) / apply(ref$draws[, cn], 2, sd)), 0.15)
+  expect_lt(max(abs(log(apply(fit$draws, 2, sd) / apply(gibbs$draws[, cn], 2, sd)))), 0.15)
+  expect_lt(max(abs(colMeans(fit$draws) - colMeans(gibbs$draws[, cn])) / apply(gibbs$draws[, cn], 2, sd)), 0.1)
+})
+
+test_that("a lasso block keeps the same target under the mixed moves (its scale variable is drawn again at every sweep)", {
+  skip_if_not(identical(Sys.getenv("JABA_COND_LONG"), "true"))
+  # 兩個區塊互相牽動（theta - b - dl）。尺度變數如果沿用上一次掃描的，dl 的尾巴會偏輕
+  model_conf <- jaba.ir::jaba_model({
+    b ~ normal(0, 1, dim = J)
+    dl ~ double_exponential(0, s, dim = J)
+    theta ~ normal(0, 1, dim = N) |> quadrature()
+    y ~ bernoulli(logit = theta[person] - b[item] - dl[item], observed = TRUE)
+  })
+  set.seed(11)
+  N <- 40
+  J <- 3
+  person <- rep(1:N, J)
+  item <- rep(1:J, each = N)
+  d <- list(y = rbinom(N * J, 1, plogis(rnorm(N)[person] - c(2, -2, 2.5)[item])), person = person, item = item, N = N, J = J, s = 1)
+  cm <- cond_model(model_conf, d)
+  run <- function(da, seed) {
+    old <- options(jaba.cond.collapse_da = da)
+    on.exit(options(old))
+    set.seed(seed)
+    g <- cond_gibbs(cm, collapse = TRUE, n_iter = 60000, n_burn = 2000, n_weights = 0)
+    g$draws[, grepl("^dl", colnames(g$draws))]^2
+  }
+  mcse <- function(x) stats::sd(x) / sqrt(batch_ess(x))
+  ref <- run(1, 2)
+  mix <- run(0.5, 5)
+  z <- (colMeans(mix) - colMeans(ref)) / sqrt(apply(mix, 2, mcse)^2 + apply(ref, 2, mcse)^2)
+  expect_lt(max(abs(z)), 3)
+  expect_lt(max(abs(colMeans(mix) / colMeans(ref) - 1)), 0.04)
 })

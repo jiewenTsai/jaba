@@ -70,28 +70,53 @@ during burn-in and get a random walk step of their own.}
 the `quadrature()` variable is summed out on the grid that [cond_ecm()]
 uses, and persons with the same posterior are merged (see `collapse` in
 [cond_ecm()]). This is the posterior whose mode `cond_ecm(prior = "map")`
-finds. The fit starts with that ECM fit, then takes the curvature at the
-mode, and proposes all parameters at once from the normal approximation
-(Metropolis-Hastings; the proposal moves only part of the way when the
-acceptance rate is low). Each iteration also takes one random-walk step
-with the same covariance, so that the chain moves in the tails, where
-the normal approximation is too thin. One iteration costs two
-evaluations of the marginal likelihood, which depends on the number of
-classes, not of persons. `init`, `rng`, `mh` and `moves` are not used; `monitor` can only
-name parameters. The result also has `eap` and `psd` of the quadrature
-variable for every person (averaged over the draws), `accept` and
-`accept_rw` (the acceptance rates of the two proposals), `n_patterns`, `n_free`, `seconds` and `start` (the ECM fit),
-and `proposal` (see `n_weights`). [cond_check_grid()] checks the grid.}
+finds. The fit starts with that ECM fit and takes the curvature at the
+mode. Each iteration then makes one of three moves, picked at random:
+a proposal of all parameters at once from the normal approximation mixed
+with a heavy-tailed copy of it (a t distribution with 4 degrees of
+freedom, one proposal in five; Metropolis-Hastings), a random-walk step
+with the same covariance, or a data augmentation sweep. The sweep draws
+a node of the grid for every person from its conditional distribution
+and updates the parameters once from the conditional distributions that
+`cond_gibbs()` uses without `collapse`; the nodes are drawn again at every
+sweep, so the draws are still from the marginal posterior. It is what
+moves the chain in the tails when the posterior is far from normal (a
+difficulty whose slope is near zero, few persons). The first two moves
+cost one evaluation of the marginal likelihood, which depends on the
+number of classes, not of persons; a sweep depends on the number of
+persons, so it is used less when many persons are merged (at most one
+move in four). During the burn-in the step sizes are tuned and, when
+its first half has enough distinct draws (five per free parameter), the
+proposal is centred and scaled again from them (`adapted` in the result
+says whether it was); nothing is tuned after the burn-in. `init` gives
+the starting values of the ECM fit; when that fit stops at a point that
+is not a mode (a saddle point, as for slopes that start at 0 in a model
+that is the same with all signs changed), the sampler restarts it from a
+point further up, and warns if that does not help. `rng`, `mh` and
+`moves` are not used; `monitor` can
+only name parameters. The result also has `eap` and `psd` of the
+quadrature variable for every person (averaged over the draws), `moves`
+(the share of each move), `accept` and `accept_rw` (the acceptance rates
+of the first two), `accept_da` (of the Metropolis steps inside the
+sweep, if any; all three after the burn-in), `n_patterns`, `n_free`, `seconds` and `start` (the ECM
+fit), and `proposal` (see `n_weights`). [cond_check_grid()] checks the
+grid. The sweep is left out for models where it is not available (two
+quadrature variables reduced as a bifactor model, a quadrature variable
+handled jointly with another block).}
 
 \item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,
 as in [cond_ecm()].}
 
 \item{n_weights}{With `collapse = TRUE`: after sampling, this many points
-are drawn from the normal approximation and weighted by the posterior.
-`proposal$ess` is their effective share (1 when the posterior is that
-normal), `proposal$log_evidence` the log marginal likelihood of the model
-on this grid, and `proposal$mcse` its relative Monte Carlo error. `0`
-skips this.}
+are drawn from the proposal (the normal approximation mixed with its
+heavy-tailed copy, as centred and scaled in the burn-in) and weighted by
+the posterior. `proposal$ess` is their effective share (near 1 when the
+posterior is close to that normal), `proposal$log_evidence` the log
+marginal likelihood of the model on this grid, and `proposal$mcse` its
+relative Monte Carlo error. The heavy-tailed part keeps the weights
+bounded, and so the variance of these finite, as long as the tails of
+the posterior (on the unbounded scale) are lighter than those of a t
+distribution with 4 degrees of freedom. `0` skips this.}
 
 \item{state}{A sampler state (internal).}
 }
