@@ -14,7 +14,7 @@ Description: Reads the intermediate representation of a 'jaba.ir' model and
 License: GPL (>= 3)
 Encoding: UTF-8
 Depends: R (>= 4.4.0)
-Imports: jaba.ir (>= 0.4.2), Rcpp, RcppParallel, stats, utils
+Imports: jaba.ir (>= 0.6.0), Rcpp, RcppParallel, stats, utils
 LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.3.0)
 Suggests: testthat (>= 3.0.0), pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
 Remotes: jiewenTsai/jaba.ir, jiewenTsai/birtRcpp, jiewenTsai/libjaba

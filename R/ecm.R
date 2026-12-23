@@ -683,9 +683,9 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
         call. = FALSE)
     }
     pr <- mvn_prior(cm, lb$prior_decl, cm$values)
-    # 平均與共變數的式子有沒有讀到估計的變數（jitter_values() 不擾動矩陣，所以直接看式子）
+    # 平均與共變數的式子有沒有讀到未固定的估計變數
     prior_args <- jaba.ir::ir_dist_args(cm$ir$decls[[lb$prior_decl]])
-    reads_param <- any(unlist(lapply(prior_args, all.vars)) %in% cm$est_vars)
+    reads_param <- expr_reads_free_est(cm, prior_args)
     constant <- !reads_param && pr$shared && nrow(unique(pr$mean)) == 1
     D <- lb$dim
     if (identical(n_nodes, "stroud7")) {
@@ -743,9 +743,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
         call. = FALSE)
     }
     a <- decl_args(cm, lb$prior_decl, cm$values)
-    a_jit <- decl_args(cm, lb$prior_decl, jitter_values(cm, cm$values))
-    constant <- length(unique(a$mean)) == 1 && length(unique(a$sd)) == 1 &&
-      identical(a$mean, a_jit$mean) && identical(a$sd, a_jit$sd)
+    constant <- constant_normal_prior(cm, lb)
     # 積分只要先驗是常態；條件分配是不是常態（PG 可以抽）不重要，次序反應的 theta 在 Gibbs 是 MH 區塊
     normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist == "dnorm" && !cm$ir$decls[[lb$prior_decl]]$truncated
     if (!normal_prior || !constant) {
@@ -772,6 +770,26 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
   setup$use_prior <- prior == "map"
   setup$active_decls <- union(setup$weighted_decls, setup$other_decls)
   setup$has_discrete <- isTRUE(setup$discrete) || length(setup$disc_cols) > 0
+  elim_kind <- if (!is.null(setup$bifactor)) {
+    "bifactor"
+  } else if (isTRUE(setup$joint)) {
+    cm$graph_plan$elim_tree$kind %||% "product"
+  } else if (isTRUE(setup$discrete)) {
+    "discrete_1d"
+  } else if (!is.null(setup$latent) && identical(plan[[setup$latent]]$update, "mvnormal")) {
+    "mvnormal"
+  } else if (!is.null(setup$latent)) {
+    "independent_1d"
+  } else {
+    "none"
+  }
+  setup$contract <- list(
+    elim_kind = elim_kind,
+    prior = prior,
+    has_discrete = setup$has_discrete,
+    active_decls = sort(setup$active_decls),
+    nz_pattern = cm$graph_plan$nz_pattern
+  )
   discrete_params <- Filter(\(v) plan[[v]]$update %in% c("discrete", "discrete_joint"), setup$params)
   if (length(discrete_params) > 0) {
     stop(sprintf("jaba.cond: ECM needs the discrete variable `%s` integrated out with |> enumerate()", discrete_params[1]),
@@ -838,10 +856,12 @@ varying_normal_prior <- function(cm, lb) {
 }
 
 constant_normal_prior <- function(cm, lb) {
+  d <- cm$ir$decls[[lb$prior_decl]]
+  if (d$dist != "dnorm" || isTRUE(d$truncated)) return(FALSE)
+  da <- jaba.ir::ir_dist_args(d)
+  if (expr_reads_free_est(cm, da)) return(FALSE)
   a <- decl_args(cm, lb$prior_decl, cm$values)
-  a_jit <- decl_args(cm, lb$prior_decl, jitter_values(cm, cm$values))
-  length(unique(a$mean)) == 1 && length(unique(a$sd)) == 1 && identical(a$mean, a_jit$mean) &&
-    identical(a$sd, a_jit$sd)
+  length(unique(a$mean)) == 1L && length(unique(a$sd)) == 1L
 }
 
 # ---- 聯合積分：同一組單位（人）上的好幾個變數 ----------------------------------------

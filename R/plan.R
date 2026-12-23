@@ -143,18 +143,54 @@ plan_block <- function(cm, v) {
   )
 }
 
-# dald 的 tau 在起始值與擾動值下都是 0.5，而且 mu、sigma 不讀估計的變數（v0.1 的 lasso 只收常數的先驗）
+# 式子裡出現的所有函數名稱（用來判斷是否含使用者自訂 R 函數而需退回數值檢查）
+expr_call_heads <- function(e) {
+  if (!is.call(e)) return(character())
+  hd <- if (is.name(e[[1L]])) as.character(e[[1L]]) else ""
+  unique(c(hd, unlist(lapply(as.list(e)[-1L], expr_call_heads))))
+}
+
+std_ast_funs <- c(
+  "+", "-", "*", "/", "^", "pow", "(", "[", ":", "c", "ifelse", "sum", "prod", "inprod",
+  "exp", "log", "log1p", "expm1", "sqrt", "abs", "sin", "cos", "tan", "tanh",
+  "ilogit", "inv_logit", "expit", "plogis", "logit", "qlogis",
+  "phi", "Phi", "iprobit", "pnorm", "probit", "qnorm", "icloglog", "pmax", "pmin"
+)
+
+# 檢查式子讀到的估計變數中是否有任何「尚有自由元素未固定」的變數
+expr_reads_free_est <- function(cm, exprs) {
+  vs <- intersect(unique(unlist(lapply(exprs, all.vars))), cm$est_vars)
+  if (length(vs) == 0L) return(FALSE)
+  any(vapply(vs, \(w) any(free_mask(cm, w, length(cm$values[[w]]))), logical(1)))
+}
+
+# dald 的 tau 恆為 0.5，而且 mu、sigma 不讀未固定的估計變數（v0.1 的 lasso 只收常數的先驗）
 is_laplace_prior <- function(cm, k) {
+  da <- jaba.ir::ir_dist_args(cm$ir$decls[[k]])
+  if (expr_reads_free_est(cm, da)) return(FALSE)
   a <- decl_args(cm, k, cm$values)
-  a_jit <- decl_args(cm, k, jitter_values(cm, cm$values))
-  all(a$tau == 0.5) && all(a_jit$tau == 0.5) && identical(a$mu, a_jit$mu) && identical(a$sigma, a_jit$sigma)
+  all(a$tau == 0.5)
 }
 
 # 精確度與變異數區塊：子宣告是常態，平均不依賴 v，而且 sd^power = c * v[elem]（c 不依賴 v）。
 # power = -2：精確度（gamma 先驗）。power = 2：變異數（inv_gamma 先驗）。
-# 數值檢查同 is_affine()：v 設成 1 和正的亂數，在其他變數的兩組亂數狀態下各算一次
+# 先用 jaba.ir::ir_scale_trait() 做零亂數符號判定；僅在含自訂 R 函數或動態索引時退回數值檢查
 is_scale_linear <- function(cm, v, child, power) {
   fam <- cm$families[[child$decl]]
+  if (!isTRUE(child$dynamic)) {
+    eta_free <- !(v %in% all.vars(fam$eta))
+    st <- jaba.ir::ir_scale_trait(fam$scale, v)
+    want_kind <- if (power == -2) "precision" else if (power == 2) "variance" else ""
+    if (eta_free && st$ok && identical(st$kind, want_kind) && all(expr_call_heads(fam$scale) %in% std_ast_funs)) {
+      rows <- !is.na(child$elem)
+      v1 <- cm$values
+      v1[[v]][] <- 1
+      c1 <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, fam$scale, v1)[rows]^power, error = function(e) NA_real_))
+      e1 <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, fam$eta, v1), error = function(e) NA_real_))
+      return(all(is.finite(c1)) && all(c1 > 0) && all(is.finite(e1)))
+    }
+    if (!st$ok && all(expr_call_heads(fam$scale) %in% std_ast_funs)) return(FALSE)
+  }
   rows <- !is.na(child$elem)
   for (state in 1:2) {
     values <- jitter_values(cm, cm$values)
@@ -217,12 +253,14 @@ child_maps <- function(cm, v, skip = integer()) {
   out
 }
 
-# 先驗的支撐（MH 轉換用）：分配本身支撐與常數截斷界的交集；若界限依賴估計參數則保留分配本身支撐（避免凍結邊界）
+# 先驗的支撐（MH 轉換用）：優先讀取 jaba.ir::ir_graph_plan() 預算好的靜態支撐域（含截斷界交集與動態界防護）
 block_support <- function(cm, k) {
   d <- cm$ir$decls[[k]]
   if (d$dist == "ddirch") return(c(0, 1))
   if (d$dist %in% c("dmnorm", mat_dists)) return(c(-Inf, Inf))
   if (is_cat_dist(d$dist)) return(c(1, ncol(cat_prob_matrix(cm, k, cm$values))))
+  tr_v <- cm$graph_plan$transforms[[d$target]]
+  if (!is.null(tr_v) && !is.null(tr_v$support)) return(tr_v$support)
   base <- dist_entry(d$dist)$support
   lo <- if (is.na(base[1])) -Inf else base[1]
   hi <- if (is.na(base[2])) Inf else base[2]
@@ -242,8 +280,29 @@ block_support <- function(cm, k) {
 }
 
 # 線性預測式在 v 上是不是仿射，而且尺度（sd、size）不依賴 v
+# 先用 jaba.ir::ir_linear_form() 做零亂數符號判定；僅在含自訂 R 函數或動態索引時退回數值檢查
 is_affine <- function(cm, v, child) {
   fam <- cm$families[[child$decl]]
+  scale_exprs <- Filter(Negate(is.null), list(fam$scale, fam$size, fam$tau))
+  scales_free <- !any(vapply(scale_exprs, \(se) v %in% all.vars(se), logical(1)))
+  if (!isTRUE(child$dynamic)) {
+    lf <- jaba.ir::ir_linear_form(fam$eta, v, env = cm$input_env)
+    if (scales_free && lf$ok && lf$single_elem && all(expr_call_heads(fam$eta) %in% std_ast_funs)) {
+      coef0 <- suppressWarnings(tryCatch(affine_coef(cm, v, child, cm$values), error = function(e) NULL))
+      if (!is.null(coef0) && all(is.finite(coef0$c0)) && all(is.finite(coef0$c1))) {
+        s_ok <- all(vapply(scale_exprs, \(se) {
+          sv <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, se, cm$values), error = function(e) NA_real_))
+          all(is.finite(sv))
+        }, logical(1)))
+        if (s_ok) return(TRUE)
+      }
+    }
+    if ((!scales_free || !lf$ok || !lf$single_elem) &&
+        all(expr_call_heads(fam$eta) %in% std_ast_funs) &&
+        all(unlist(lapply(scale_exprs, expr_call_heads)) %in% std_ast_funs)) {
+      return(FALSE)
+    }
+  }
   s <- block_support(cm, defining_decl(cm, v))
   for (state in 1:2) {
     values <- jitter_values(cm, cm$values, include_discrete = TRUE)

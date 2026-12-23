@@ -20,14 +20,7 @@ bifactor_shape <- function(cm, plan, latent) {
   gen <- latent[which.min(n)]
   spec <- latent[which.max(n)]
   for (v in latent) {
-    k <- plan[[v]]$prior_decl
-    d <- cm$ir$decls[[k]]
-    a <- decl_args(cm, k, cm$values)
-    a_jit <- decl_args(cm, k, jitter_values(cm, cm$values))
-    if (d$dist != "dnorm" || d$truncated || length(unique(a$mean)) != 1 || length(unique(a$sd)) != 1 ||
-      !identical(a$mean, a_jit$mean) || !identical(a$sd, a_jit$sd)) {
-      return(NULL)
-    }
+    if (!constant_normal_prior(cm, plan[[v]])) return(NULL)
   }
   # 每個讀到 s 的宣告也讀 g，同一列的 g 元素就是那個 s 元素的人
   person <- rep(NA_integer_, plan[[spec]]$n_elem)

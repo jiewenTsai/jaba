@@ -23,34 +23,31 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   }
   k <- readers
   d <- decls[[k]]
-  a <- jaba.ir::ir_dist_args(d)
-  if (d$dist == "dpcm") {
-    pred <- a$eta
-    cut <- a$cut
-    if (!any_slope && !is.null(a$disc) && !(is.numeric(a$disc) && all(a$disc == 1))) {
+  rt <- jaba.ir::ir_rasch_trait(cm$ir, k, latent, any_slope = any_slope, est_vars = cm$est_vars, templates = list())
+  if (!rt$ok) {
+    if (identical(rt$reason, "non-unit disc")) {
       stop("jaba.cond: CML needs the Rasch family; remove disc (the slope must be 1)", call. = FALSE)
     }
-  } else if (d$dist == "dbern" && is.call(a$prob) && deparse1(a$prob[[1]]) %in% c("ilogit", "inv_logit", "plogis", "expit")) {
-    pred <- a$prob[[2]]
-    cut <- NULL
-  } else {
-    stop("jaba.cond: CML is available for partial_credit() without disc and bernoulli(logit = )", call. = FALSE)
+    if (identical(rt$reason, "unsupported distribution")) {
+      stop("jaba.cond: CML is available for partial_credit() without disc and bernoulli(logit = )", call. = FALSE)
+    }
+    if (!any_slope || !all(expr_call_heads(jaba.ir::ir_dist_args(d)$eta %||% jaba.ir::ir_dist_args(d)$prob) %in% std_ast_funs)) {
+      stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
+    }
   }
-  # 能力只以 theta[person] 進入：在擾動過的其他參數下，theta 設成 0、1..N、2..2N，預測值的差要正好是那個人的編號
-  v0 <- keep_seed({
-    set.seed(20261221)
-    jitter_values(cm, cm$values)
-  })
+  pred <- rt$pred
+  cut <- rt$cut
+  unit_slope <- rt$ok && is.numeric(rt$c1) && length(rt$c1) == 1L && isTRUE(abs(rt$c1 - 1) < 1e-12)
+  if (!unit_slope) {
+    stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
+  }
+  # 符號層已證明 pred = c0 + 1 * latent[idx] 且 cut 不讀 latent：直接在 cm$values 取每列對應的人編號（零 jitter_values）
+  v0 <- cm$values
   v0[[latent]][] <- 0
   v1 <- v0
   v1[[latent]][] <- seq_along(v1[[latent]])
-  v2 <- v0
-  v2[[latent]][] <- 2 * seq_along(v2[[latent]])
-  e0 <- eval_decl(cm, k, pred, v0)
-  person <- eval_decl(cm, k, pred, v1) - e0
-  ok <- all(abs(person - round(person)) < 1e-8) && all(abs(eval_decl(cm, k, pred, v2) - e0 - 2 * person) < 1e-8) &&
-    all(round(person) >= 1)
-  if (!is.null(cut)) ok <- ok && isTRUE(all.equal(eval_decl_mat(cm, k, cut, v0), eval_decl_mat(cm, k, cut, v1)))
+  person <- eval_decl(cm, k, pred, v1) - eval_decl(cm, k, pred, v0)
+  ok <- all(is.finite(person)) && all(abs(person - round(person)) < 1e-8) && all(round(person) >= 1)
   if (!ok) stop(sprintf("jaba.cond: CML needs `%s` to enter as %s[person] with slope 1", latent, latent), call. = FALSE)
   person <- as.integer(round(person))
 

@@ -177,12 +177,29 @@ affine_cat_family <- function(cm, setup, k, values, unit) {
     cut = dbl(Z0), disc = dbl(Z1), g0 = numeric(d$n_rows), G = matrix(0, d$n_rows, 1))
 }
 
-# z 對積分變數是不是仿射（t = 0, 1, 2 三點），以及 Z0、Z1 各依賴哪些估計的參數：
-# 把每個參數整個加一個常數，看 Z0、Z1 變不變。不是仿射時回傳 FALSE。
-# 資料等不估計的變數一律算進依賴（它們不會變，只是快取比對的一部分）
+# z 對積分變數是不是仿射，以及 Z0、Z1 各依賴哪些估計的參數：
+# 優先呼叫 jaba.ir::ir_cat_deps() 做零亂數符號拆解（即使斜率起始值全為 0 也不漏判）；
+# 若含自訂函數或聯合潛在變數，再退回擾動探測
 cat_affine_deps <- function(cm, setup, z, values, at) {
   n_units <- affine_n_units(setup, values)
   at_vec <- function(v, tv) eval_decl_mat(cm, setup$cat_decl, z, set_latent_units(setup, v, matrix(tv, n_units, 1)))
+  if (!isTRUE(setup$joint) && length(setup$latent) == 1L && all(expr_call_heads(z) %in% std_ast_funs)) {
+    cd <- jaba.ir::ir_cat_deps(cm$ir, setup$cat_decl, setup$latent, est_vars = cm$est_vars, templates = list())
+    if (!is.null(cd) && isTRUE(cd$affine)) {
+      Z0 <- at(values, 0)
+      Z1 <- at(values, 1) - Z0
+      if (!all(is.finite(Z0)) || !all(is.finite(Z1))) return(FALSE)
+      if (!is.null(setup$cat_unit)) {
+        tv <- probe_units(n_units, 1, 1)[, 1]
+        pred <- Z0 + Z1 * tv[setup$cat_unit]
+        got <- at_vec(values, tv)
+        if (!all(is.finite(got)) || max(abs(got - pred)) > 1e-8 * (1 + max(abs(got)))) return(FALSE)
+      }
+      vars <- expr_vars(z, values, setup)
+      base_dep <- setdiff(vars, cm$est_vars)
+      return(list(z0 = union(base_dep, cd$est_z0), z1 = union(base_dep, cd$est_z1)))
+    }
+  }
   probes <- keep_seed({
     set.seed(20261222)
     list(sorted_jitter(cm), sorted_jitter(cm))

@@ -611,33 +611,15 @@ block_logtarget <- function(cm, b, values) {
   out
 }
 
-# 支撐 (lower, upper) 和無界尺度之間的轉換
-to_free <- function(x, s) {
-  if (is.finite(s[1]) && is.finite(s[2])) return(stats::qlogis((x - s[1]) / (s[2] - s[1])))
-  if (is.finite(s[1])) return(log(x - s[1]))
-  if (is.finite(s[2])) return(log(s[2] - x))
-  x
-}
+# 支撐 (lower, upper) 和無界尺度之間的轉換（直接委派 jaba.ir 0.6.0 統一雙射原語）
+to_free <- function(x, s) jaba.ir::ir_to_free(x, s)
 
-from_free <- function(u, s) {
-  if (is.finite(s[1]) && is.finite(s[2])) return(s[1] + (s[2] - s[1]) * stats::plogis(u))
-  if (is.finite(s[1])) return(s[1] + exp(u))
-  if (is.finite(s[2])) return(s[2] - exp(u))
-  u
-}
+from_free <- function(u, s) jaba.ir::ir_from_free(u, s)
 
 # log |dx / du|
-log_jacobian <- function(u, s) {
-  if (is.finite(s[1]) && is.finite(s[2])) {
-    return(log(s[2] - s[1]) + stats::plogis(u, log.p = TRUE) + stats::plogis(-u, log.p = TRUE))
-  }
-  if (is.finite(s[1]) || is.finite(s[2])) return(u)
-  rep(0, length(u))
-}
+log_jacobian <- function(u, s) jaba.ir::ir_log_jacobian(u, s)
 
-in_open_support <- function(x, s) {
-  is.finite(x) & is.finite(to_free(x, s))
-}
+in_open_support <- function(x, s) jaba.ir::ir_in_open_support(x, s)
 
 mh_step <- function(cm, b, state) {
   if (!is.null(b$unit)) return(mh_unit_step(cm, b, state))

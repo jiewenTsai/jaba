@@ -40,6 +40,7 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
     ir = ir,
     code = translated$code,
     latent = translated$latent,
+    rules = translated$rules %||% list(),
     fun_env = cond_fun_env()
   )
   cm$input_env <- list2env(ir$inputs, parent = cm$fun_env)
@@ -55,7 +56,15 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
     stop("jaba.cond: tie() is not supported yet", call. = FALSE)
   }
   cm$fixed <- Filter(Negate(is.null), translated$fix[intersect(names(translated$fix), cm$est_vars)])
-  cm$ordered <- translated$ordered[intersect(names(translated$ordered), cm$est_vars)]
+  ord_raw <- translated$ordered[intersect(names(translated$ordered), cm$est_vars)]
+  cm$ordered <- ord_raw
+  cm$graph_plan <- jaba.ir::ir_graph_plan(
+    cm$ir,
+    rules = cm$rules,
+    fix = cm$fixed,
+    ordered = ord_raw,
+    prior = "map"
+  )
   cm$values <- enforce_fixed(cm, initial_values(cm, ir$values, inits))
   for (v in names(cm$ordered)) cm$ordered[[v]] <- order_pairs(cm$values[[v]], cm$ordered[[v]])
   cm$values <- start_ordered(cm, cm$values, inits)
@@ -1029,6 +1038,9 @@ cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, I
   known <- getOption("jaba.ir.custom_dists", list())
   known[[name]] <- args
   options(jaba.ir.custom_dists = known)
+  known_sup <- getOption("jaba.ir.custom_dists_support", list())
+  known_sup[[name]] <- as.numeric(support)
+  options(jaba.ir.custom_dists_support = known_sup)
   invisible(name)
 }
 
