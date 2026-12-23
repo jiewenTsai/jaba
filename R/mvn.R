@@ -52,18 +52,26 @@ row_values <- function(cm, k, values) {
 }
 
 mvn_loglik <- function(cm, k, values) {
-  pr <- mvn_prior(cm, k, values)
+  pr <- tryCatch(mvn_prior(cm, k, values), error = function(e) NULL)
+  if (is.null(pr)) return(rep(-Inf, cm$ir$decls[[k]]$n_rows))
   x <- row_values(cm, k, values)
   r <- x - pr$mean
   D <- ncol(x)
+  log_det_pd <- function(P) {
+    if (!all(is.finite(P)) || max(abs(P - t(P))) > 1e-8 * (1 + max(abs(P)))) return(NA_real_)
+    R <- tryCatch(chol((P + t(P)) / 2), error = function(e) NULL)
+    if (is.null(R)) NA_real_ else 2 * sum(log(diag(R)))
+  }
   if (pr$shared) {
-    # 共用的精確度：行列式算一次，二次式一次矩陣乘法
     P <- pr$prec[[1]]
-    return(as.numeric(0.5 * determinant(P)$modulus) - D / 2 * log(2 * pi) - 0.5 * rowSums((r %*% P) * r))
+    ld <- log_det_pd(P)
+    if (is.na(ld)) return(rep(-Inf, nrow(x)))
+    return(0.5 * ld - D / 2 * log(2 * pi) - 0.5 * rowSums((r %*% P) * r))
   }
   vapply(seq_len(nrow(x)), \(i) {
     P <- mvn_prec_of(pr, i)
-    as.numeric(0.5 * determinant(P)$modulus - D / 2 * log(2 * pi) - 0.5 * crossprod(r[i, ], P %*% r[i, ]))
+    ld <- log_det_pd(P)
+    if (is.na(ld)) -Inf else as.numeric(0.5 * ld - D / 2 * log(2 * pi) - 0.5 * crossprod(r[i, ], P %*% r[i, ]))
   }, numeric(1))
 }
 
@@ -241,6 +249,7 @@ plan_mat_block <- function(cm, v, prior_decl) {
     if (any(all.vars(args$mean) == v)) fail()
     # jaba.ir 把 multi_normal(prec = P) 寫成 dmnorm(cov = inverse(P))：比對子宣告的精確度矩陣
     expr <- if (!is.null(args$cov)) args$cov else args$prec
+    if (mat_depends_on_row(cm, k, expr)) fail()
     is_cov <- !is.null(args$cov)
     p <- nrow(eval_mat(cm, k, expr, cm$values))
     values <- cm$values
@@ -370,6 +379,7 @@ mat_conditional <- function(cm, b, values, with_prior = TRUE) {
     if (!with_prior) return(list(df = n, scale = S))
     return(list(df = a$df + n, scale = a$scale + S))
   }
+  if (!with_prior) return(list(df = n, scale = solve(S)))
   list(df = a$df + n, scale = solve(solve(a$scale) + S))
 }
 

@@ -118,7 +118,7 @@ code_group <- function(cm, k, v, index, elem) {
   } else {
     return(NULL)
   }
-  got <- tryCatch(rep_len(as.integer(eval(g, cm$values, baseenv())), length(elem)), error = function(e) NULL)
+  got <- tryCatch(rep_len(as.integer(eval(g, eval_env(cm, cm$values))), length(elem)), error = function(e) NULL)
   if (is.null(got) || anyNA(elem) || !identical(got, as.integer(elem))) return(NULL)
   g
 }
@@ -244,10 +244,15 @@ code_graph_changed <- function(g) {
 # 使用者自己寫的步驟（change_node()、add_node()）：加上說明，並回報讀到的名字
 code_custom <- function(v, lines, what) c(sprintf("# %s: %s", v, what), lines, "")
 
-code_start <- function(v, x) {
+code_start <- function(v, x, fixed = NULL) {
   start <- if (length(unique(as.vector(x))) == 1) code_text(as.vector(x)[1]) else code_text(as.vector(x))
   shape <- if (is.matrix(x)) sprintf("matrix(%s, %d, %d)", start, nrow(x), ncol(x)) else sprintf("rep_len(%s, %d)", start, length(x))
-  sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v)
+  out <- sprintf("  %s <- if (is.null(init$%s)) %s else init$%s", v, v, shape, v)
+  if (!is.null(fixed)) {
+    hit <- which(!is.na(fixed))
+    if (length(hit) > 0) out <- c(out, sprintf("  %s[%s] <- %s", v, code_text(hit), code_text(as.numeric(fixed[hit]))))
+  }
+  out
 }
 
 code_edge_label <- function(m) sprintf("# message %s -> %s (%s rows)", m$from, m$to, m$family)
@@ -805,14 +810,19 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       }
       if (d$truncated) {
         if (d$dist != "dnorm") code_stop("the truncated %s rows of `%s`", d$dist, d$target)
+        helpers <<- union(helpers, "trunc_norm")
         rhs <- as.list(d$rhs)
         lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
         up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
-        dens <- sprintf("%s - log(pnorm(%s, %s, %s) - pnorm(%s, %s, %s))", dens, note(up), a$mean, a$sd, note(lo), a$mean, a$sd)
+        dens <- sprintf("%s - trunc_norm_logz(%s, %s, %s, %s)", dens, note(lo), note(up), a$mean, a$sd)
       }
       sprintf("sum(rep_len(%s, %d))", dens, d$n_rows)
     }
     terms <- vapply(seq_along(cm$ir$decls), dens_of, "")
+    for (ov in names(cm$ordered)) {
+      ord <- cm$ordered[[ov]]
+      terms <- c(terms, sprintf("sum(ifelse(%s[%s] > %s[%s], 0, -Inf))", ov, code_text(as.integer(ord$hi)), ov, code_text(as.integer(ord$lo))))
+    }
     # 加上去的邊：每個因子（from）算一次
     extra <- Filter(\(m) isTRUE(m$added), g$messages %||% list())
     extra <- extra[!duplicated(vapply(extra, \(m) m$from, ""))]
@@ -875,6 +885,15 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
       sprintf("%s <- function(data, max_iter = 5000, tol = 1e-8, init = list()) {", name),
       head[-(1:6)])
   }
+  if ("trunc_norm" %in% helpers) head <- c(head,
+    "  trunc_norm_logz <- function(lo, hi, m, s) {",
+    "    a <- rep_len((lo - m) / s, max(length(lo), length(hi), length(m), length(s)))",
+    "    b <- rep_len((hi - m) / s, length(a))",
+    "    right <- a > 0",
+    "    lp1 <- ifelse(right, pnorm(a, lower.tail = FALSE, log.p = TRUE), pnorm(b, log.p = TRUE))",
+    "    lp2 <- ifelse(right, pnorm(b, lower.tail = FALSE, log.p = TRUE), pnorm(a, log.p = TRUE))",
+    "    ifelse(b <= a, -Inf, lp1 + log1p(-exp(pmin(lp2 - lp1, 0))))",
+    "  }")
   if ("logit" %in% helpers) head <- c(head,
     "  # log density of a binomial row with log-odds eta",
     "  logit_loglik <- function(y, size, eta) lchoose(size, y) + y * eta - size * (pmax(eta, 0) + log1p(exp(-abs(eta))))")
@@ -951,7 +970,7 @@ cond_code <- function(cm, method = c("gibbs", "ecm"), plan = NULL, file = NULL, 
     "    }", "")
   used_data <- union(used_data, character())
   out <- c(head, "", "  # data", vapply(sort(used_data), \(x) sprintf("  %s <- data$%s", x, x), ""), "", "  # start values")
-  for (v in est) out <- c(out, code_start(v, cm$values[[v]]))
+  for (v in est) out <- c(out, code_start(v, cm$values[[v]], cm$fixed[[v]]))
   for (a in added) out <- c(out, code_start(a$name, a$start))
   n_of <- function(v) length(if (v %in% names(added)) added[[v]]$start else cm$values[[v]])
   est <- c(est, names(added))
@@ -1077,7 +1096,7 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
       if (!is.null(r$who)) who <- r$who
     }
     elem <- latent_elem(setup, k)
-    got <- tryCatch(rep_len(as.integer(eval(who, cm$values, baseenv())), length(elem)), error = function(e) NULL)
+    got <- tryCatch(rep_len(as.integer(eval(who, eval_env(cm, cm$values))), length(elem)), error = function(e) NULL)
     if (is.null(who) || is.null(got) || anyNA(elem) || !identical(got, as.integer(elem))) {
       code_stop("which element of `%s` a row of `%s` reads", latent, d$target)
     }
@@ -1129,6 +1148,7 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
   fline(4, "log_marginal <- top + log(rowSums(exp(joint - top)))")
   fline(4, "# the objective: marginal log-likelihood plus the log prior of the parameters")
   fline(4, "objective <- sum(log_marginal)")
+  need_trunc_norm <- FALSE
   for (k in setup$other_decls) {
     d <- cm$ir$decls[[k]]
     fam <- cm$families[[k]]
@@ -1141,12 +1161,17 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
       code_stop("the density %s of `%s` in the objective", d$dist, d$target))
     if (d$truncated) {
       if (d$dist != "dnorm") code_stop("the truncated %s prior of `%s`", d$dist, d$target)
+      need_trunc_norm <- TRUE
       rhs <- as.list(d$rhs)
       lo <- if (is.null(rhs$lower_)) -Inf else code_strip(cm, k, rhs$lower_)
       up <- if (is.null(rhs$upper_)) Inf else code_strip(cm, k, rhs$upper_)
-      dens <- sprintf("%s - log(pnorm(%s, %s, %s) - pnorm(%s, %s, %s))", dens, note(up), a$mean, a$sd, note(lo), a$mean, a$sd)
+      dens <- sprintf("%s - trunc_norm_logz(%s, %s, %s, %s)", dens, note(lo), note(up), a$mean, a$sd)
     }
     fline(4, "objective <- objective + sum(rep_len(%s, %d))", dens, d$n_rows)
+  }
+  for (ov in intersect(names(cm$ordered), est)) {
+    ord <- cm$ordered[[ov]]
+    fline(4, "objective <- objective + sum(ifelse(%s[%s] > %s[%s], 0, -Inf))", ov, code_text(as.integer(ord$hi)), ov, code_text(as.integer(ord$lo)))
   }
   extra <- Filter(\(m) isTRUE(m$added), g$messages %||% list())
   extra <- extra[!duplicated(vapply(extra, \(m) m$from, ""))]
@@ -1222,7 +1247,7 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
         m <- msg_of(b, child)
         kc <- m$decl
         # 讀到積分變數的訊息：式子裡的積分變數換成第 q 個節點
-        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
+        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta", "scale1"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
         if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
         if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         y <- target_text(kc)
@@ -1257,7 +1282,7 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
         m <- msg_of(b, child)
         kc <- m$decl
         # 讀到積分變數的訊息：式子裡的積分變數換成第 q 個節點
-        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
+        if (on_latent(kc)) for (f in intersect(c("c0", "c1", "scale", "eta", "scale1"), names(m))) m[[f]] <- at_node(kc, m[[f]])$expr
         if (m$family == "probit") code_stop("the probit rows of `%s` under the %s block `%s`", child$target, b$update, v)
         if (m$family == "logit" && !on_latent(kc)) code_stop("the logit rows of `%s` that do not read `%s`", child$target, latent)
         y <- target_text(kc)
@@ -1303,11 +1328,20 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
     "  }",
     "  # the mean of a Polya-Gamma(size, eta) variable",
     "  pg_mean <- function(size, eta) ifelse(abs(eta) < 1e-6, size / 4, size * tanh(eta / 2) / (2 * eta))",
+    if (need_trunc_norm) c(
+      "  trunc_norm_logz <- function(lo, hi, m, s) {",
+      "    a <- rep_len((lo - m) / s, max(length(lo), length(hi), length(m), length(s)))",
+      "    b <- rep_len((hi - m) / s, length(a))",
+      "    right <- a > 0",
+      "    lp1 <- ifelse(right, pnorm(a, lower.tail = FALSE, log.p = TRUE), pnorm(b, log.p = TRUE))",
+      "    lp2 <- ifelse(right, pnorm(b, lower.tail = FALSE, log.p = TRUE), pnorm(a, log.p = TRUE))",
+      "    ifelse(b <= a, -Inf, lp1 + log1p(-exp(pmin(lp2 - lp1, 0))))",
+      "  }"),
     sprintf("  # nodes of %s and the log of their prior weights", latent),
     sprintf("  nodes <- %s", num17(setup$nodes[, 1])),
     sprintf("  log_w <- %s", num17(setup$log_prior_nodes)))
   starts <- character()
-  for (v in est) starts <- c(starts, code_start(v, cm$values[[v]]))
+  for (v in est) starts <- c(starts, code_start(v, cm$values[[v]], cm$fixed[[v]]))
   for (a in added) starts <- c(starts, code_start(a$name, a$start))
   est <- c(est, names(added))
   if (sampler) {
@@ -1322,7 +1356,7 @@ code_ecm <- function(cm, plan, name, n_nodes, g = NULL, rules = NULL) {
       "# (the objective of the ECM algorithm). It has no closed form: every element moves by random-walk Metropolis.",
       if (mixed) rules_note,
       sprintf("%s <- function(data, n_iter = 2000, n_burn = 1000, init = list()) {", name),
-      head[5:14],
+      head[5:length(head)],
       "  # Metropolis bookkeeping for one block: step sizes, and how often each element was proposed and accepted",
       "  mh_new <- function(n) list(step = rep(0.5, n), accepted = numeric(n), tries = numeric(n), batch_accepted = numeric(n), batch_tries = numeric(n))",
       "  mh_one <- function(m, i, ok) {",
@@ -1869,7 +1903,9 @@ graph_fit <- function(x, want = NULL, n_iter = NULL, n_burn = NULL, init = list(
   }
   cm <- r$graph$cm
   code <- cond_code(r, n_nodes = n_nodes)
-  run <- eval(parse(text = code), envir = new.env(parent = globalenv()))
+  dsl_env <- new.env(parent = globalenv())
+  for (fn_nm in ls(cond_fun_env())) assign(fn_nm, get(fn_nm, envir = cond_fun_env()), envir = dsl_env)
+  run <- eval(parse(text = code), envir = new.env(parent = dsl_env))
   data <- as.list(cm$input_env)
   init <- as.list(init)
   if (kind == "sampler") {

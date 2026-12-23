@@ -44,8 +44,8 @@ cond_plan_impl <- function(cm) {
   names(blocks) <- cm$est_vars
   for (v in names(cm$fixed)) {
     b <- blocks[[v]]
-    if (!b$update %in% c("mh", "normal", "lasso") || length(b$mvn_children) > 0) {
-      stop(sprintf("jaba.cond: fix() on `%s` is supported for MH and independent normal blocks; it is a %s block",
+    if (!b$update %in% c("mh", "normal", "lasso", "gamma", "invgamma", "beta") || length(b$mvn_children) > 0) {
+      stop(sprintf("jaba.cond: fix() on `%s` is supported for MH and independent conjugate blocks; it is a %s block",
         v, b$update), call. = FALSE)
     }
     blocks[[v]]$free <- free_mask(cm, v, b$n_elem)
@@ -106,18 +106,20 @@ plan_block <- function(cm, v) {
   }
   if (is_cat_dist(prior$dist) || prior$dist == "dbern") {
     levels <- discrete_levels(cm, prior_decl, cm$values)
+    coupled <- any(vapply(children, \(ch) isTRUE(ch$multi), logical(1)))
     return(list(var = v, prior_decl = prior_decl, n_elem = prior$n_rows, children = children,
-      update = "discrete", levels = levels, support = range(levels)))
+      update = "discrete", levels = levels, support = range(levels), coupled = coupled))
   }
-  if (any(vapply(children, \(ch) isTRUE(ch$multi), logical(1)))) {
+  is_ord <- v %in% names(cm$ordered)
+  if (is_ord || any(vapply(children, \(ch) isTRUE(ch$multi), logical(1)))) {
     return(plan_unit_block(cm, v, prior_decl, children))
   }
   child_types <- vapply(children, `[[`, character(1), "type")
-  normal_ok <- prior$dist == "dnorm" &&
+  normal_ok <- !is_ord && prior$dist == "dnorm" &&
     all(child_types %in% c("logit", "probit", "gauss", "ald")) &&
     all(vapply(children, \(ch) is_affine(cm, v, ch), logical(1)))
   scale_ok <- function(dist, power) {
-    !normal_ok && prior$dist == dist && !prior$truncated && length(children) > 0 &&
+    !is_ord && !normal_ok && prior$dist == dist && !prior$truncated && length(children) > 0 &&
       all(child_types == "gauss") &&
       all(vapply(children, \(ch) is_scale_linear(cm, v, ch, power), logical(1)))
   }
@@ -125,10 +127,10 @@ plan_block <- function(cm, v) {
   invgamma_ok <- scale_ok("dinvgamma", 2)
   # Laplace 先驗（double_exponential()，也就是 tau = 0.5 的 dald）加上可以化成常態的子宣告：貝氏 lasso。
   # Gibbs 用常態的尺度混合（每個元素一個 tau2，1 / tau2 是逆高斯），ECM 用軟門檻的精確 CM 步
-  lasso_ok <- prior$dist == "dald" && !prior$truncated && is_laplace_prior(cm, prior_decl) &&
+  lasso_ok <- !is_ord && prior$dist == "dald" && !prior$truncated && is_laplace_prior(cm, prior_decl) &&
     all(child_types %in% c("logit", "probit", "gauss")) &&
     all(vapply(children, \(ch) is_affine(cm, v, ch), logical(1)))
-  beta_ok <- prior$dist == "dbeta" && !prior$truncated && length(children) > 0 &&
+  beta_ok <- !is_ord && prior$dist == "dbeta" && !prior$truncated && length(children) > 0 &&
     all(vapply(children, \(ch) is_prob_identity(cm, v, ch), logical(1)))
   list(
     var = v,
@@ -170,7 +172,7 @@ is_scale_linear <- function(cm, v, child, power) {
     if (max(abs(lhs - pred)) > 1e-8 * (1 + max(abs(lhs)))) return(FALSE)
     eta_1 <- eval_decl(cm, child$decl, fam$eta, values_1)
     eta_u <- eval_decl(cm, child$decl, fam$eta, values_u)
-    if (max(abs(eta_1 - eta_u)) > 0) return(FALSE)
+    if (!all(is.finite(eta_1)) || !all(is.finite(eta_u)) || max(abs(eta_1 - eta_u)) > 0) return(FALSE)
   }
   TRUE
 }
@@ -215,75 +217,129 @@ child_maps <- function(cm, v, skip = integer()) {
   out
 }
 
-# 先驗的支撐（MH 轉換用）：截斷界優先，其次是分配本身的支撐
+# 先驗的支撐（MH 轉換用）：分配本身支撐與常數截斷界的交集；若界限依賴估計參數則保留分配本身支撐（避免凍結邊界）
 block_support <- function(cm, k) {
   d <- cm$ir$decls[[k]]
   if (d$dist == "ddirch") return(c(0, 1))
   if (d$dist %in% c("dmnorm", mat_dists)) return(c(-Inf, Inf))
   if (is_cat_dist(d$dist)) return(c(1, ncol(cat_prob_matrix(cm, k, cm$values))))
-  if (d$truncated) {
-    b <- decl_bounds(cm, k, cm$values)
-    return(c(min(b$lower), max(b$upper)))
-  }
+  base <- dist_entry(d$dist)$support
+  lo <- if (is.na(base[1])) -Inf else base[1]
+  hi <- if (is.na(base[2])) Inf else base[2]
   if (d$dist == "dunif") {
+    args <- jaba.ir::ir_dist_args(d)
     a <- decl_args(cm, k, cm$values)
-    return(c(min(a$min), max(a$max)))
+    if (!any(all.vars(args$min) %in% cm$est_vars)) lo <- max(lo, min(a$min))
+    if (!any(all.vars(args$max) %in% cm$est_vars)) hi <- min(hi, max(a$max))
   }
-  dist_entry(d$dist)$support
+  if (d$truncated) {
+    rhs <- as.list(d$rhs)
+    b <- decl_bounds(cm, k, cm$values)
+    if (!any(all.vars(rhs$lower_) %in% cm$est_vars)) lo <- max(lo, min(b$lower))
+    if (!any(all.vars(rhs$upper_) %in% cm$est_vars)) hi <- min(hi, max(b$upper))
+  }
+  c(lo, hi)
 }
 
 # 線性預測式在 v 上是不是仿射，而且尺度（sd、size）不依賴 v
 is_affine <- function(cm, v, child) {
   fam <- cm$families[[child$decl]]
+  s <- block_support(cm, defining_decl(cm, v))
   for (state in 1:2) {
-    values <- jitter_values(cm, cm$values)
+    values <- jitter_values(cm, cm$values, include_discrete = TRUE)
     child <- child_at(cm, child, values)
+    if (is.null(child$elem)) return(FALSE)
     n <- length(values[[v]])
     rows <- !is.na(child$elem)
-    coef <- affine_coef(cm, v, child, values)
-    u <- stats::rnorm(n)
+    coef <- suppressWarnings(tryCatch(affine_coef(cm, v, child, values), error = function(e) NULL))
+    if (is.null(coef) || !all(is.finite(coef$c0)) || !all(is.finite(coef$c1))) return(FALSE)
+    # 涵蓋正負兩側（且留在支撐內），避免純量 abs(v) 或 sqrt(v) 造成假陽性或 NaN 當機
+    u <- if (is.finite(s[1]) && is.finite(s[2])) {
+      stats::runif(n, s[1] + 0.1 * (s[2] - s[1]), s[2] - 0.1 * (s[2] - s[1]))
+    } else if (is.finite(s[1]) && s[1] >= 0) {
+      s[1] + stats::runif(n, 0.2, 3.0)
+    } else if (is.finite(s[2]) && s[2] <= 0) {
+      s[2] - stats::runif(n, 0.2, 3.0)
+    } else {
+      (if (state == 1) -1 else 1) * stats::runif(n, 0.3, 2.5)
+    }
+    if (is.finite(s[1]) && s[1] < 0 && !is.finite(s[2])) {
+      u <- if (state == 1) stats::runif(n, s[1] * 0.8, s[1] * 0.1) else stats::runif(n, 0.3, 2.5)
+    }
     values_u <- values
     values_u[[v]][] <- u
-    eta_u <- eval_decl(cm, child$decl, fam$eta, values_u)[rows]
+    eta_u <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, fam$eta, values_u)[rows], error = function(e) NA_real_))
     pred <- coef$c0 + coef$c1 * u[child$elem[rows]]
     if (!all(is.finite(eta_u)) || !all(is.finite(pred))) return(FALSE)
     if (max(abs(eta_u - pred)) > 1e-8 * (1 + max(abs(eta_u)))) return(FALSE)
     for (scale_expr in Filter(Negate(is.null), list(fam$scale, fam$size, fam$tau))) {
-      s0 <- eval_decl(cm, child$decl, scale_expr, values)
-      s_u <- eval_decl(cm, child$decl, scale_expr, values_u)
-      if (max(abs(s0 - s_u)) > 0) return(FALSE)
+      s0 <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, scale_expr, values), error = function(e) NA_real_))
+      s_u <- suppressWarnings(tryCatch(eval_decl(cm, child$decl, scale_expr, values_u), error = function(e) NA_real_))
+      if (!all(is.finite(s0)) || !all(is.finite(s_u)) || max(abs(s0 - s_u)) > 0) return(FALSE)
     }
   }
   TRUE
 }
 
-# eta = c0 + c1 * v[elem]：v 設成 0 和 1 各算一次（只取讀到 v 的列）
+# eta = c0 + c1 * v[elem]：在支撐內取兩個不同點求 c0 與 c1（避免下界 > 0 時把 v 設成 0 跑到定義域外）
 affine_coef <- function(cm, v, child, values) {
   fam <- cm$families[[child$decl]]
   rows <- used_rows(child$elem)
-  values[[v]][] <- 0
-  eta0 <- eval_decl(cm, child$decl, fam$eta, values)
-  values[[v]][] <- 1
-  eta1 <- eval_decl(cm, child$decl, fam$eta, values)
-  eta0 <- pick(eta0, rows)
-  list(c0 = eta0, c1 = pick(eta1, rows) - eta0)
+  s <- block_support(cm, defining_decl(cm, v))
+  t0 <- if (is.finite(s[1]) && is.finite(s[2])) 0.25 * s[1] + 0.75 * s[2] else if (is.finite(s[1]) && s[1] > 0) s[1] + 0.5 else if (is.finite(s[2]) && s[2] < 1) s[2] - 1.5 else 0
+  t1 <- if (is.finite(s[1]) && is.finite(s[2])) 0.75 * s[1] + 0.25 * s[2] else t0 + 1
+  if (t0 == 0 && t1 == 1) {
+    values[[v]][] <- 0
+    eta0 <- eval_decl(cm, child$decl, fam$eta, values)
+    values[[v]][] <- 1
+    eta1 <- eval_decl(cm, child$decl, fam$eta, values)
+    eta0 <- pick(eta0, rows)
+    return(list(c0 = eta0, c1 = pick(eta1, rows) - eta0))
+  }
+  values[[v]][] <- t0
+  eta0 <- pick(eval_decl(cm, child$decl, fam$eta, values), rows)
+  values[[v]][] <- t1
+  eta1 <- pick(eval_decl(cm, child$decl, fam$eta, values), rows)
+  c1 <- (eta1 - eta0) / (t1 - t0)
+  list(c0 = eta0 - c1 * t0, c1 = c1)
 }
 
-# 其他估計變數加一點擾動（在支撐內），讓仿射檢查不只在起始值上成立
-jitter_values <- function(cm, values) {
+# 其他估計變數加一點擾動（嚴格留在支撐與 ordered() 錐內，且不漏掉零初值的單側有界變數）
+jitter_values <- function(cm, values, include_discrete = FALSE) {
   for (w in cm$est_vars) {
     x <- values[[w]]
     k <- defining_decl(cm, w)
-    # 離散變數與 Dirichlet（單體）不擾動
-    if (is_discrete_var(cm, w) || cm$ir$decls[[k]]$dist %in% c("ddirch", mat_dists)) next
+    d <- cm$ir$decls[[k]]
+    if (is_discrete_var(cm, w)) {
+      if (include_discrete) {
+        n_lv <- if (d$dist == "dbern") 2L else ncol(cat_prob_matrix(cm, k, values))
+        values[[w]][] <- if (d$dist == "dbern") stats::rbinom(length(x), 1, 0.5) else sample.int(max(2L, n_lv), length(x), TRUE)
+      }
+      next
+    }
+    if (d$dist %in% c("ddirch", mat_dists)) next
     s <- block_support(cm, k)
-    u <- stats::runif(length(x), 0.8, 1.25)
-    x <- if (is.finite(s[1]) && is.finite(s[2])) {
-      from_free(to_free(x, s) + stats::rnorm(length(x), 0, 0.3), s)
-    } else if (is.finite(s[1]) || is.finite(s[2])) x * u else x + stats::rnorm(length(x), 0, 0.3)
-    values[[w]][] <- x
+    lo <- rep(s[1], length(x))
+    hi <- rep(s[2], length(x))
+    if (d$truncated) {
+      bd <- decl_bounds(cm, k, values)
+      e <- cm$elem_of_row[[k]]
+      lo[e] <- pmax(lo[e], bd$lower)
+      hi[e] <- pmin(hi[e], bd$upper)
+    }
+    x_new <- vapply(seq_along(x), \(j) {
+      sj <- c(lo[j], hi[j])
+      uj <- to_free(x[j], sj)
+      if (!is.finite(uj)) uj <- 0
+      from_free(uj + stats::rnorm(1, 0, 0.3), sj)
+    }, numeric(1))
+    if (w %in% names(cm$ordered)) {
+      ord <- cm$ordered[[w]]
+      for (idx in split(seq_along(x_new), ord$slice)) x_new[idx] <- sort(x_new[idx])
+    }
+    values[[w]][] <- x_new
   }
-  values
+  enforce_fixed(cm, values)
 }
 
 #' @export
@@ -326,6 +382,15 @@ plan_unit_block <- function(cm, v, prior_decl, children) {
       if (s != r) parent[s] <- r
     }
   }
+  # ordered() 耦合的相鄰元素也合併進同一個單位，避免同時提議後逐元素接受跳出排序錐或破壞細緻平衡
+  ord <- cm$ordered[[v]]
+  if (!is.null(ord)) {
+    for (i in seq_along(ord$lo)) {
+      r <- find(ord$lo[i])
+      s <- find(ord$hi[i])
+      if (s != r) parent[s] <- r
+    }
+  }
   root <- vapply(seq_len(n), find, integer(1))
   unit <- match(root, unique(root))
   pos <- stats::ave(seq_len(n), unit, FUN = seq_along)
@@ -334,10 +399,12 @@ plan_unit_block <- function(cm, v, prior_decl, children) {
       first <- ch$row_elem[!duplicated(ch$row)]
       ch$unit_row <- rep(NA_integer_, length(ch$elem))
       ch$unit_row[unique(ch$row)] <- unit[first]
-    } else {
-      if (isTRUE(ch$dynamic)) {
-        stop(sprintf("jaba.cond: `%s` is read by several elements per row and through a discrete index", v), call. = FALSE)
+    } else if (isTRUE(ch$dynamic)) {
+      if (max(unit) > 1) {
+        stop(sprintf("jaba.cond: `%s` has multiple coupled units and is read through a discrete index", v), call. = FALSE)
       }
+      ch$unit_row <- rep(NA_integer_, length(ch$elem))
+    } else {
       ch$unit_row <- unit[ch$elem]
     }
     ch
@@ -351,7 +418,14 @@ unit_logtarget <- function(cm, b, values, rows_ll = NULL) {
   out <- order_penalty(cm, b, values[[b$var]])
   out <- out + sum_by(decl_loglik(cm, b$prior_decl, values), b$unit[cm$elem_of_row[[b$prior_decl]]], b$n_unit)
   for (ch in b$children) {
-    out <- out + loglik_by(cm, ch$decl, values, ch$unit_row, b$n_unit)
+    ur <- if (isTRUE(ch$dynamic)) {
+      ca <- child_at(cm, ch, values)
+      if (is.null(ca$elem)) stop(sprintf("jaba.cond: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
+      b$unit[ca$elem]
+    } else {
+      ch$unit_row
+    }
+    out <- out + loglik_by(cm, ch$decl, values, ur, b$n_unit)
   }
   out
 }

@@ -129,6 +129,8 @@ struct CmlWorker : public RcppParallel::Worker {
         }
       }
     }
+    if (!std::isfinite(o.value)) { o.ok = false; return; }
+    for (double gval : o.grad) if (!std::isfinite(gval)) { o.ok = false; return; }
     if (!hess) return;
     // 減掉各總分內的平均乘積，並補上對角（同一題）與對稱的另一半
     const std::size_t P = n * L;
@@ -139,12 +141,15 @@ struct CmlWorker : public RcppParallel::Worker {
       for (std::size_t b = a; b < P; ++b) {
         const double* cb = &cum[b * (R + 1)];
         double acc = 0.0, joint = o.info[a * P + b];
+        if (!std::isfinite(joint)) { o.ok = false; return; }
         for (int r = 1; r < R; ++r) acc += wc[r] * cb[r];
         if (a / L == b / L) {  // 同一題：P(X >= max(l, m))，b >= a 所以就是 b
           joint = 0.0;
           for (int r = 1; r < R; ++r) joint += p.n[r] * cb[r];
         }
-        o.info[a * P + b] = o.info[b * P + a] = joint - acc;
+        const double val = joint - acc;
+        if (!std::isfinite(val)) { o.ok = false; return; }
+        o.info[a * P + b] = o.info[b * P + a] = val;
       }
     }
   }

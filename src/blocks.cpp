@@ -23,6 +23,9 @@ arma::vec draw_gauss(const arma::vec& prec, const arma::vec& num) {
 // [[Rcpp::export(.draw_tgauss)]]
 arma::vec draw_tgauss(const arma::vec& prec, const arma::vec& num,
                       const arma::vec& lower, const arma::vec& upper) {
+  if (prec.n_elem != num.n_elem || lower.n_elem != prec.n_elem || upper.n_elem != prec.n_elem) {
+    Rcpp::stop("draw_tgauss: prec, num, lower and upper must have the same length");
+  }
   arma::vec x(prec.n_elem);
   for (arma::uword j = 0; j < x.n_elem; ++j) {
     x(j) = libjaba::rtnorm<B>(num(j) / prec(j), 1.0 / std::sqrt(prec(j)), lower(j), upper(j));
@@ -34,17 +37,23 @@ arma::vec draw_tgauss(const arma::vec& prec, const arma::vec& num,
 // 抽到同樣的值：兩者都是照元素順序呼叫 rtnorm）
 // [[Rcpp::export(.draw_tnorm)]]
 arma::vec draw_tnorm(const arma::vec& mean, const arma::vec& sd, const arma::vec& lower, const arma::vec& upper) {
+  if (sd.n_elem != mean.n_elem || lower.n_elem != mean.n_elem || upper.n_elem != mean.n_elem) {
+    Rcpp::stop("draw_tnorm: mean, sd, lower and upper must have the same length");
+  }
   arma::vec x(mean.n_elem);
   for (arma::uword j = 0; j < x.n_elem; ++j) x(j) = libjaba::rtnorm<B>(mean(j), sd(j), lower(j), upper(j));
   return x;
 }
 
-// PG(n, z)：n 是正整數時，等於 n 個 PG(1, z) 的和
+// PG(n, z)：n 是非負整數時，等於 n 個 PG(1, z) 的和
 // [[Rcpp::export(.draw_pg)]]
 arma::vec draw_pg(const arma::vec& n, const arma::vec& z) {
+  if (n.n_elem != 1 && n.n_elem != z.n_elem) Rcpp::stop("draw_pg: n and z must have compatible lengths");
   arma::vec w(z.n_elem, arma::fill::zeros);
   for (arma::uword r = 0; r < z.n_elem; ++r) {
-    for (int h = 0; h < static_cast<int>(n(r)); ++h) w(r) += libjaba::rpg1<B>(z(r));
+    const double nr = n(n.n_elem == 1 ? 0 : r);
+    if (!std::isfinite(nr) || nr < 0.0 || nr != std::floor(nr)) Rcpp::stop("draw_pg: size must be a non-negative integer");
+    w(r) = libjaba::rpg<B>(static_cast<int>(nr), z(r));
   }
   return w;
 }
@@ -52,8 +61,10 @@ arma::vec draw_pg(const arma::vec& n, const arma::vec& z) {
 // Albert 與 Chib（1993）的潛在常態反應：z ~ N(eta, 1)，y = 1 時截在 (0, Inf)，y = 0 時截在 (-Inf, 0)
 // [[Rcpp::export(.draw_probit_z)]]
 arma::vec draw_probit_z(const arma::vec& y, const arma::vec& eta) {
+  if (y.n_elem != eta.n_elem) Rcpp::stop("draw_probit_z: y and eta must have the same length");
   arma::vec z(y.n_elem);
   for (arma::uword r = 0; r < y.n_elem; ++r) {
+    if (!std::isfinite(y(r))) Rcpp::stop("draw_probit_z: response y contains missing or non-finite values");
     if (y(r) > 0.5) {
       z(r) = libjaba::rtnorm<B>(eta(r), 1.0, 0.0, R_PosInf);
     } else {
@@ -66,6 +77,7 @@ arma::vec draw_probit_z(const arma::vec& y, const arma::vec& eta) {
 // 反 Gamma(shape, scale)，逐元素
 // [[Rcpp::export(.draw_invgamma)]]
 arma::vec draw_invgamma(const arma::vec& shape, const arma::vec& scale) {
+  if (shape.n_elem != scale.n_elem) Rcpp::stop("draw_invgamma: shape and scale must have the same length");
   arma::vec x(shape.n_elem);
   for (arma::uword j = 0; j < x.n_elem; ++j) x(j) = libjaba::rinvgamma<B>(shape(j), scale(j));
   return x;
@@ -93,9 +105,7 @@ struct StreamAug : public RcppParallel::Worker {
       const std::size_t r0 = c * stream_chunk, r1 = std::min<std::size_t>(r0 + stream_chunk, eta.n_elem);
       for (std::size_t r = r0; r < r1; ++r) {
         if (what == 0) {
-          double w = 0;
-          for (int h = 0; h < static_cast<int>(a(r)); ++h) w += libjaba::rpg1<SB>(eta(r));
-          out(r) = w;
+          out(r) = libjaba::rpg<SB>(static_cast<int>(a(a.n_elem == 1 ? 0 : r)), eta(r));
         } else {
           out(r) = a(r) > 0.5 ? libjaba::rtnorm<SB>(eta(r), 1.0, 0.0, R_PosInf)
                               : libjaba::rtnorm<SB>(eta(r), 1.0, R_NegInf, 0.0);
@@ -107,6 +117,15 @@ struct StreamAug : public RcppParallel::Worker {
 
 // [[Rcpp::export(.draw_aug_stream)]]
 arma::vec draw_aug_stream(int what, const arma::vec& a, const arma::vec& eta, double s1, double s2) {
+  if ((what == 0 && a.n_elem != 1 && a.n_elem != eta.n_elem) || (what != 0 && a.n_elem != eta.n_elem)) {
+    Rcpp::stop("draw_aug_stream: incompatible vector lengths");
+  }
+  for (arma::uword r = 0; r < a.n_elem; ++r) {
+    if (!std::isfinite(a(r)) || (what == 0 && (a(r) < 0.0 || a(r) != std::floor(a(r))))) {
+      Rcpp::stop(what == 0 ? "draw_aug_stream: binomial size must be a non-negative integer"
+                           : "draw_aug_stream: probit response contains missing or non-finite values");
+    }
+  }
   for (arma::uword r = 0; r < eta.n_elem; ++r) {
     if (!std::isfinite(eta(r))) {
       Rcpp::stop(what == 0 ? "non-finite linear predictor in the Polya-Gamma step: a parameter diverged (e.g. a "
@@ -126,6 +145,7 @@ arma::vec draw_aug_stream(int what, const arma::vec& a, const arma::vec& eta, do
 // 逆高斯(mean, shape)，逐元素（貝氏 lasso 的 1 / tau2）
 // [[Rcpp::export(.draw_invgauss)]]
 arma::vec draw_invgauss(const arma::vec& mean, const arma::vec& shape) {
+  if (mean.n_elem != shape.n_elem) Rcpp::stop("draw_invgauss: mean and shape must have the same length");
   arma::vec x(mean.n_elem);
   for (arma::uword j = 0; j < x.n_elem; ++j) x(j) = libjaba::rinvgauss<B>(mean(j), shape(j));
   return x;

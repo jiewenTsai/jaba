@@ -66,10 +66,15 @@ vec_decl_loglik <- function(cm, k, values) {
     return(out)
   }
   if (d$dist == "ddirch") {
-    a <- ddirch_alpha(cm, k, values)
-    x <- values[[d$target]][cm$def_elems[[k]]]
-    if (any(x < 0) || abs(sum(x) - 1) > 1e-8) return(-Inf)
-    return(lgamma(sum(a)) - sum(lgamma(a)) + sum((a - 1) * log(x)))
+    a_mat <- eval_rows_vec(cm, k, jaba.ir::ir_dist_args(d)$alpha, values)
+    rows <- cm$row_elems[[k]] %||% list(cm$def_elems[[k]])
+    return(vapply(seq_along(rows), \(r) {
+      a <- as.numeric(a_mat[r, ])
+      x <- values[[d$target]][rows[[r]]]
+      if (any(is.na(x)) || any(x < 0) || any(x == 0 & a < 1) || abs(sum(x) - 1) > 1e-8) return(-Inf)
+      if (any(x == 0 & a > 1)) return(-Inf)
+      lgamma(sum(a)) - sum(lgamma(a)) + sum(ifelse(a == 1, 0, (a - 1) * log(pmax(x, .Machine$double.xmin))))
+    }, numeric(1)))
   }
   NULL
 }
@@ -80,20 +85,34 @@ vec_decl_simulate <- function(cm, k, values) {
   if (is_ordinal_dist(d$dist)) return(ordinal_decl_simulate(cm, k, values))
   if (is_cat_dist(d$dist)) return(draw_rows_cat(log(cat_prob_matrix(cm, k, values))))
   if (d$dist == "ddirch") {
-    g <- stats::rgamma(length(cm$def_elems[[k]]), ddirch_alpha(cm, k, values))
-    return(g / sum(g))
+    a_mat <- eval_rows_vec(cm, k, jaba.ir::ir_dist_args(d)$alpha, values)
+    rows <- cm$row_elems[[k]] %||% list(cm$def_elems[[k]])
+    return(unlist(lapply(seq_along(rows), \(r) rdirichlet_safe(as.numeric(a_mat[r, ])))))
   }
   NULL
 }
 
-# 每一列從對數權重（n × K）抽一個類別 1..K
+# 數值穩定的單純形抽樣（alpha 極小時改走對數尺度，避免 rgamma 全下溢為 0 造成 0/0 = NaN）
+rdirichlet_safe <- function(alpha) {
+  g <- stats::rgamma(length(alpha), alpha)
+  s <- sum(g)
+  if (is.finite(s) && s > 0) return(g / s)
+  lw <- log(stats::runif(length(alpha))) / pmax(alpha, .Machine$double.xmin)
+  lw <- lw - max(lw)
+  e <- exp(lw)
+  e / sum(e)
+}
+
+# 每一列從對數權重（n × K）抽一個類別 1..K（整列 -Inf 或非有限時安全報錯，不靜默塞入 NA）
 draw_rows_cat <- function(logw) {
-  logw <- logw - apply(logw, 1, max)
+  top <- apply(logw, 1, max)
+  if (any(!is.finite(top))) stop("jaba.cond: discrete conditional probabilities are all zero (-Inf) or NaN", call. = FALSE)
+  logw <- logw - top
   p <- exp(logw)
   cum <- p
   if (ncol(p) > 1) for (j in 2:ncol(p)) cum[, j] <- cum[, j - 1] + p[, j]
   u <- stats::runif(nrow(p)) * cum[, ncol(p)]
-  1L + rowSums(cum < u)
+  pmin(ncol(p), 1L + rowSums(cum < u))
 }
 
 # 離散變數可能的值
@@ -166,7 +185,7 @@ dirichlet_children <- function(cm, v) {
   }
   lapply(decls, \(k) {
     d <- ir$decls[[k]]
-    if (d$type != "stoch" || d$dist != "dcat") fail()
+    if (d$type != "stoch" || d$dist != "dcat" || d$truncated) fail()
     values <- cm$values
     u <- stats::rgamma(length(values[[v]]), 1)
     values[[v]][] <- u / sum(u)
@@ -212,15 +231,53 @@ defining_decl <- function(cm, v) {
 
 # ---- Gibbs：抽離散、Dirichlet、Beta 區塊 -------------------------------------------------
 
-# 離散區塊每個元素在每個可能值的對數條件密度（n_elem × 值的個數）
+# 離散區塊每個元素在每個可能值的對數條件密度（n_elem × 值的個數）。
+# 若同一列讀到同一離散區塊的多個元素（isTRUE(b$coupled)），逐元素固定其餘元素計算精確條件對數密度
 discrete_logtarget <- function(cm, b, values) {
+  if (isTRUE(b$coupled)) return(discrete_coupled_logtarget(cm, b, values))
   sapply(b$levels, \(lv) {
     values[[b$var]][] <- lv
     block_logtarget(cm, b, values)
   })
 }
 
+discrete_coupled_logtarget <- function(cm, b, values) {
+  out <- matrix(0, b$n_elem, length(b$levels))
+  e_prior <- cm$elem_of_row[[b$prior_decl]]
+  for (j in seq_len(b$n_elem)) {
+    out[j, ] <- vapply(b$levels, \(lv) {
+      vj <- values
+      vj[[b$var]][j] <- lv
+      lp <- sum(decl_loglik(cm, b$prior_decl, vj)[e_prior == j])
+      for (ch in b$children) {
+        ll <- decl_loglik(cm, ch$decl, vj)
+        rows <- if (isTRUE(ch$multi)) unique(ch$row[ch$row_elem == j]) else which(child_at(cm, ch, vj)$elem == j)
+        lp <- lp + sum(ll[rows])
+      }
+      lp
+    }, numeric(1))
+  }
+  out
+}
+
 discrete_draw <- function(cm, b, values) {
+  if (isTRUE(b$coupled)) {
+    e_prior <- cm$elem_of_row[[b$prior_decl]]
+    for (j in seq_len(b$n_elem)) {
+      lw <- vapply(b$levels, \(lv) {
+        values[[b$var]][j] <- lv
+        lp <- sum(decl_loglik(cm, b$prior_decl, values)[e_prior == j])
+        for (ch in b$children) {
+          ll <- decl_loglik(cm, ch$decl, values)
+          rows <- if (isTRUE(ch$multi)) unique(ch$row[ch$row_elem == j]) else which(child_at(cm, ch, values)$elem == j)
+          lp <- lp + sum(ll[rows])
+        }
+        lp
+      }, numeric(1))
+      values[[b$var]][j] <- b$levels[draw_rows_cat(matrix(lw, nrow = 1))]
+    }
+    return(values)
+  }
   lt <- matrix(discrete_logtarget(cm, b, values), nrow = b$n_elem)
   values[[b$var]][] <- b$levels[draw_rows_cat(lt)]
   values
@@ -240,14 +297,14 @@ dirichlet_conditional <- function(cm, b, values, with_prior = TRUE) {
 }
 
 dirichlet_draw <- function(cm, b, values) {
-  g <- stats::rgamma(b$n_elem, dirichlet_conditional(cm, b, values))
-  values[[b$var]][] <- g / sum(g)
+  values[[b$var]][] <- rdirichlet_safe(dirichlet_conditional(cm, b, values))
   values
 }
 
 # Beta 區塊的成功與失敗次數，依元素加總
 child_beta_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
+  if (is.null(child$elem)) stop(sprintf("jaba.cond: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
   fam <- cm$families[[child$decl]]
   rows <- !is.na(child$elem)
   w <- rep_len(weight, length(rows))[rows]
@@ -280,14 +337,18 @@ beta_conditional <- function(cm, b, values, with_prior = TRUE) {
 beta_draw <- function(cm, b, values) {
   part <- beta_conditional(cm, b, values)
   values[[b$var]][] <- stats::rbeta(b$n_elem, part$a, part$b)
-  values
+  enforce_fixed(cm, values)
 }
 
 # ---- 無界尺度（SQUAREM、cond_check_ecm()）-----------------------------------------------
 
-# Dirichlet 區塊用加法對數比 log(w_k / w_K)，少一維；其他區塊逐元素
+# Dirichlet 區塊用加法對數比 log(w_k / w_K)，少一維（夾在正值內部避免 x[K] = 0 時 0/0 = NaN 與 ±Inf 擴散）
 block_to_free <- function(b, x) {
-  if (b$update == "dirichlet") return(log(x[-length(x)] / x[length(x)]))
+  if (b$update == "dirichlet") {
+    xc <- pmax(x, .Machine$double.xmin)
+    xc <- xc / sum(xc)
+    return(log(xc[-length(xc)] / xc[length(xc)]))
+  }
   if (b$update %in% c("invwishart", "wishart")) return(chol_to_free(matrix(x, b$dim)))
   to_free(x, b$support)
 }
@@ -295,7 +356,9 @@ block_to_free <- function(b, x) {
 block_from_free <- function(b, u) {
   if (b$update %in% c("invwishart", "wishart")) return(as.numeric(chol_from_free(u, b$dim)))
   if (b$update == "dirichlet") {
-    e <- exp(c(u, 0) - max(c(u, 0)))
+    uc <- pmin(pmax(u, -700), 700)
+    z <- c(uc, 0)
+    e <- exp(z - max(z))
     return(e / sum(e))
   }
   from_free(u, b$support)

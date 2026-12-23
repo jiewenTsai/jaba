@@ -45,10 +45,32 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   if (method == "xpd" && is.null(setup$latent) && !isTRUE(setup$joint)) {
     stop("jaba.cond: method = \"xpd\" needs a quadrature or enumerated variable (per-unit scores)", call. = FALSE)
   }
+  if (method == "xpd" && length(setup$other_decls) > 0) {
+    other_vars <- unique(unlist(lapply(cm$ir$decls[setup$other_decls], \(d) unlist(lapply(jaba.ir::ir_dist_args(d), all.vars)))))
+    if (any(other_vars %in% setup$params)) {
+      stop("jaba.cond: method = \"xpd\" needs every declaration with parameters to belong to units of the integrated variable; use method = \"hessian\"",
+        call. = FALSE)
+    }
+  }
   u_hat <- ecm_pack(blocks, fit$values)
   fixed_ok <- unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, block_n_free(b)) else b$free))
   free <- is.finite(u_hat) & fixed_ok
   p <- sum(free)
+  nm <- unlist(lapply(blocks, \(b) element_names(b$var, fit$values[[b$var]])), use.names = FALSE)
+  if (p == 0) {
+    x0 <- unlist(lapply(blocks, \(b) fit$values[[b$var]]), use.names = FALSE)
+    se <- stats::setNames(rep(NA_real_, length(nm)), nm)
+    se_list <- lapply(blocks, \(b) {
+      x <- fit$values[[b$var]]
+      x[] <- NA_real_
+      x
+    })
+    names(se_list) <- vapply(blocks, `[[`, "", "var")
+    V <- matrix(NA_real_, length(nm), length(nm), dimnames = list(nm, nm))
+    return(structure(list(se = se_list, se_vector = se, vcov = V, vcov_free = matrix(numeric(0), 0, 0),
+      estimate = stats::setNames(x0, nm), method = method, n_eval = 0L, info_free = matrix(numeric(0), 0, 0)),
+      class = "jaba_cond_se"))
+  }
   full <- function(v) {
     u <- u_hat
     u[free] <- v
@@ -71,10 +93,12 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
       fm[i] <- f(v0 - e)
       H[i, i] <- (fp[i] - 2 * f0 + fm[i]) / h^2
     }
-    for (i in seq_len(p - 1)) for (j in (i + 1):p) {
-      ei <- replace(numeric(p), i, h)
-      ej <- replace(numeric(p), j, h)
-      H[i, j] <- H[j, i] <- (f(v0 + ei + ej) - f(v0 + ei - ej) - f(v0 - ei + ej) + f(v0 - ei - ej)) / (4 * h^2)
+    if (p >= 2) {
+      for (i in seq_len(p - 1)) for (j in (i + 1):p) {
+        ei <- replace(numeric(p), i, h)
+        ej <- replace(numeric(p), j, h)
+        H[i, j] <- H[j, i] <- (f(v0 + ei + ej) - f(v0 + ei - ej) - f(v0 - ei + ej) + f(v0 - ei - ej)) / (4 * h^2)
+      }
     }
     info <- -H
   } else {
@@ -100,6 +124,11 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   if (is.null(inv)) {
     warning("jaba.cond: the information matrix is singular; standard errors are NA", call. = FALSE)
   } else {
+    sub_info <- info[!flat, !flat, drop = FALSE]
+    if (nrow(sub_info) > 0 && any(eigen((sub_info + t(sub_info)) / 2, symmetric = TRUE, only.values = TRUE)$values <= 0)) {
+      warning("jaba.cond: the information matrix is not positive definite (the fit may not be at a mode); non-positive variances get NA",
+        call. = FALSE)
+    }
     vcov_free[!flat, !flat] <- inv
   }
   # delta 法：原尺度的 Jacobian（只動 unpack，不算目標函數）
@@ -112,7 +141,6 @@ cond_se <- function(fit, method = c("hessian", "xpd"), h = 1e-3) {
   Jm <- matrix(Jm, ncol = p)
   Jm[, flat] <- 0
   V <- Jm[, !flat, drop = FALSE] %*% vcov_free[!flat, !flat, drop = FALSE] %*% t(Jm[, !flat, drop = FALSE])
-  nm <- unlist(lapply(blocks, \(b) element_names(b$var, fit$values[[b$var]])), use.names = FALSE)
   dimnames(V) <- list(nm, nm)
   se <- sqrt(ifelse(diag(V) < 0, NA_real_, diag(V)))
   # 沒有估的元素（固定、在範圍上）在原尺度的 Jacobian 也是 0，標準誤設成 NA
@@ -154,8 +182,7 @@ unit_log_marginal <- function(cm, setup, values) {
   } else if (!is.null(setup$log_prior_nodes)) {
     joint <- sweep(joint, 2, setup$log_prior_nodes, "+")
   }
-  top <- apply(joint, 1, max)
-  top + log(rowSums(exp(joint - top)))
+  row_logsumexp(joint)
 }
 
 #' @export

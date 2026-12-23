@@ -163,7 +163,10 @@ affine_cat_family <- function(cm, setup, k, values, unit) {
   key <- paste0("catdep:", k)
   dep <- if (is.null(cache)) NULL else cache[[key]]
   if (is.null(dep)) {
-    dep <- tryCatch(cat_affine_deps(cm, setup, z, values, at), error = function(e) FALSE)
+    setup_cat <- setup
+    setup_cat$cat_decl <- k
+    setup_cat$cat_unit <- unit
+    dep <- tryCatch(cat_affine_deps(cm, setup_cat, z, values, at), error = function(e) FALSE)
     if (!is.null(cache)) cache[[key]] <- dep
   }
   if (isFALSE(dep)) return(NULL)
@@ -178,20 +181,50 @@ affine_cat_family <- function(cm, setup, k, values, unit) {
 # 把每個參數整個加一個常數，看 Z0、Z1 變不變。不是仿射時回傳 FALSE。
 # 資料等不估計的變數一律算進依賴（它們不會變，只是快取比對的一部分）
 cat_affine_deps <- function(cm, setup, z, values, at) {
-  Z0 <- at(values, 0)
-  Z1 <- at(values, 1) - Z0
+  n_units <- affine_n_units(setup, values)
+  at_vec <- function(v, tv) eval_decl_mat(cm, setup$cat_decl, z, set_latent_units(setup, v, matrix(tv, n_units, 1)))
+  probes <- keep_seed({
+    set.seed(20261222)
+    list(sorted_jitter(cm), sorted_jitter(cm))
+  })
+  for (vj in probes) {
+    Z0 <- at(vj, 0)
+    Z1 <- at(vj, 1) - Z0
+    scale <- 1 + max(abs(Z0), abs(Z1))
+    if (!all(is.finite(Z0)) || !all(is.finite(Z1))) return(FALSE)
+    if (max(abs(at(vj, 2) - (Z0 + 2 * Z1))) > 1e-8 * scale) return(FALSE)
+    if (!is.null(setup$cat_unit)) {
+      tv <- probe_units(n_units, 1, 1)[, 1]
+      if (isTRUE(setup$joint)) tv <- get_joint(setup, set_joint(setup, vj, matrix(tv, n_units, 1)))[, 1]
+      pred <- Z0 + Z1 * tv[setup$cat_unit]
+      got <- at_vec(vj, tv)
+      if (!all(is.finite(got)) || max(abs(got - pred)) > 1e-8 * (1 + max(abs(got)))) return(FALSE)
+    }
+  }
+  vj <- probes[[1]]
+  Z0 <- at(vj, 0)
+  Z1 <- at(vj, 1) - Z0
   scale <- 1 + max(abs(Z0), abs(Z1))
-  if (max(abs(at(values, 2) - (Z0 + 2 * Z1))) > 1e-8 * scale) return(FALSE)
-  vars <- expr_vars(z, values, setup)
+  vars <- expr_vars(z, vj, setup)
   est <- intersect(vars, cm$est_vars)
   dep0 <- dep1 <- setdiff(vars, est)
   for (v in est) {
-    vp <- values
-    vp[[v]][] <- vp[[v]] + 0.3173
+    vp <- keep_seed({
+      set.seed(20261224 + match(v, est))
+      out <- vj
+      out[[v]] <- jitter_values(cm, vj)[[v]]
+      out
+    })
+    if (identical(vp[[v]], vj[[v]])) {
+      dep0 <- c(dep0, v)
+      dep1 <- c(dep1, v)
+      next
+    }
     moved <- tryCatch({
       P0 <- at(vp, 0)
       P1 <- at(vp, 1) - P0
-      c(max(abs(P0 - Z0)) > 1e-10 * scale, max(abs(P1 - Z1)) > 1e-10 * scale)
+      c(!all(is.finite(P0)) || max(abs(P0 - Z0)) > 1e-10 * scale,
+        !all(is.finite(P1)) || max(abs(P1 - Z1)) > 1e-10 * scale)
     }, error = function(e) c(TRUE, TRUE))
     if (moved[1]) dep0 <- c(dep0, v)
     if (moved[2]) dep1 <- c(dep1, v)
@@ -245,6 +278,7 @@ affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess
   d <- cm$ir$decls[[k]]
   cat <- d$dist == "dcatlogit"
   a <- jaba.ir::ir_dist_args(d)
+  ok <- TRUE
   bumped <- lapply(moved, \(v) {
     changed <- names(v)[!mapply(identical, v, values[names(v)])]
     out <- base[c("g0", "G", "cut", "disc")]
@@ -258,11 +292,16 @@ affine_score <- function(cm, setup, k, values, moved, h, unit, W, group, n, hess
     if (any(all.vars(a$disc) %in% changed)) out$disc <- dbl(eval_decl_mat(cm, k, a$disc, v))
     if (any(all.vars(a$eta) %in% changed)) {
       co <- latent_affine_coef(cm, setup, k, a$eta, v)
+      if (is.null(co)) {
+        ok <<- FALSE
+        return(out)
+      }
       out$g0 <- dbl(co$g0)
       out$G <- dbl(co$G)
     }
     out
   })
+  if (!ok) return(NULL)
   .affine_score(score_kind(d$dist), base$y, base[c("g0", "G", "cut", "disc")], bumped, h, unit, affine_nodes(setup, values), dbl(W),
     hess, as.integer(group), as.integer(n), row_freq(setup, k) %||% numeric(0))
 }
@@ -329,6 +368,7 @@ child_normal_part_affine <- function(cm, setup, b, child, values, weights) {
   y <- decl_target(cm, k, values)
   kind <- c(logit = 0L, probit = 1L, gauss = 2L)[[fam$type]]
   a1 <- if (fam$type == "logit") {
+    if (any(all.vars(fam$size) %in% setup$latent)) return(NULL)
     rep_len(eval_decl(cm, k, fam$size, values), n_rows)
   } else if (fam$type == "gauss") {
     if (any(all.vars(fam$scale) %in% setup$latent)) return(NULL)

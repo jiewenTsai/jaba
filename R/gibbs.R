@@ -168,6 +168,7 @@ cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
 gibbs_run <- function(cm, plan, n_iter, n_burn, init, monitor, rng, mh, moves, custom = list(), callbacks = list()) {
   old <- options(jaba.cond.rng = rng)
   on.exit(options(old), add = TRUE)
+  init <- if (is.null(init)) enforce_fixed(cm, cm$values) else if (identical(init, cm$values)) enforce_fixed(cm, init) else grid_init(cm, init)
   own <- own_blocks(plan, custom)
   state <- gibbs_state(cm, own, init)
   state$steps <- gibbs_steps(cm, plan, custom)
@@ -197,11 +198,14 @@ gibbs_run <- function(cm, plan, n_iter, n_burn, init, monitor, rng, mh, moves, c
     state <- ctx_call(state, "on_iter_end")
     if (it > n_burn) {
       kept <- it - n_burn
-      draws[kept, ] <- unlist(state$values[monitor], use.names = FALSE)
+      if (length(col_names) > 0) draws[kept, ] <- unlist(state$values[monitor], use.names = FALSE)
     }
     if (isTRUE(ctx$stop)) break
   }
-  accept <- vapply(names(state$tries), \(v) sum(state$accepted[[v]]) / sum(state$tries[[v]]), numeric(1))
+  accept <- vapply(names(state$tries), \(v) {
+    tr <- sum(state$tries[[v]])
+    if (tr > 0) sum(state$accepted[[v]]) / tr else NA_real_
+  }, numeric(1))
   out <- list(draws = draws[seq_len(kept), , drop = FALSE], accept = accept, values = state$values, plan = plan)
   if (!is.null(ctx)) {
     ctx$fit <- out
@@ -351,6 +355,7 @@ own_blocks <- function(plan, custom = list()) {
 # weight：每列權重（ECM 是節點的事後權重）
 child_gamma_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
+  if (is.null(child$elem)) stop("jaba.cond: precision/variance block does not support multi-element rows", call. = FALSE)
   fam <- cm$families[[child$decl]]
   rows <- !is.na(child$elem)
   w <- rep_len(weight, length(rows))[rows]
@@ -390,7 +395,7 @@ gamma_draw <- function(cm, b, values) {
   part <- gamma_conditional(cm, b, values)
   g <- stats::rgamma(b$n_elem, shape = part$shape, rate = part$rate)
   values[[b$var]][] <- if (b$update == "gamma") g else 1 / g
-  values
+  enforce_fixed(cm, values)
 }
 
 # 條件分配的對數密度（cond_check_conditionals() 用）
@@ -526,14 +531,12 @@ laplace_args <- function(cm, b, values) {
 
 lasso_draw <- function(cm, b, state, aug) {
   la <- laplace_args(cm, b, state$values)
-  tau2 <- state$lasso_tau2[[b$var]]
-  if (is.null(tau2)) tau2 <- 2 * la$s^2
+  tau2 <- lasso_tau2_draw(cm, b, state$values)
   part <- normal_conditional(cm, b, state$values, aug, with_prior = FALSE)
   prec <- part$prec + 1 / tau2
   num <- part$num + la$mu / tau2
   state$values[[b$var]][] <- .draw_gauss(prec, num)
   state$values <- enforce_fixed(cm, state$values)
-  state$lasso_tau2[[b$var]] <- lasso_tau2_draw(cm, b, state$values)
   state
 }
 
@@ -632,25 +635,33 @@ log_jacobian <- function(u, s) {
   rep(0, length(u))
 }
 
+in_open_support <- function(x, s) {
+  is.finite(x) & is.finite(to_free(x, s))
+}
+
 mh_step <- function(cm, b, state) {
   if (!is.null(b$unit)) return(mh_unit_step(cm, b, state))
   v <- b$var
+  sel <- which(rep_len(b$free %||% TRUE, b$n_elem))
+  if (length(sel) == 0) return(state)
   values <- state$values
-  x <- values[[v]]
+  x <- values[[v]][sel]
   u <- to_free(x, b$support)
-  u_new <- u + state$step[[v]] * stats::rnorm(length(u)) * (b$free %||% 1)
+  u_new <- u + state$step[[v]][sel] * stats::rnorm(length(sel))
+  x_new <- from_free(u_new, b$support)
   values_new <- values
-  values_new[[v]][] <- from_free(u_new, b$support)
-  log_ratio <- block_logtarget(cm, b, values_new) + log_jacobian(u_new, b$support) -
-    block_logtarget(cm, b, values) - log_jacobian(u, b$support)
-  accept <- log(stats::runif(length(u))) < log_ratio
+  values_new[[v]][sel] <- x_new
+  bt_old <- block_logtarget(cm, b, values)[sel]
+  bt_new <- block_logtarget(cm, b, values_new)[sel]
+  log_ratio <- bt_new + log_jacobian(u_new, b$support) - bt_old - log_jacobian(u, b$support)
+  accept <- in_open_support(x_new, b$support) & is.finite(bt_new) & (log(stats::runif(length(sel))) < log_ratio)
   accept[is.na(accept)] <- FALSE
-  values[[v]][accept] <- values_new[[v]][accept]
+  values[[v]][sel[accept]] <- x_new[accept]
   state$values <- values
-  state$accepted[[v]] <- state$accepted[[v]] + accept
-  state$tries[[v]] <- state$tries[[v]] + 1
-  state$batch_accepted[[v]] <- state$batch_accepted[[v]] + accept
-  state$batch_tries[[v]] <- state$batch_tries[[v]] + 1
+  state$accepted[[v]][sel] <- state$accepted[[v]][sel] + accept
+  state$tries[[v]][sel] <- state$tries[[v]][sel] + 1
+  state$batch_accepted[[v]][sel] <- state$batch_accepted[[v]][sel] + accept
+  state$batch_tries[[v]][sel] <- state$batch_tries[[v]][sel] + 1
   state
 }
 
@@ -683,11 +694,12 @@ mh_unit_step <- function(cm, b, state) {
     u_new[sel] <- u[sel] + state$step[[v]][sel] * stats::rnorm(sum(sel))
     values_new <- values
     values_new[[v]][] <- from_free(u_new, b$support)
+    bad_open <- tabulate(b$unit[sel][!in_open_support(values_new[[v]][sel], b$support)], b$n_unit) > 0
     jac <- sum_by(log_jacobian(u_new[sel], b$support) - log_jacobian(u[sel], b$support), b$unit[sel], b$n_unit)
     if (is.null(cur)) cur <- unit_logtarget(cm, b, values)
     new_t <- unit_logtarget(cm, b, values_new)
     log_ratio <- new_t - cur + jac
-    accept_unit <- log(stats::runif(b$n_unit)) < log_ratio
+    accept_unit <- !bad_open & is.finite(new_t) & (log(stats::runif(b$n_unit)) < log_ratio)
     accept_unit[is.na(accept_unit)] <- FALSE
     cur[accept_unit] <- new_t[accept_unit]
     accept <- sel & accept_unit[b$unit]

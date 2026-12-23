@@ -6,7 +6,6 @@
 #include <RcppParallel.h>
 #include <cmath>
 #include <libjaba.hpp>
-#include "cumulative.h"
 
 using PM = libjaba::PureMath;
 
@@ -54,29 +53,30 @@ inline void fetch(const Source& s, std::size_t n, std::size_t l, std::size_t fro
 
 // 第 l 欄的第 from 到 from + m 列
 void run_block(const Prog& p, std::size_t n, std::size_t l, std::size_t from, std::size_t m, double* stack, double* out) {
-  double* top = stack - BLOCK;  // 指向堆疊頂端那一段
+  std::size_t sp = 0;  // 堆疊元素個數（避免 stack - BLOCK 的指標越界 UB）
   for (std::size_t c = 0; c < p.op.size(); ++c) {
     const int a = p.arg[c];
     switch (p.op[c]) {
-      case LEAF: top += BLOCK; fetch(p.leaf[a], n, l, from, m, top); break;
-      case CONST: top += BLOCK; fetch(p.cons[a], n, l, from, m, top); break;
-      case SUB: top += BLOCK; std::copy_n(p.sub_val[a].data() + from, m, top); break;
-      case ADD: top -= BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] += top[i + BLOCK]; break;
-      case MINUS: top -= BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] -= top[i + BLOCK]; break;
-      case MUL: top -= BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] *= top[i + BLOCK]; break;
-      case DIV: top -= BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] /= top[i + BLOCK]; break;
-      case POW: top -= BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = r_pow(top[i], top[i + BLOCK]); break;
-      case NEG: for (std::size_t i = 0; i < m; ++i) top[i] = -top[i]; break;
-      case EXP: for (std::size_t i = 0; i < m; ++i) top[i] = std::exp(top[i]); break;
-      case LOG: for (std::size_t i = 0; i < m; ++i) top[i] = std::log(top[i]); break;
-      case SQRT: for (std::size_t i = 0; i < m; ++i) top[i] = std::sqrt(top[i]); break;
-      case PLOGIS: for (std::size_t i = 0; i < m; ++i) top[i] = PM::plogis(top[i], true, false); break;
-      case PNORM: for (std::size_t i = 0; i < m; ++i) top[i] = PM::pnorm(top[i], true, false); break;
-      case ABS: for (std::size_t i = 0; i < m; ++i) top[i] = std::fabs(top[i]); break;
-      case LOG1P: for (std::size_t i = 0; i < m; ++i) top[i] = std::log1p(top[i]); break;
-      case EXPM1: for (std::size_t i = 0; i < m; ++i) top[i] = std::expm1(top[i]); break;
+      case LEAF: fetch(p.leaf[a], n, l, from, m, stack + sp * BLOCK); ++sp; break;
+      case CONST: fetch(p.cons[a], n, l, from, m, stack + sp * BLOCK); ++sp; break;
+      case SUB: std::copy_n(p.sub_val[a].data() + from, m, stack + sp * BLOCK); ++sp; break;
+      case ADD: { --sp; double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] += top[i + BLOCK]; break; }
+      case MINUS: { --sp; double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] -= top[i + BLOCK]; break; }
+      case MUL: { --sp; double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] *= top[i + BLOCK]; break; }
+      case DIV: { --sp; double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] /= top[i + BLOCK]; break; }
+      case POW: { --sp; double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = r_pow(top[i], top[i + BLOCK]); break; }
+      case NEG: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = -top[i]; break; }
+      case EXP: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::exp(top[i]); break; }
+      case LOG: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::log(top[i]); break; }
+      case SQRT: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::sqrt(top[i]); break; }
+      case PLOGIS: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = PM::plogis(top[i], true, false); break; }
+      case PNORM: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = PM::pnorm(top[i], true, false); break; }
+      case ABS: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::fabs(top[i]); break; }
+      case LOG1P: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::log1p(top[i]); break; }
+      case EXPM1: { double* top = stack + (sp - 1) * BLOCK; for (std::size_t i = 0; i < m; ++i) top[i] = std::expm1(top[i]); break; }
     }
   }
+  const double* top = stack + (sp - 1) * BLOCK;
   for (std::size_t i = 0; i < m; ++i) out[i] = top[i];
 }
 
@@ -172,6 +172,7 @@ struct CatLL : public RcppParallel::Worker {
       }
       double m = p[r], s = 0.0;
       for (std::size_t k = 1; k < K; ++k) m = std::max(m, p[r + k * n]);
+      if (!std::isfinite(m)) { out[r] = libjaba::neg_inf; continue; }
       for (std::size_t k = 0; k < K; ++k) s += std::exp(p[r + k * n] - m);
       out[r] = p[r + ((std::size_t) xr - 1) * n] - m - std::log(s);
     }
@@ -198,6 +199,7 @@ struct OrdinalLL : public RcppParallel::Worker {
   void operator()(std::size_t begin, std::size_t end) {
     const arma::uword n = eta.n_elem, L = cut.n_cols;
     const bool full = disc.n_cols == L && disc.n_rows == n, row = disc.n_cols == 1 && disc.n_rows == n;
+    const long ds = disc.n_cols == L ? (long) disc.n_rows : 0;
     for (std::size_t r = begin; r < end; ++r) {
       const double xr = x[r];
       if (!std::isfinite(xr) || xr != std::floor(xr) || xr < 1 || xr > (double) L + 1) {
@@ -205,7 +207,7 @@ struct OrdinalLL : public RcppParallel::Worker {
         continue;
       }
       const double* d = full || row ? &disc(r, 0) : &disc(0, 0);
-      out[r] = libjaba::ordinal_logp<PM>(type, eta[r], &cut(r, 0), (long) n, d, full ? (long) n : 0, (int) L, (int) xr);
+      out[r] = libjaba::ordinal_logp<PM>(type, eta[r], &cut(r, 0), (long) n, d, ds, (int) L, (int) xr);
     }
   }
 };
@@ -305,6 +307,7 @@ struct RowLL : public RcppParallel::Worker {
     const double* z = v[0] + i;
     double top = z[0], s = 0.0;
     for (std::size_t k = 1; k < K; ++k) top = std::max(top, z[k * BLOCK]);
+    if (!std::isfinite(top)) return libjaba::neg_inf;
     for (std::size_t k = 0; k < K; ++k) s += std::exp(z[k * BLOCK] - top);
     return z[((std::size_t) yi - 1) * BLOCK] - top - std::log(s);
   }
@@ -502,8 +505,8 @@ struct RowCum : public RcppParallel::Worker {
         sa[i] = sb[i] = 0.0;
         if (!ok) { out[from + i] = libjaba::neg_inf; continue; }
         const bool ha = k[i] > 1, hb = k[i] <= (int) L;
-        const CumTerms t = cum_terms<PM>(logit, ha, hb, ha ? cut[i + (k[i] - 2) * BLOCK] - eta[i] : 0.0,
-                                         hb ? cut[i + (k[i] - 1) * BLOCK] - eta[i] : 0.0);
+        const libjaba::CumTerms t = libjaba::cum_terms<PM>(logit, ha, hb, ha ? cut[i + (k[i] - 2) * BLOCK] - eta[i] : 0.0,
+                                                           hb ? cut[i + (k[i] - 1) * BLOCK] - eta[i] : 0.0);
         out[from + i] = t.logp;
         sa[i] = t.sa;
         sb[i] = t.sb;

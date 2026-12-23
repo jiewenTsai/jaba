@@ -7,7 +7,6 @@
 #include <cmath>
 #include <libjaba.hpp>
 #include <libjaba/backend_r.hpp>
-#include "cumulative.h"
 
 using B = libjaba::RBackend;
 // 多緒 worker 裡只用純 C++ 的分配函數（libjaba/math_pure.hpp），不呼叫 R 的 Rmath
@@ -20,6 +19,10 @@ using PM = libjaba::PureMath;
 Rcpp::List pg_normal_nodes(const arma::mat& c0, const arma::mat& c1, const arma::vec& x,
                            const arma::mat& W, const arma::mat& y, const arma::mat& size) {
   const arma::uword n = c0.n_rows, Q = c0.n_cols;
+  if (c1.n_rows != n || c1.n_cols != Q || x.n_elem != n || W.n_rows != n || W.n_cols != Q ||
+      y.n_rows != n || y.n_cols != Q || size.n_rows != n || size.n_cols != Q) {
+    Rcpp::stop("pg_normal_nodes: incompatible dimensions");
+  }
   arma::vec prec(n, arma::fill::zeros), num(n, arma::fill::zeros);
   for (arma::uword q = 0; q < Q; ++q) {
     for (arma::uword i = 0; i < n; ++i) {
@@ -38,6 +41,9 @@ Rcpp::List pg_normal_nodes(const arma::mat& c0, const arma::mat& c1, const arma:
 // logit 概似 lchoose(size, x) + x eta - size softplus(eta)，逐元素
 // [[Rcpp::export(.logit_loglik_nodes)]]
 arma::mat logit_loglik_nodes(const arma::mat& x, const arma::mat& eta, const arma::mat& size) {
+  if (x.n_rows != eta.n_rows || x.n_cols != eta.n_cols || size.n_rows != eta.n_rows || size.n_cols != eta.n_cols) {
+    Rcpp::stop("logit_loglik_nodes: incompatible dimensions");
+  }
   arma::mat out(eta.n_rows, eta.n_cols);
   for (arma::uword j = 0; j < eta.n_elem; ++j) {
     const double e = eta(j), s = size(j), y = x(j);
@@ -56,8 +62,10 @@ arma::mat logit_loglik_nodes(const arma::mat& x, const arma::mat& eta, const arm
 arma::mat ordinal_loglik_nodes(int type, const arma::mat& eta, const arma::mat& cut, const arma::mat& disc,
                                const arma::vec& x) {
   const arma::uword n = eta.n_rows, Q = eta.n_cols, L = cut.n_cols;
+  if (cut.n_rows != n || x.n_elem != n || disc.n_elem == 0) Rcpp::stop("ordinal_loglik_nodes: incompatible dimensions");
   const bool disc_full = disc.n_cols == L && disc.n_rows == n;
   const bool disc_row = disc.n_cols == 1 && disc.n_rows == n;
+  const long ds = disc.n_cols == L ? (long) disc.n_rows : 0;
   arma::mat out(n, Q);
   const double ninf = -std::numeric_limits<double>::infinity();
   for (arma::uword r = 0; r < n; r++) {
@@ -68,7 +76,6 @@ arma::mat ordinal_loglik_nodes(int type, const arma::mat& eta, const arma::mat& 
       continue;
     }
     const double* dr = disc_full || disc_row ? &disc(r, 0) : &disc(0, 0);
-    const long ds = disc_full ? (long) n : 0;
     for (arma::uword q = 0; q < Q; q++) {
       out(r, q) = libjaba::ordinal_logp<B>(type, eta(r, q), &cut(r, 0), (long) n, dr, ds, (int) L, k);
     }
@@ -169,6 +176,7 @@ struct AffineLL : public RcppParallel::Worker {
       const double t = T(T.n_rows == 1 ? 0 : u, q, 0);
       double m = libjaba::neg_inf;
       for (arma::uword j = 0; j < L; ++j) m = std::max(m, cut(r, j) + disc(r, j) * t);
+      if (!std::isfinite(m)) return libjaba::neg_inf;
       double se = 0.0;
       for (arma::uword j = 0; j < L; ++j) se += std::exp(cut(r, j) + disc(r, j) * t - m);
       return cut(r, k[r] - 1) + disc(r, k[r] - 1) * t - (m + std::log(se));
@@ -181,7 +189,7 @@ struct AffineLL : public RcppParallel::Worker {
     if (kind == 1) return libjaba::lpmf_bernoulli_probit<PM>(y[r], eta);
     if (kind == 2) return libjaba::lpdf_normal(y[r], eta, sd[r]) + add[r];
     const double* dr = disc_full || disc_row ? &disc(r, 0) : &disc(0, 0);
-    const long ds = disc_full ? (long) n : 0;
+    const long ds = disc.n_cols == L ? (long) disc.n_rows : 0;
     return libjaba::ordinal_logp<PM>(otype, eta, &cut(r, 0), (long) n, dr, ds, (int) L, k[r]);
   }
 
@@ -191,7 +199,11 @@ struct AffineLL : public RcppParallel::Worker {
         if (unit[r] == NA_INTEGER) continue;
         const arma::uword u = (arma::uword) unit[r] - 1;
         double acc = 0.0;
-        for (arma::uword q = 0; q < Q; ++q) acc += W(u, q) * ll(r, u, q);
+        for (arma::uword q = 0; q < Q; ++q) {
+          const double w = W(u, q);
+          if (w == 0.0) continue;
+          acc += w * ll(r, u, q);
+        }
         out(r, 0) = freq ? freq[r] * acc : acc;
       }
     } else {
@@ -212,14 +224,20 @@ arma::mat affine_loglik(int kind, const arma::vec& y, const arma::vec& g0, const
                         const arma::vec& a2, int otype, const arma::mat& cut, const arma::mat& disc,
                         const arma::mat& W, int n_units_in, const Rcpp::NumericVector& freq) {
   // T 只有一列時是所有單位共用的格點，單位數由 n_units_in 給
+  if (T.n_rows == 1 && n_units_in < 0) Rcpp::stop("affine_loglik: invalid n_units_in");
   const arma::uword n = y.n_elem, Q = T.n_cols, n_units = T.n_rows == 1 ? (arma::uword) n_units_in : T.n_rows;
+  if ((arma::uword) unit.size() != n || g0.n_elem != n || G.n_rows != n || G.n_cols != T.n_slices) {
+    Rcpp::stop("affine_loglik: incompatible dimensions");
+  }
+  if ((kind == 3 || kind == 4) && cut.n_rows != n) Rcpp::stop("affine_loglik: cut has the wrong row count");
+  const bool weighted = W.n_rows > 0;
+  if (weighted && (W.n_rows < n_units || W.n_cols != Q)) Rcpp::stop("affine_loglik: W has incompatible dimensions");
   for (arma::uword r = 0; r < n; ++r) {
     if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > n_units)) {
       Rcpp::stop("unit index out of range");
     }
   }
   if (freq.size() != 0 && (arma::uword) freq.size() != n) Rcpp::stop("affine_loglik: freq has the wrong length");
-  const bool weighted = W.n_rows > 0;
   arma::mat out = weighted ? arma::mat(n, 1, arma::fill::zeros) : arma::mat(n_units, Q, arma::fill::zeros);
   AffineLL w(kind, y, g0, G, unit.begin(), T, a1, a2, otype, cut, disc, W, out, freq.size() ? freq.begin() : nullptr);
   if (weighted) RcppParallel::parallelFor(0, n, w, 2048);
@@ -257,8 +275,9 @@ struct AffineNormalPart : public RcppParallel::Worker {
           c1 += Dc(r, d) * t;
         }
         const double w = W(u, q);
+        if (w == 0.0 || c1 == 0.0) continue;
         if (kind == 0) {
-          if (w < 1e-14 || c1 == 0.0) continue;
+          if (w < 1e-14) continue;
           const double omega = libjaba::pg_mean(c0 + c1 * x[r], s);
           pr += w * omega * c1 * c1;
           nm += w * c1 * ((y[r] - s / 2.0) - omega * c0);
@@ -284,6 +303,17 @@ Rcpp::List affine_normal_part(int kind, const arma::vec& A, const arma::vec& Bc,
                               const arma::mat& Dc, const arma::vec& x, const Rcpp::IntegerVector& unit,
                               const arma::cube& T, const arma::mat& W, const arma::vec& y, const arma::vec& a1) {
   const arma::uword n = A.n_elem;
+  if (Bc.n_elem != n || C.n_rows != n || Dc.n_rows != n || C.n_cols != Dc.n_cols || C.n_cols != T.n_slices ||
+      x.n_elem != n || y.n_elem != n || (arma::uword) unit.size() != n || W.n_cols != T.n_cols ||
+      (a1.n_elem != 1 && a1.n_elem != n)) {
+    Rcpp::stop("affine_normal_part: incompatible dimensions");
+  }
+  for (arma::uword r = 0; r < n; ++r) {
+    if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows ||
+        (T.n_rows != 1 && (arma::uword) unit[r] > T.n_rows))) {
+      Rcpp::stop("affine_normal_part: unit index out of range");
+    }
+  }
   arma::vec prec(n, arma::fill::zeros), num(n, arma::fill::zeros);
   AffineNormalPart w(kind, A, Bc, C, Dc, x, unit.begin(), T, W, y, a1, prec, num);
   RcppParallel::parallelFor(0, n, w, 1024);
@@ -382,12 +412,14 @@ struct AffineScore : public RcppParallel::Worker {
       }
       for (arma::uword q = 0; q < Q; ++q) {
         const double w = W(u, q);
+        if (w == 0.0) continue;
         double top = libjaba::neg_inf, s = 0.0;
         for (arma::uword k = 0; k < K; ++k) {
           z[k] = A[k];
           for (arma::uword d = 0; d < D; ++d) z[k] += B[k + K * d] * T(ut, q, d);
           top = std::max(top, z[k]);
         }
+        if (!std::isfinite(top)) { o[0] = libjaba::neg_inf; continue; }
         const double zy = z[ky];
         for (arma::uword k = 0; k < K; ++k) s += (z[k] = std::exp(z[k] - top));
         o[0] += w * (zy - top - std::log(s));
@@ -449,9 +481,10 @@ struct CumScore : public RcppParallel::Worker {
       const bool ha = k > 1, hb = k <= L;
       for (arma::uword q = 0; q < Q; ++q) {
         const double w = W(u, q);
+        if (w == 0.0) continue;
         double eta = g0[r];
         for (arma::uword d = 0; d < D; ++d) eta += G(r, d) * T(ut, q, d);
-        const CumTerms t = cum_terms<PM>(logit, ha, hb, ha ? cut(r, k - 2) - eta : 0.0, hb ? cut(r, k - 1) - eta : 0.0);
+        const libjaba::CumTerms t = libjaba::cum_terms<PM>(logit, ha, hb, ha ? cut(r, k - 2) - eta : 0.0, hb ? cut(r, k - 1) - eta : 0.0);
         o[0] += w * t.logp;
         for (arma::uword j = 0; j < J; ++j) {
           double de = dg0[j][r];
@@ -479,8 +512,12 @@ Rcpp::NumericMatrix affine_score(int kind, const arma::vec& y, const Rcpp::List&
   const arma::uword n = y.n_elem, J = moved.size();
   if ((arma::uword) unit.size() != n || (arma::uword) group.size() != n) Rcpp::stop("affine_score: lengths differ");
   if (freq.size() != 0 && (arma::uword) freq.size() != n) Rcpp::stop("affine_score: freq has the wrong length");
+  if (W.n_cols != T.n_cols) Rcpp::stop("affine_score: W and T differ in node count");
   for (arma::uword r = 0; r < n; ++r) {
-    if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows)) Rcpp::stop("unit index out of range");
+    if (unit[r] != NA_INTEGER && (unit[r] < 1 || (arma::uword) unit[r] > W.n_rows ||
+        (T.n_rows != 1 && (arma::uword) unit[r] > T.n_rows))) {
+      Rcpp::stop("unit index out of range");
+    }
   }
   const arma::uword P = 1 + J + (hess ? J * (J + 1) / 2 : 0);
   std::vector<double> rows(n * P);

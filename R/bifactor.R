@@ -13,8 +13,8 @@
 # 認出 bifactor 的形狀；不是的話回傳 NULL，交給一般的聯合積分
 bifactor_shape <- function(cm, plan, latent) {
   n <- vapply(latent, \(v) plan[[v]]$n_elem, numeric(1))
-  if (any(vapply(latent, \(v) plan[[v]]$update != "normal" || length(plan[[v]]$mvn_children) > 0, logical(1))) ||
-    n[1] == n[2]) {
+  if (any(vapply(latent, \(v) !plan[[v]]$update %in% c("normal", "mh") || !is.null(plan[[v]]$unit) ||
+    length(plan[[v]]$mvn_children) > 0, logical(1))) || n[1] == n[2]) {
     return(NULL)
   }
   gen <- latent[which.min(n)]
@@ -36,12 +36,14 @@ bifactor_shape <- function(cm, plan, latent) {
   decls <- vapply(kids_s, `[[`, integer(1), "decl")
   if (!setequal(decls, vapply(kids_g, `[[`, integer(1), "decl"))) return(NULL)
   for (ch in kids_s) {
-    if (isTRUE(ch$dynamic)) return(NULL)
     cg <- Filter(\(c) c$decl == ch$decl, kids_g)[[1]]
+    if (isTRUE(ch$dynamic) || isTRUE(cg$dynamic)) return(NULL)
     if (anyNA(ch$elem) || anyNA(cg$elem)) return(NULL)
-    old <- person[ch$elem]
-    if (any(!is.na(old) & old != cg$elem)) return(NULL)
-    person[ch$elem] <- cg$elem
+    pairs <- unique(cbind(ch$elem, cg$elem))
+    if (anyDuplicated(pairs[, 1])) return(NULL)
+    old <- person[pairs[, 1]]
+    if (any(!is.na(old) & old != pairs[, 2])) return(NULL)
+    person[pairs[, 1]] <- pairs[, 2]
   }
   if (anyNA(person)) return(NULL)
   list(gen = gen, spec = spec, person = person, n_person = plan[[gen]]$n_elem,
@@ -92,10 +94,7 @@ bifactor_reduce <- function(setup, l, other, person_only = FALSE) {
   bf <- setup$bifactor
   Q <- bf$Q
   n <- nrow(l)
-  lse_cols <- function(M) {
-    top <- apply(M, 1, max)
-    top + log(rowSums(exp(M - top)))
-  }
+  lse_cols <- row_logsumexp
   # log L_ps(q)：對 r 做 logsumexp。l[, q + (r - 1) Q]
   L <- array(l, c(n, Q, Q))
   Lps <- matrix(0, n, Q)

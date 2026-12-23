@@ -37,7 +37,8 @@
 cond_scores <- function(fit, method = c("wle", "jeffreys", "map", "eap"), range = c(-7, 7), tol = 1e-9) {
   method <- match.arg(method)
   setup <- fit$setup
-  if (is.null(setup$latent) || length(setup$latent) != 1 || isTRUE(setup$joint) || ncol(setup$nodes) != 1) {
+  if (is.null(setup$latent) || length(setup$latent) != 1 || isTRUE(setup$has_discrete) || isTRUE(setup$discrete) ||
+    ncol(setup$nodes) != 1 || length(fit$values[[setup$latent]]) != (setup$n_units %||% length(fit$values[[setup$latent]]))) {
     stop("jaba.cond: cond_scores() needs one one-dimensional quadrature() variable", call. = FALSE)
   }
   if (method == "eap") return(data.frame(theta = fit$eap, se = fit$psd))
@@ -49,8 +50,8 @@ cond_scores <- function(fit, method = c("wle", "jeffreys", "map", "eap"), range 
   g <- function(t) {
     p <- parts(t)
     out <- switch(method,
-      wle = p$S + p$J / (2 * p$I),
-      jeffreys = p$S + p$I1 / (2 * p$I),
+      wle = p$S + ifelse(p$I > 0, p$J / (2 * p$I), 0),
+      jeffreys = p$S + ifelse(p$I > 0, p$I1 / (2 * p$I), 0),
       map = p$S + latent_prior_slope(cm, fit$values, v, t))
     out
   }
@@ -59,18 +60,18 @@ cond_scores <- function(fit, method = c("wle", "jeffreys", "map", "eap"), range 
   g_lo <- g(lo)
   g_hi <- g(hi)
   # 估計式在區間內不變號時（例如極端分數的 MLE），取 g 指向的端點
-  bracket <- g_lo > 0 & g_hi < 0
+  bracket <- !is.na(g_lo) & !is.na(g_hi) & g_lo > 0 & g_hi < 0
   mid <- (lo + hi) / 2
   while (max(hi - lo) > tol) {
     mid <- (lo + hi) / 2
     gm <- g(mid)
-    up <- gm > 0
+    up <- !is.na(gm) & gm > 0
     lo[up] <- mid[up]
     hi[!up] <- mid[!up]
   }
   theta <- (lo + hi) / 2
-  theta[!bracket & g_lo <= 0] <- range[1]
-  theta[!bracket & g_hi >= 0] <- range[2]
+  theta[!bracket & !is.na(g_lo) & g_lo <= 0] <- range[1]
+  theta[!bracket & !is.na(g_hi) & g_hi >= 0] <- range[2]
   p <- parts(theta)
   info <- p$I
   if (method == "map") info <- info + latent_prior_precision(cm, fit$values, v, theta)
@@ -102,11 +103,13 @@ score_parts <- function(cm, setup, values, v, t, n, h = 1e-4) {
     }
     d1 <- (Lp$logp - Lm$logp) / (2 * h)
     d2 <- (Lp$logp - 2 * L0$logp + Lm$logp) / h^2
-    p <- exp(L0$logp)
-    d1[p == 0] <- 0
-    d2[p == 0] <- 0
     x <- L0$index
-    S <- S + sum_by(d1[cbind(which(rows), x[rows])], e, n)
+    d1_obs <- d1[cbind(which(rows), x[rows])]
+    d1_obs[!is.finite(d1_obs)] <- 0
+    S <- S + sum_by(d1_obs, e, n)
+    p <- exp(L0$logp)
+    d1[p == 0 | !is.finite(d1)] <- 0
+    d2[p == 0 | !is.finite(d2)] <- 0
     I <- I + sum_by(rowSums(p * d1^2)[rows], e, n)
     I1 <- I1 + sum_by(rowSums(p * d1 * (d1^2 + 2 * d2))[rows], e, n)
     J <- J + sum_by(rowSums(p * d1 * (d2 + d1^2))[rows], e, n)

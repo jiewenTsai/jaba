@@ -183,7 +183,8 @@ cond_fit <- function(object, n_iter = NULL, n_burn = NULL, callbacks = list()) {
     if (length(object$custom) > 0 || length(callbacks) > 0) {
       stop("jaba.cond: steps and callbacks are not available with collapse = TRUE", call. = FALSE)
     }
-    return(gibbs_grid(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$monitor, o$n_nodes))
+    return(gibbs_grid(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$monitor, o$n_nodes,
+      n_weights = o$n_weights, init = o$init))
   }
   if (object$method == "gibbs") {
     return(gibbs_run(cm, object$plan, n_iter %||% 2000, n_burn %||% 1000, o$init %||% cm$values,
@@ -293,7 +294,7 @@ ctx_call <- function(state, hook) {
   ctx <- state$ctx
   if (is.null(ctx) || length(ctx$callbacks) == 0) return(state)
   before <- state$values
-  state$values <- check_values(ctx$cm, before, ctx_hook(ctx, hook, before), hook)
+  state$values <- enforce_fixed(ctx$cm, check_values(ctx$cm, before, ctx_hook(ctx, hook, before), hook))
   state
 }
 
@@ -365,7 +366,11 @@ custom_ecm_step <- function(cm, setup, s) {
 cond_steps <- function(object) {
   check_setup(object)
   cm <- object$cm
-  if (object$method == "gibbs") {
+  if (object$method == "gibbs" && isTRUE(object$options$collapse)) {
+    steps <- list(list(name = "(marginal sampler)", update = "collapse",
+      vars = setdiff(cm$est_vars, cm$latent$quadrature),
+      about = "marginal posterior sampler with quadrature() variables integrated out on a grid"))
+  } else if (object$method == "gibbs") {
     steps <- gibbs_steps(cm, object$plan, object$custom)
   } else if (!is.null(cm$cml)) {
     steps <- list(list(name = "(conditional likelihood)", update = "cml_newton", vars = cm$cml$item_vars))
@@ -374,9 +379,10 @@ cond_steps <- function(object) {
     plan <- ald_blocks_numeric(object$plan)
     setup <- keep_seed(ecm_setup(cm, plan, match.arg(o$prior %||% "map", c("map", "ml")), o$n_nodes))
     setup$custom <- object$custom
+    blocks <- lapply(plan[setup$params], ecm_filter_block, setup = setup)
     e_step <- list(name = "(E)", update = "E", vars = setup$latent %||% character(),
       about = sprintf("%s (%d nodes)", step_about("ecm", "E"), NROW(setup$nodes)))
-    steps <- c(list(e_step), ecm_steps(cm, setup, plan[setup$params], o$cm_steps %||% 1))
+    steps <- c(list(e_step), ecm_steps(cm, setup, blocks, o$cm_steps %||% 1))
   }
   data.frame(
     step = vapply(steps, `[[`, character(1), "name"),

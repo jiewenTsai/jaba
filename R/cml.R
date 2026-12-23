@@ -30,14 +30,17 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
     if (!any_slope && !is.null(a$disc) && !(is.numeric(a$disc) && all(a$disc == 1))) {
       stop("jaba.cond: CML needs the Rasch family; remove disc (the slope must be 1)", call. = FALSE)
     }
-  } else if (d$dist == "dbern" && is.call(a$prob) && deparse1(a$prob[[1]]) %in% c("ilogit", "inv_logit", "plogis")) {
+  } else if (d$dist == "dbern" && is.call(a$prob) && deparse1(a$prob[[1]]) %in% c("ilogit", "inv_logit", "plogis", "expit")) {
     pred <- a$prob[[2]]
     cut <- NULL
   } else {
     stop("jaba.cond: CML is available for partial_credit() without disc and bernoulli(logit = )", call. = FALSE)
   }
-  # 能力只以 theta[person] 進入：theta 設成 0、1..N、2..2N，預測值的差要正好是那個人的編號
-  v0 <- cm$values
+  # 能力只以 theta[person] 進入：在擾動過的其他參數下，theta 設成 0、1..N、2..2N，預測值的差要正好是那個人的編號
+  v0 <- keep_seed({
+    set.seed(20261221)
+    jitter_values(cm, cm$values)
+  })
   v0[[latent]][] <- 0
   v1 <- v0
   v1[[latent]][] <- seq_along(v1[[latent]])
@@ -65,6 +68,10 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   if (length(item_vars) == 0) stop("jaba.cond: CML found no item parameters", call. = FALSE)
   for (v in item_vars) {
     if (v %in% names(cm$ordered)) stop(sprintf("jaba.cond: ordered() on `%s` is not supported with CML", v), call. = FALSE)
+    kp <- which(vapply(decls, \(dd) dd$target == v && dd$type == "stoch", logical(1)))[1]
+    if (!is.na(kp) && decls[[kp]]$dist %in% c("dcat", "dcatlogit", "dbern", "dbin", "dpois", "ddirch", mat_dists)) {
+      stop(sprintf("jaba.cond: CML item parameter `%s` cannot have a %s prior", v, decls[[kp]]$dist), call. = FALSE)
+    }
   }
   supports <- lapply(item_vars, \(v) var_support(cm, v))
   names(supports) <- item_vars
@@ -83,6 +90,11 @@ cml_setup <- function(cm, latent, any_slope = FALSE) {
   D1 <- cml_delta_rows(cm, out, wiggle(\(s) sin(1.7 * s)))
   D2 <- cml_delta_rows(cm, out, wiggle(\(s) cos(2.3 * s + 0.5)))
   item <- combine_codes(round(cbind(D1, D2), 8))
+  # LLTM 等設計矩陣模型可能讓兩道不同的題目有完全相同的 delta：同一人內按出現次序拆開
+  if (ncol(d$grid) >= 2 || sum(lengths(cm$values[item_vars])) < max(tabulate(person))) {
+    occ <- stats::ave(person, person, item, FUN = seq_along)
+    if (any(occ > 1)) item <- combine_codes(cbind(item, occ))
+  }
   J <- max(item)
   L <- ncol(D1)
   rep_rows <- match(seq_len(J), item)
@@ -172,7 +184,7 @@ cml_step <- function(cm, b, state) {
       vn[[v]][e] <- from_free(u_new, s)
       lp_new <- cml_logpost(cm, vn)
       r <- lp_new + log_jacobian(u_new, s) - lp - log_jacobian(u, s)
-      acc <- is.finite(r) && log(stats::runif(1)) < r
+      acc <- in_open_support(vn[[v]][e], s) && is.finite(lp_new) && !is.na(r) && (r >= 0 || log(stats::runif(1)) < r)
       if (acc) {
         values <- vn
         lp <- lp_new
@@ -190,6 +202,11 @@ cml_step <- function(cm, b, state) {
 # CML（prior = "ml"）或 CL 乘上先驗的後驗眾數（"map"）
 cml_mode <- function(cm, plan, prior, init, max_iter) {
   b <- plan$.cml
+  hyper <- setdiff(cm$est_vars, c(cm$cml$excluded, cm$cml$item_vars))
+  if (prior == "map" && length(hyper) > 0) {
+    stop(sprintf("jaba.cond: cond_ecm() with cml cannot estimate the hyperparameter `%s`; use cond_gibbs()", hyper[1]), call. = FALSE)
+  }
+  init <- if (identical(init, cm$values)) enforce_fixed(cm, init) else grid_init(cm, init)
   pack <- function(values) unlist(lapply(b$vars, \(v) to_free(values[[v]][b$free[[v]]], b$support[[v]])))
   unpack <- function(u) {
     values <- init
@@ -205,7 +222,7 @@ cml_mode <- function(cm, plan, prior, init, max_iter) {
     out <- cml_logpost(cm, unpack(u), prior = prior == "map")
     if (is.finite(out)) out else -1e300
   }
-  fit <- cml_newton(cm, pack(init), unpack, f, prior, max_iter) %||% cml_bfgs(pack(init), f, max_iter)
+  fit <- cml_newton(cm, pack(init), unpack, f, prior, max_iter, b = b) %||% cml_bfgs(pack(init), f, max_iter)
   u <- fit$u
   H <- fit$H
   values <- unpack(u)
@@ -230,9 +247,10 @@ cml_mode <- function(cm, plan, prior, init, max_iter) {
 # 牛頓法：條件概似的梯度與資訊矩陣由公式算（src/cml.cpp），再經過 delta 對參數的導數換到無界尺度。
 # delta 對參數是一次式時（Rasch、PCM、RSM、LLTM 沒有轉換的參數）條件概似是凹函數，牛頓步加減半一定上升。
 # 難度範圍大到要用對數尺度時回傳 NULL，呼叫端改用 cml_bfgs()
-cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) {
+cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0, b = NULL) {
   cml <- cm$cml
   p <- length(u)
+  if (p == 0) return(list(u = u, g = numeric(0), H = matrix(0, 0, 0), converged = TRUE, iterations = 0, method = "newton"))
   delta <- function(u) as.vector(cml_delta(cml, unpack(u)))
   score <- function(u, hess) {
     d <- cml_delta(cml, unpack(u))
@@ -253,7 +271,7 @@ cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) 
     isTRUE(all.equal(delta(u + e), delta(u) + as.vector(J %*% e), tolerance = 1e-7))
   }, logical(1)))
   if (linear) J[abs(J) < 1e-9] <- 0
-  prior_part <- if (prior == "map") cml_prior_derivs(cm, unpack) else \(u, hess) list(g = 0, H = 0)
+  prior_part <- if (prior == "map") cml_prior_derivs(cm, unpack, b = b) else \(u, hess) list(g = 0, H = 0)
   derivs <- function(u, hess = TRUE) {
     s <- score(u, hess)
     if (is.null(s)) return(NULL)
@@ -264,7 +282,7 @@ cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) 
     out
   }
   now <- derivs(u)
-  if (is.null(now)) return(NULL)
+  if (is.null(now) || !all(is.finite(now$g))) return(NULL)
   f0 <- f(u)
   done <- FALSE
   it <- 0
@@ -276,19 +294,29 @@ cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) 
     it <- it + 1
     # 有題目的某一步沒有人通過（或都通過）時 ML 在無窮遠，資訊矩陣會接近奇異：加一點對角線
     A <- -now$H
+    if (!all(is.finite(A))) return(NULL)
     ridge <- ridge0 * max(abs(diag(A)))
-    repeat {
+    R <- NULL
+    for (tr in 1:30) {
       R <- tryCatch(chol(A + diag(ridge, p)), error = function(e) NULL)
       if (!is.null(R)) break
       ridge <- max(10 * ridge, 1e-8 * max(abs(diag(A)), 1))
+      if (!is.finite(ridge)) break
     }
+    if (is.null(R)) return(NULL)
     step <- backsolve(R, forwardsolve(t(R), now$g))
+    if (!all(is.finite(step))) return(NULL)
     gain <- sum(step * now$g)
     # 預期的增量已經在捨入誤差以下
     if (gain < 1e-13 * (1 + abs(f0))) {
-      done <- ridge0 > 0 || ridge == 0
-      u <- u + step
-      now <- derivs(u) %||% return(NULL)
+      if (f(u + step) >= f0) {
+        nxt <- derivs(u + step)
+        if (!is.null(nxt)) {
+          u <- u + step
+          now <- nxt
+        }
+      }
+      done <- max(abs(now$g)) < 1e-5 && (ridge0 > 0 || ridge == 0)
       break
     }
     a <- min(1, 5 / max(abs(step)))
@@ -302,31 +330,36 @@ cml_newton <- function(cm, u, unpack, f, prior, max_iter, h = 1e-5, ridge0 = 0) 
     u <- u + a * step
     f0 <- f1
     now <- derivs(u)
-    if (is.null(now)) return(NULL)
+    if (is.null(now) || !all(is.finite(now$g))) return(NULL)
   }
   if (!linear) {
     # 參數有非線性轉換時，標準誤要用真正的二階導數：對梯度做差分
-    H <- vapply(seq_len(p), \(k) {
+    H <- matrix(0, p, p)
+    for (k in seq_len(p)) {
       e <- replace(numeric(p), k, 1e-4)
-      (derivs(u + e, FALSE)$g - derivs(u - e, FALSE)$g) / 2e-4
-    }, numeric(p))
+      dp <- derivs(u + e, FALSE)
+      dm <- derivs(u - e, FALSE)
+      if (is.null(dp) || is.null(dm)) return(NULL)
+      H[, k] <- (dp$g - dm$g) / 2e-4
+    }
     now$H <- (H + t(H)) / 2
   }
   list(u = u, g = now$g, H = matrix(now$H, p), converged = done, iterations = it, method = "newton")
 }
 
 # 先驗部分在無界尺度上的梯度與 Hessian。每個元素各自獨立的先驗（最常見）同時移動所有元素，
-# 只要求值三次。讀到別的題目參數的先驗（階層式）逐元素差分
-cml_prior_derivs <- function(cm, unpack, h = 1e-4) {
+# 只要求值三次。讀到別的題目參數的先驗（階層式）或向量先驗逐元素差分
+cml_prior_derivs <- function(cm, unpack, h = 1e-4, b = NULL) {
   cml <- cm$cml
   own <- Filter(\(kk) {
     d <- cm$ir$decls[[kk]]
-    d$target %in% cml$item_vars && !any(unlist(lapply(jaba.ir::ir_dist_args(d), all.vars)) %in% cml$item_vars) &&
+    d$target %in% cml$item_vars && !d$dist %in% vec_dists &&
+      !any(unlist(lapply(jaba.ir::ir_dist_args(d), all.vars)) %in% cml$item_vars) &&
       length(cm$elem_of_row[[kk]]) == d$n_rows
   }, cml$other_decls)
   rest <- setdiff(cml$other_decls, own)
   # 每個 u 對應到哪個變數的哪個元素
-  free <- cond_plan(cm)$.cml$free
+  free <- (b %||% cond_plan(cm)$.cml)$free
   tab <- do.call(rbind, lapply(names(free), \(v) data.frame(var = v, elem = which(free[[v]]))))
   row_lp <- function(u) {
     values <- unpack(u)

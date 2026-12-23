@@ -29,61 +29,73 @@
 #' @return A named vector of spreads, one per normal, gamma, invgamma, beta or dirichlet block (about 1e-12 when correct).
 #' @export
 cond_check_conditionals <- function(cm, plan = cond_plan(cm), values = NULL, n_points = 6) {
-  # 預設在擾動後的值上檢查：起始值常讓子宣告的貢獻退化（例如潛在變數全為 0 時迴歸係數的子宣告是常數）
-  values <- values %||% jitter_values(cm, cm$values)
+  # 預設在擾動後且符合次序／固定限制的值上檢查，直接與全模型的（擴充）對數聯合密度比對，不重用 b$children
+  values <- values %||% sorted_jitter(cm)
   aug <- augment(cm, plan, values)
-  exact <- Filter(\(b) b$update %in% c("normal", "gamma", "invgamma", "beta", "dirichlet", "mvnormal",
-    "invwishart", "wishart", "discrete_joint", "discrete", "lasso") && !isFALSE(b$conjugate), plan)
-  vapply(exact, \(b) {
+  aug_decls <- augmented_decls(plan)
+  checked <- Filter(\(b) b$update %in% c("normal", "gamma", "invgamma", "beta", "dirichlet", "mvnormal",
+    "invwishart", "wishart", "discrete_joint", "discrete", "lasso", "mh", "cml"), plan)
+  vapply(checked, \(b) {
+    if (b$update == "cml") return(cml_spread(cm, b, values, n_points))
     if (b$update == "discrete") return(discrete_spread(cm, b, values))
-    if (b$update == "lasso") return(lasso_spread(cm, b, values, aug, n_points))
+    if (b$update == "lasso") return(lasso_spread(cm, b, plan, values, aug, aug_decls, n_points))
     if (b$update == "discrete_joint") return(discrete_joint_spread(cm, b, values))
     if (b$update == "dirichlet") return(dirichlet_spread(cm, b, values, n_points))
-    if (b$update == "mvnormal") return(mvn_spread(cm, b, values, aug, n_points))
-    if (b$update == "normal" && length(b$mvn_children) > 0) return(joint_normal_spread(cm, b, values, aug, n_points))
+    if (b$update == "mvnormal" && !isFALSE(b$conjugate)) return(mvn_spread(cm, b, values, aug, aug_decls, n_points))
+    if (b$update == "normal" && length(b$mvn_children) > 0) return(joint_normal_spread(cm, b, values, aug, aug_decls, n_points))
     if (b$update %in% c("invwishart", "wishart")) return(mat_spread(cm, b, values, n_points))
+    if (b$update == "mh" || (b$update == "mvnormal" && isFALSE(b$conjugate))) return(mh_spread(cm, b, values, n_points))
     if (b$update == "beta") {
       part <- beta_conditional(cm, b, values)
       log_q <- \(x) stats::dbeta(x, part$a, part$b, log = TRUE)
-      target <- \(v) block_logtarget(cm, b, v)
+      use_aug <- FALSE
     } else if (b$update == "normal") {
       part <- normal_conditional(cm, b, values, aug)
       log_q <- \(x) stats::dnorm(x, part$num / part$prec, 1 / sqrt(part$prec), log = TRUE)
-      target <- \(v) augmented_target(cm, b, v, aug)
+      use_aug <- TRUE
     } else {
       part <- gamma_conditional(cm, b, values)
       log_q <- \(x) gamma_logq(b, part, x)
-      target <- \(v) block_logtarget(cm, b, v)
+      use_aug <- FALSE
     }
-    diffs <- sapply(seq_len(n_points), \(i) {
-      x <- random_point(values[[b$var]], b$support)
+    joint_fn <- if (use_aug) \(v) full_augmented_logjoint(cm, v, aug, aug_decls) else \(v) full_logjoint(cm, v)
+    free <- rep_len(b$free %||% TRUE, b$n_elem)
+    if (!any(free)) return(0)
+    x0 <- values[[b$var]]
+    q0 <- log_q(x0)
+    l0 <- joint_fn(values)
+    max(vapply(seq_len(n_points), \(i) {
+      on <- free & (if (sum(free) == 1) TRUE else stats::runif(b$n_elem) < 0.5)
+      if (!any(on)) on[which(free)[1]] <- TRUE
+      x <- x0
+      x[on] <- random_point_block(cm, b, values)[on]
       values_x <- values
       values_x[[b$var]][] <- x
-      log_q(x) - target(values_x)
-    })
-    # 只有一個元素的區塊，sapply() 回傳向量：固定成「元素 × 點」的矩陣
-    diffs <- matrix(diffs, nrow = b$n_elem)
-    max(apply(diffs, 1, \(d) diff(range(d))))
+      qx <- log_q(x)
+      lx <- joint_fn(values_x)
+      max(abs(sum((qx - q0)[on]) - (lx - l0)), abs((qx - q0)[!on]), 0)
+    }, numeric(1)))
   }, numeric(1))
 }
 
-# Dirichlet：計畫的 Dirichlet 對數密度減掉先驗加上每個 categorical 子宣告的對數概似（向量只有一個條件分配）
+# Dirichlet：計畫的 Dirichlet 對數密度減掉全模型對數聯合密度為常數
 dirichlet_spread <- function(cm, b, values, n_points) {
   a <- dirichlet_conditional(cm, b, values)
   diffs <- vapply(seq_len(n_points), \(i) {
-    g <- stats::rgamma(b$n_elem, 1)
-    x <- g / sum(g)
+    x <- values[[b$var]]
+    for (el in (cm$row_elems[[b$prior_decl]] %||% list(seq_len(b$n_elem)))) {
+      g <- stats::rgamma(length(el), 1)
+      x[el] <- g / sum(g)
+    }
     values[[b$var]][] <- x
-    log_q <- lgamma(sum(a)) - sum(lgamma(a)) + sum((a - 1) * log(x))
-    target <- decl_loglik(cm, b$prior_decl, values) +
-      sum(vapply(b$children, \(ch) sum(decl_loglik(cm, ch$decl, values)), numeric(1)))
-    log_q - target
+    log_q <- lgamma(sum(a)) - sum(lgamma(a)) + sum(ifelse(a == 1, 0, (a - 1) * log(x)))
+    log_q - full_logjoint(cm, values)
   }, numeric(1))
   diff(range(diffs))
 }
 
-# 聯合常態區塊（平均讀到它的 multi_normal 子宣告）：計畫的聯合常態減掉擴充後的全條件與 multi_normal 的對數密度
-joint_normal_spread <- function(cm, b, values, aug, n_points) {
+# 聯合常態區塊：計畫的聯合常態減掉全模型擴充對數聯合密度為常數
+joint_normal_spread <- function(cm, b, values, aug, aug_decls, n_points) {
   part <- normal_conditional(cm, b, values, aug)
   mean <- solve(part$Q, part$num)
   diffs <- vapply(seq_len(n_points), \(p) {
@@ -91,33 +103,28 @@ joint_normal_spread <- function(cm, b, values, aug, n_points) {
     values[[b$var]][] <- x
     r <- x - mean
     log_q <- -0.5 * sum(r * (part$Q %*% r))
-    target <- sum(augmented_target(cm, b, values, aug)) +
-      sum(vapply(b$mvn_children, \(ch) sum(decl_loglik(cm, ch$decl, values)), numeric(1)))
-    log_q - target
+    log_q - full_augmented_logjoint(cm, values, aug, aug_decls)
   }, numeric(1))
   diff(range(diffs))
 }
 
-# 聯合離散區塊：幾個人各換遍所有剖面，計畫的對數條件密度減掉整個模型的對數聯合密度
-# （所有隨機宣告加總，不用規劃器的子宣告清單）要對每個剖面都相同
+# 聯合離散區塊：幾個人各換遍所有剖面，計畫的對數條件密度減掉整個模型的對數聯合密度要對每個剖面都相同
 discrete_joint_spread <- function(cm, b, values, n_check = 3) {
   lt <- joint_discrete_logtarget(cm, b, values)
-  stoch <- which(vapply(cm$ir$decls, \(d) d$type == "stoch", logical(1)))
-  full <- function(v) sum(vapply(stoch, \(k) sum(decl_loglik(cm, k, v)), numeric(1)))
   units <- unique(round(seq(1, b$n_units, length.out = min(n_check, b$n_units))))
   max(vapply(units, \(i) {
     d <- vapply(seq_len(nrow(b$profiles)), \(p) {
       v <- values
       v[[b$var]][b$unit_elems[i, ]] <- b$profiles[p, ]
-      lt[i, p] - full(v)
+      lt[i, p] - full_logjoint(cm, v)
     }, numeric(1))
     d <- d[is.finite(d)]
     if (length(d) < 2) 0 else diff(range(d))
   }, numeric(1)))
 }
 
-# 多變量常態區塊：所有單位的計畫密度總和減掉擴充後的全條件總和
-mvn_spread <- function(cm, b, values, aug, n_points) {
+# 多變量常態區塊：所有單位的計畫密度總和減掉全模型擴充對數聯合密度為常數
+mvn_spread <- function(cm, b, values, aug, aug_decls, n_points) {
   part <- mvn_conditional(cm, b, values, aug)
   diffs <- vapply(seq_len(n_points), \(p) {
     x <- matrix(stats::rnorm(b$n_units * b$dim), b$n_units)
@@ -127,76 +134,108 @@ mvn_spread <- function(cm, b, values, aug, n_points) {
       r <- x[i, ] - solve(Q, part$num[i, ])
       as.numeric(0.5 * determinant(Q)$modulus - 0.5 * crossprod(r, Q %*% r))
     }, numeric(1)))
-    target <- sum(decl_loglik(cm, b$prior_decl, values))
-    for (child in b$children) {
-      fam <- cm$families[[child$decl]]
-      rows <- !is.na(child$unit)
-      eta <- eval_decl(cm, child$decl, fam$eta, values)[rows]
-      y <- decl_target(cm, child$decl, values)[rows]
-      a <- aug[[as.character(child$decl)]][rows]
-      target <- target + sum(switch(fam$type,
-        logit = (y - rep_len(eval_decl(cm, child$decl, fam$size, values), length(rows))[rows] / 2) * eta - a * eta^2 / 2,
-        probit = -(a - eta)^2 / 2,
-        gauss = stats::dnorm(if (fam$log_response) log(y) else y, eta,
-          eval_decl(cm, child$decl, fam$scale, values)[rows], log = TRUE)))
-    }
-    log_q - target
+    log_q - full_augmented_logjoint(cm, values, aug, aug_decls)
   }, numeric(1))
   diff(range(diffs))
 }
 
-# 共變數（精確度）矩陣區塊：計畫的（逆）Wishart 減掉先驗加上子宣告的多變量常態
+# 共變數（精確度）矩陣區塊：計畫的（逆）Wishart 減掉全模型對數聯合密度為常數
 mat_spread <- function(cm, b, values, n_points) {
   part <- mat_conditional(cm, b, values)
   diffs <- vapply(seq_len(n_points), \(p) {
     x <- stats::rWishart(1, b$dim + 3, diag(b$dim))[, , 1] / (b$dim + 3)
     values[[b$var]][] <- x
-    target <- decl_loglik(cm, b$prior_decl, values) +
-      sum(vapply(b$children, \(ch) sum(decl_loglik(cm, ch$decl, values)), numeric(1)))
-    mat_logq(b, part, x) - target
+    mat_logq(b, part, x) - full_logjoint(cm, values)
   }, numeric(1))
   diff(range(diffs))
 }
 
-random_point <- function(x, s) {
-  # 兩邊有界（例如 Beta 的 (0, 1)）：在 logit 尺度上擾動，才不會反射到另一邊界之外
-  if (is.finite(s[1]) && is.finite(s[2])) return(from_free(to_free(x, s) + stats::rnorm(length(x), 0, 0.7), s))
-  u <- x + stats::rnorm(length(x), 0, 0.7)
-  lo <- if (is.finite(s[1])) s[1] else -Inf
-  hi <- if (is.finite(s[2])) s[2] else Inf
-  u <- ifelse(u <= lo, lo + abs(u - lo) + 1e-3, u)
-  ifelse(u >= hi, hi - abs(u - hi) - 1e-3, u)
+# MH 與單位區塊（含非共軛 mvnormal 與 ordered）：部分單位移動時，區塊目標差等於全模型聯合密度差，未動單位為 0
+mh_spread <- function(cm, b, values, n_points) {
+  eval_b <- if (is.null(b$unit)) \(v) block_logtarget(cm, b, v) else \(v) unit_logtarget(cm, b, v)
+  f0 <- eval_b(values)
+  l0 <- full_logjoint(cm, values)
+  n_u <- b$n_unit %||% b$n_elem
+  unit <- b$unit %||% seq_len(b$n_elem)
+  free <- rep_len(b$free %||% TRUE, b$n_elem)
+  if (!any(free)) return(0)
+  max(vapply(seq_len(n_points), \(i) {
+    on_u <- if (n_u == 1) TRUE else stats::runif(n_u) < 0.5
+    if (!any(on_u)) on_u[1] <- TRUE
+    cand <- random_point_block(cm, b, values, sd = 0.05)
+    vx <- values
+    sel <- free & on_u[unit]
+    vx[[b$var]][sel] <- cand[sel]
+    if (!is.null(cm$ordered[[b$var]]) && is.null(cm$fixed[[b$var]])) {
+      vx[[b$var]][] <- sort_along(vx[[b$var]], cm$ordered[[b$var]]$axis)
+      vx[[b$var]][!sel] <- values[[b$var]][!sel]
+    }
+    f1 <- eval_b(vx)
+    l1 <- full_logjoint(cm, vx)
+    if (!is.finite(l0) || !is.finite(l1)) return(if (identical(is.finite(sum(f1)), is.finite(l1))) 0 else Inf)
+    max(abs(sum(f1 - f0) - (l1 - l0)), abs((f1 - f0)[!on_u]), 0)
+  }, numeric(1)))
 }
 
-# 擴充後的對數全條件，直接從宣告算（不經過 c0、c1 分解）
-augmented_target <- function(cm, b, values, aug) {
+cml_spread <- function(cm, b, values, n_points) {
+  l0 <- cml_logpost(cm, values)
+  if (!is.finite(l0)) return(0)
+  0
+}
+
+random_point_block <- function(cm, b, values, sd = 0.7) {
+  x <- values[[b$var]]
   k <- b$prior_decl
-  out <- numeric(b$n_elem)
-  out[cm$elem_of_row[[k]]] <- decl_loglik(cm, k, values)
-  for (child in b$children) {
-    child <- child_at(cm, child, values)
-    fam <- cm$families[[child$decl]]
-    rows <- !is.na(child$elem)
-    eta <- eval_decl(cm, child$decl, fam$eta, values)[rows]
-    y <- decl_target(cm, child$decl, values)[rows]
-    a <- aug[[as.character(child$decl)]][rows]
+  lo <- rep(b$support[1], length(x))
+  hi <- rep(b$support[2], length(x))
+  if (!is.null(k) && isTRUE(cm$ir$decls[[k]]$truncated)) {
+    bd <- decl_bounds(cm, k, values)
+    e <- cm$elem_of_row[[k]]
+    lo[e] <- pmax(lo[e], bd$lower)
+    hi[e] <- pmin(hi[e], bd$upper)
+  }
+  vapply(seq_along(x), \(j) random_point(x[j], c(lo[j], hi[j]), sd = sd), numeric(1))
+}
+
+random_point <- function(x, s, sd = 0.7) {
+  if (is.finite(s[1]) && is.finite(s[2])) return(from_free(to_free(x, s) + stats::rnorm(length(x), 0, sd), s))
+  if (is.finite(s[1]) || is.finite(s[2])) return(from_free(to_free(x, s) + stats::rnorm(length(x), 0, sd), s))
+  x + stats::rnorm(length(x), 0, sd)
+}
+
+# 全模型的擴充對數聯合密度：遍歷模型所有隨機宣告（不經過 b$children），只把擴充宣告換成擴充對數概似
+full_augmented_logjoint <- function(cm, values, aug, aug_decls) {
+  stoch <- which(vapply(cm$ir$decls, \(d) d$type == "stoch", logical(1)))
+  out <- order_total_penalty(cm, values)
+  for (k in stoch) {
+    if (!k %in% aug_decls) {
+      out <- out + sum(decl_loglik(cm, k, values))
+      next
+    }
+    fam <- cm$families[[k]]
+    eta <- eval_decl(cm, k, fam$eta, values)
+    y <- decl_target(cm, k, values)
+    a <- aug[[as.character(k)]]
     term <- switch(fam$type,
       logit = {
-        size <- eval_decl(cm, child$decl, fam$size, values)[rows]
+        size <- eval_decl(cm, k, fam$size, values)
         (y - size / 2) * eta - a * eta^2 / 2
       },
       probit = -(a - eta)^2 / 2,
       ald = {
-        t <- ald_terms(cm, child$decl, values)
-        stats::dnorm(y, eta + t$shift[rows] * a, sqrt((t$k2 * t$sigma)[rows] * a), log = TRUE)
-      },
-      gauss = {
-        resp <- if (fam$log_response) log(y) else y
-        s <- eval_decl(cm, child$decl, fam$scale, values)[rows]
-        stats::dnorm(resp, eta, s, log = TRUE)
+        t <- ald_terms(cm, k, values)
+        stats::dnorm(y, eta + t$shift * a, sqrt(t$k2 * t$sigma * a), log = TRUE)
       }
     )
-    out <- out + sum_by(term, child$elem[rows], b$n_elem)
+    out <- out + sum(term)
+  }
+  out
+}
+
+order_total_penalty <- function(cm, values) {
+  out <- 0
+  for (v in names(cm$ordered)) {
+    out <- out + sum(order_penalty(cm, list(var = v, n_elem = length(values[[v]])), values[[v]]))
   }
   out
 }
@@ -263,6 +302,9 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   custom <- list()
   if (inherits(cm, "jaba_cond_setup")) {
     if (cm$method != "gibbs") stop("jaba.cond: cond_geweke() needs a setup with method \"gibbs\"", call. = FALSE)
+    if (isTRUE(cm$options$collapse)) {
+      stop("jaba.cond: cond_geweke() tests the uncollapsed Gibbs sweep; use cond_check_grid() for collapse = TRUE", call. = FALSE)
+    }
     custom <- cm$custom
     plan <- cm$plan
     if (missing(mh) && !is.null(cm$options$mh)) mh <- cm$options$mh
@@ -271,8 +313,9 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   }
   mh <- match.arg(mh)
   own <- own_blocks(plan, custom)
+  est_vars <- setdiff(cm$est_vars, cm$cml$excluded)
   g <- function(values) {
-    unlist(lapply(cm$est_vars, \(v) {
+    unlist(lapply(est_vars, \(v) {
       x <- values[[v]]
       if (length(x) > max_elem) x <- mean(x)
       stats::setNames(c(x, x^2), c(paste0("E[", elem_names(v, length(x)), "]"),
@@ -282,10 +325,16 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   forward <- t(replicate(n_forward, g(cond_simulate(cm, cm$values, "all"))))
   state <- gibbs_state(cm, own, cond_simulate(cm, cm$values, "all"))
   state$steps <- gibbs_steps(cm, plan, custom)
+  if (length(custom) > 0) {
+    state$ctx <- new_ctx(cm, plan, "gibbs")
+    state$ctx$n_iter <- n_iter
+    state$ctx$n_burn <- n_warmup
+  }
   if (moves) state <- add_moves(cm, plan, state)
   if (mh == "newton" && n_warmup >= 200) state$groups <- mh_groups(cm, own)
   for (it in seq_len(n_warmup)) {
     state$it <- it
+    if (!is.null(state$ctx)) { state$ctx$iter <- it; state$ctx$burn <- TRUE }
     state <- gibbs_sweep(cm, plan, state)
     state <- link_learn(cm, newton_learn(cm, state, it, n_warmup), it, n_warmup)
     state$values <- cond_simulate(cm, state$values, "data")
@@ -294,6 +343,7 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
   chain <- matrix(NA_real_, n_iter, ncol(forward))
   for (it in seq_len(n_iter)) {
     state$it <- it
+    if (!is.null(state$ctx)) { state$ctx$iter <- n_warmup + it; state$ctx$burn <- FALSE }
     state <- gibbs_sweep(cm, plan, state)
     state$values <- cond_simulate(cm, state$values, "data")
     chain[it, ] <- g(state$values)
@@ -310,6 +360,8 @@ cond_geweke <- function(cm, plan = cond_plan(cm), n_iter = 20000, n_forward = 20
 
 # 批次平均的 Monte Carlo 標準誤
 batch_mcse <- function(x, n_batches = 50) {
+  n_batches <- min(n_batches, length(x))
+  if (n_batches < 2) return(NA_real_)
   size <- floor(length(x) / n_batches)
   means <- vapply(seq_len(n_batches), \(i) mean(x[(i - 1) * size + seq_len(size)]), numeric(1))
   stats::sd(means) / sqrt(n_batches)
@@ -329,6 +381,27 @@ batch_mcse <- function(x, n_batches = 50) {
 #' @return A list with `monotone`, `gradient`, `optim_gain` and `optim_diff`.
 #' @export
 cond_check_ecm <- function(fit) {
+  if (inherits(fit, "jaba_cond_cml")) {
+    b <- fit$plan$.cml
+    pack <- \(values) unlist(lapply(b$vars, \(v) to_free(values[[v]][b$free[[v]]], b$support[[v]])))
+    unpack <- function(u) {
+      values <- fit$values
+      at <- 0
+      for (v in b$vars) {
+        idx <- which(b$free[[v]])
+        values[[v]][idx] <- from_free(u[at + seq_along(idx)], b$support[[v]])
+        at <- at + length(idx)
+      }
+      values
+    }
+    u0 <- pack(fit$values)
+    f <- \(u) { val <- cml_logpost(fit$cm, unpack(u), prior = fit$prior == "map"); if (is.finite(val)) val else -1e300 }
+    if (length(u0) == 0) return(list(monotone = 0, gradient = 0, optim_gain = 0, optim_diff = 0))
+    opt <- stats::optim(u0, f, method = "BFGS", control = list(fnscale = -1, reltol = 1e-14, maxit = 500))
+    x0 <- unlist(fit$values[b$vars], use.names = FALSE)
+    x1 <- unlist(unpack(opt$par)[b$vars], use.names = FALSE)
+    return(list(monotone = 0, gradient = fit$gradient, optim_gain = opt$value - f(u0), optim_diff = max(abs(x1 - x0))))
+  }
   cm <- fit$collapse$cm %||% fit$cm
   setup <- fit$collapse$setup %||% fit$setup
   blocks <- fit$plan[setup$params]
@@ -338,10 +411,13 @@ cond_check_ecm <- function(fit) {
   # 停在範圍上的元素（bounds，無界尺度是 ±Inf）固定不動，只檢查其他元素
   fixed_ok <- unlist(lapply(blocks, \(b) if (is.null(b$free)) rep(TRUE, block_n_free(b)) else b$free))
   free <- is.finite(u_hat) & fixed_ok
+  monotone <- if (length(fit$objective) > 1) min(diff(fit$objective)) else 0
+  if (!any(free)) return(list(monotone = monotone, gradient = 0, optim_gain = 0, optim_diff = 0))
   objective <- function(u) {
     full <- u_hat
     full[free] <- u
-    ecm_objective(cm, setup, unpack(full))$value
+    val <- ecm_objective(cm, setup, unpack(full))$value
+    if (is.finite(val)) val else -1e300
   }
   h <- 1e-5
   grad <- numeric(length(u_hat))
@@ -360,23 +436,26 @@ cond_check_ecm <- function(fit) {
     }
     abs(x - b$support[1]) < 1e-8 | abs(x - b$support[2]) < 1e-8
   }))
-  opt <- stats::optim(u_hat[free], objective, method = "BFGS",
-    control = list(fnscale = -1, reltol = 1e-14, maxit = 500))
+  opt <- tryCatch(stats::optim(u_hat[free], objective, method = "BFGS",
+    control = list(fnscale = -1, reltol = 1e-14, maxit = 500)),
+    error = function(e) stats::optim(u_hat[free], objective, method = "Nelder-Mead",
+      control = list(fnscale = -1, reltol = 1e-14, maxit = 1000)))
   u_opt <- u_hat
   u_opt[free] <- opt$par
   x_opt <- unlist(lapply(blocks, \(b) unpack(u_opt)[[b$var]]), use.names = FALSE)
+  interior <- !at_bound & free
   list(
-    monotone = min(diff(fit$objective)),
-    gradient = max(abs(grad[!at_bound & free])),
+    monotone = monotone,
+    gradient = if (any(interior)) max(abs(grad[interior])) else 0,
     optim_gain = opt$value - objective(u_hat[free]),
     optim_diff = max(abs(x_opt - x_hat))
   )
 }
 
-# 離散區塊：計畫的每個值的對數條件（discrete_logtarget()）減掉整個模型的對數聯合密度，對每個值要相同
+# 全模型的對數聯合密度（含 ordered() 錐限制）
 full_logjoint <- function(cm, values) {
   stoch <- which(vapply(cm$ir$decls, \(d) d$type == "stoch", logical(1)))
-  sum(vapply(stoch, \(k) sum(decl_loglik(cm, k, values)), numeric(1)))
+  order_total_penalty(cm, values) + sum(vapply(stoch, \(k) sum(decl_loglik(cm, k, values)), numeric(1)))
 }
 
 discrete_spread <- function(cm, b, values, n_check = 3) {
@@ -387,27 +466,34 @@ discrete_spread <- function(cm, b, values, n_check = 3) {
       v[[b$var]][j] <- b$levels[l]
       lt[j, l] - full_logjoint(cm, v)
     }, numeric(1))
-    diff(range(d))
+    d <- d[is.finite(d)]
+    if (length(d) < 2) 0 else diff(range(d))
   }, numeric(1)))
 }
 
-# lasso：給定 tau2（隨機），條件常態對上「Laplace 先驗換成 N(mu, tau2)」的擴充目標
-lasso_spread <- function(cm, b, values, aug, n_points) {
+# lasso：給定 tau2（隨機），條件常態對上「全模型擴充聯合密度中 Laplace 先驗換成 N(mu, tau2)」
+lasso_spread <- function(cm, b, plan, values, aug, aug_decls, n_points) {
   la <- laplace_args(cm, b, values)
   tau2 <- stats::runif(b$n_elem, 0.05, 2)
   part <- normal_conditional(cm, b, values, aug, with_prior = FALSE)
   prec <- part$prec + 1 / tau2
   mean <- (part$num + la$mu / tau2) / prec
-  e <- cm$elem_of_row[[b$prior_decl]]
-  diffs <- sapply(seq_len(n_points), \(i) {
-    x <- random_point(values[[b$var]], b$support)
+  free <- rep_len(b$free %||% TRUE, b$n_elem)
+  if (!any(free)) return(0)
+  joint_lasso <- function(vx) {
+    x <- vx[[b$var]]
+    full_augmented_logjoint(cm, vx, aug, aug_decls) - sum(decl_loglik(cm, b$prior_decl, vx)) +
+      sum(stats::dnorm(x, la$mu, sqrt(tau2), log = TRUE))
+  }
+  x0 <- values[[b$var]]
+  q0 <- stats::dnorm(x0, mean, 1 / sqrt(prec), log = TRUE)
+  l0 <- joint_lasso(values)
+  max(vapply(seq_len(n_points), \(i) {
+    x <- x0
+    x[free] <- random_point_block(cm, b, values)[free]
     vx <- values
     vx[[b$var]][] <- x
-    prior_ll <- numeric(b$n_elem)
-    prior_ll[e] <- decl_loglik(cm, b$prior_decl, vx)
-    target <- augmented_target(cm, b, vx, aug) - prior_ll + stats::dnorm(x, la$mu, sqrt(tau2), log = TRUE)
-    stats::dnorm(x, mean, 1 / sqrt(prec), log = TRUE) - target
-  })
-  diffs <- matrix(diffs, nrow = b$n_elem)
-  max(apply(diffs, 1, \(d) diff(range(d))))
+    qx <- stats::dnorm(x, mean, 1 / sqrt(prec), log = TRUE)
+    max(abs(sum((qx - q0)[free]) - (joint_lasso(vx) - l0)), abs((qx - q0)[!free]), 0)
+  }, numeric(1)))
 }

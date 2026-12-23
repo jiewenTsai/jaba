@@ -60,7 +60,7 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
     cplan <- start$collapse$plan %||% start$plan
     setup <- start$collapse$setup %||% start$setup
     blocks <- cplan[setup$params]
-    if (is.null(setup$latent) || isTRUE(setup$discrete)) {
+    if (is.null(setup$latent) || isTRUE(setup$has_discrete) || isTRUE(setup$discrete)) {
       stop("jaba.cond: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
     }
     setup$stack_cache <- new.env(parent = emptyenv())
@@ -85,7 +85,11 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
         init[setup$params] <- v[setup$params]
         fit_from(enforce_fixed(cm, init))
       })
-      start <- fits[[which.max(vapply(fits, \(f) sum(unlist(f$values[setup$params])), numeric(1)))]]
+      top <- vapply(fits, \(f) utils::tail(f$objective, 1), numeric(1))
+      best_top <- max(top, na.rm = TRUE)
+      near <- if (is.finite(best_top)) which(is.finite(top) & top >= best_top - 1e-6 * (1 + abs(best_top))) else seq_along(fits)
+      size <- vapply(fits[near], \(f) sum(unlist(f$values[setup$params])), numeric(1))
+      start <- fits[[near[which.max(size)]]]
       next
     }
     # 其他情況：ECM 停在沒有眾數的地方。常見的是階層模型，b ~ normal(0, sg) 的 b 從 0 出發，
@@ -118,6 +122,12 @@ grid_init <- function(cm, init) {
   }
   values <- cm$values
   for (v in names(init)) {
+    if (!v %in% cm$est_vars) {
+      if (!identical(init[[v]], values[[v]])) {
+        stop(sprintf("jaba.cond: `init$%s` cannot change a data variable", v), call. = FALSE)
+      }
+      next
+    }
     x <- init[[v]]
     if (!is.numeric(x) || length(x) != length(values[[v]]) || !all(is.finite(x))) {
       stop(sprintf("jaba.cond: `init$%s` must be %d finite numbers", v, length(values[[v]])), call. = FALSE)
@@ -162,7 +172,10 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     # 適應式格點的節點跟著這一組參數走
     x <- if (m$adaptive) node_values(state$setup, nrow(state$weights)) else eta
     p <- state$weights / size
-    list(m1 = apply(x, 3, \(x) rowSums(p * x)), m2 = apply(x, 3, \(x) rowSums(p * x^2)))
+    m1_mat <- vapply(seq_len(dim(x)[3]), \(d) rowSums(p * x[, , d]), numeric(nrow(p)))
+    m2_mat <- vapply(seq_len(dim(x)[3]), \(d) rowSums(p * x[, , d]^2), numeric(nrow(p)))
+    list(m1 = matrix(m1_mat, nrow = nrow(p), ncol = dim(x)[3]),
+      m2 = matrix(m2_mat, nrow = nrow(p), ncol = dim(x)[3]))
   }
   mom <- moments(cur)
   m1 <- m2 <- 0
@@ -206,7 +219,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
       log_ratio <- if (!is.finite(new$value)) -Inf else if (kind == "rw") new$value - cur$value else {
         new$value - proposal_log_q(prop, new_u) - (cur$value - proposal_log_q(prop, u))
       }
-      ok <- is.finite(log_ratio) && log(stats::runif(1)) < log_ratio
+      ok <- is.finite(new$value) && !is.na(log_ratio) && (log_ratio >= 0 || log(stats::runif(1)) < log_ratio)
       if (ok) {
         u <- new_u
         cur <- new
@@ -235,8 +248,10 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
         if (!is.null(da)) da$state <- da$reset(da$state)
       }
     }
-    if (it > n_burn) {
+    if (length(col_names) > 0 && it > n_burn) {
       draws[it - n_burn, ] <- unlist(values[monitor], use.names = FALSE)
+    }
+    if (it > n_burn) {
       m1 <- m1 + mom$m1
       m2 <- m2 + mom$m2
       at <- match(it - n_burn, keep)
@@ -255,8 +270,12 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     eap <- psd <- NULL
   } else {
     pattern <- setup$pattern %||% seq_len(nrow(eap))
-    eap <- drop(eap[pattern, , drop = FALSE])
-    psd <- drop(psd[pattern, , drop = FALSE])
+    eap <- eap[pattern, , drop = FALSE]
+    psd <- psd[pattern, , drop = FALSE]
+    if (ncol(eap) == 1L) {
+      eap <- as.vector(eap)
+      psd <- as.vector(psd)
+    }
   }
   n_moves <- max(n_iter, 1)
   list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
@@ -280,6 +299,7 @@ proposal_log_q <- function(prop, u) {
   a <- log1p(-prop$share_t) - 0.5 * d - 0.5 * p * log(2 * pi)
   b <- log(prop$share_t) + lgamma((df + p) / 2) - lgamma(df / 2) - 0.5 * p * log(df * pi) - 0.5 * (df + p) * log1p(d / df)
   top <- max(a, b)
+  if (!is.finite(top)) return(top)
   top + log(exp(a - top) + exp(b - top))
 }
 
@@ -389,7 +409,6 @@ grid_da <- function(cm, plan, start, setup, m, cur, lap) {
     at <- m$index[[v]]
     if (length(at) == length(state$step[[v]])) state$step[[v]] <- ifelse(is.na(at), state$step[[v]], 1.5 * csd[at])
   }
-  lasso <- Filter(\(b) b$update == "lasso" && b$var %in% setup$params, plan)
   n_dim <- dim(eta)[3]
   sweep <- function(state, values, weights) {
     # 每個人抽一個節點：累積機率和一個均勻亂數比
@@ -403,8 +422,6 @@ grid_da <- function(cm, plan, start, setup, m, cur, lap) {
     }
     state$values[setup$params] <- values[setup$params]
     for (d in seq_len(n_dim)) state$values[[lat]][elems[, d]] <- eta[cbind(pattern, node, d)]
-    # lasso 的尺度變數是輔助變數：參數可能剛被別的動作改過，所以每次掃描先依目前的係數重抽，不沿用上一次的
-    for (b in lasso) state$lasso_tau2[[b$var]] <- lasso_tau2_draw(cm, b, state$values)
     for (s in steps) state <- s$run(state)
     state$aug <- NULL
     state$done <- NULL
@@ -473,11 +490,13 @@ cond_check_grid <- function(fit, n_nodes = NULL) {
     sd_log_weight = stats::sd(r[ok]), shift = shift, max_shift = max(abs(shift)))
 }
 
-# 自由尺度上的邊際後驗與它的梯度。u 是所有參數區塊接起來的自由向量，固定的元素不動
-marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE) {
+# 自由尺度上的邊際後驗與它的梯度。u 是所有參數區塊接起來的自由向量，固定的元素不動。
+# with_jacobian = FALSE 時在無界座標上看原尺度目標（供 ecm_downhill() 檢查原尺度鞍點，排除邊界與 lasso 尖點）
+marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE, with_jacobian = TRUE) {
+  blocks <- lapply(blocks, ecm_filter_block, setup = setup)
   # 適應式格點跟著參數走。每個人的眾數從 ECM 結束時的眾數（格點的中心）出發找，所以放的位置只看參數
   adapt <- if (isTRUE(setup$adaptive) && !is.null(setup$node_array)) {
-    if (isTRUE(setup$joint)) adapt_setup_numeric else adapt_setup
+    if (isTRUE(setup$joint) || isFALSE(setup$latent_block$conjugate)) adapt_setup_numeric else adapt_setup
   }
   if (!is.null(adapt)) {
     X <- apply(setup$node_array, c(1, 3), mean)
@@ -515,13 +534,25 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE) {
   # （資料的單位很大或很小），所以先照原值找眾數，找不到才用 clamp_far 把它們當成在界上（見 grid_start()）
   bounded <- unlist(lapply(blocks, \(b) rep(b$update %in% grid_updates && length(b$mvn_children) == 0 &&
     any(is.finite(b$support)), block_n_free(b))))
+  kink <- unlist(lapply(blocks, \(b) {
+    if (b$update == "lasso" && isTRUE(setup$use_prior)) {
+      abs(as.numeric(values[[b$var]]) - laplace_args(cm, b, values)$mu) < 1e-8
+    } else {
+      rep(FALSE, block_n_free(b))
+    }
+  }))
   far <- bounded & is.finite(u_hat) & abs(u_hat) > 30 & fixed_ok
-  edge <- (is.infinite(u_hat) & fixed_ok) | (far & clamp_far)
-  u_hat[edge] <- 4 * sign(u_hat[edge])
+  edge <- (!is.finite(u_hat) & fixed_ok) | (far & clamp_far)
+  if (with_jacobian) {
+    edge_sign <- ifelse(is.nan(u_hat[edge]), 0, sign(u_hat[edge]))
+    u_hat[edge] <- 4 * edge_sign
+    free <- is.finite(u_hat) & fixed_ok
+  } else {
+    free <- is.finite(u_hat) & fixed_ok & !far & !kink
+  }
   # 可以做座標切片的元素：有界的參數、共變異數矩陣、機率向量
   soft <- unlist(lapply(blocks, \(b) rep(b$update %in% c("invwishart", "wishart", "dirichlet") || any(is.finite(b$support)),
     block_n_free(b))))
-  free <- is.finite(u_hat) & fixed_ok
   support <- lapply(blocks, \(b) b$support)
   full <- function(v) {
     u <- u_hat
@@ -548,7 +579,7 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE) {
         c(ecm_objective(cm, at, vals), list(setup = at))
       }, error = function(e) list(value = -Inf))
     }
-    o$value <- o$value + jac(full(v))
+    if (with_jacobian) o$value <- o$value + jac(full(v))
     o
   }
   # 可以一起擾動的元素：同一個區塊、在各自單位裡的同一個位置
@@ -582,7 +613,7 @@ marginal_frame <- function(cm, setup, blocks, values, clamp_far = FALSE) {
       tm <- target(b, ecm_unpack(blocks, um, values), weights, at)
       sp <- support[[gr$block]]
       g[gr$index] <- (tp[gr$unit] - tm[gr$unit]) / (2 * h) +
-        (log_jacobian(up[gr$index], sp) - log_jacobian(um[gr$index], sp)) / (2 * h)
+        if (with_jacobian) (log_jacobian(up[gr$index], sp) - log_jacobian(um[gr$index], sp)) / (2 * h) else 0
     }
     hard <- which(free & rep(!easy, n))
     for (j in hard) {
@@ -731,6 +762,7 @@ marginal_laplace <- function(m, n_newton = 8, method = c("louis", "dense"), max_
     if (is.finite(v)) v else -Inf
   }
   for (round in seq_len(max_rounds)) {
+    u_start <- u
     H <- if (method == "louis") marginal_hessian_louis(m, u)
     if (is.null(H)) {
       H <- marginal_hessian_dense(m, u)
@@ -773,6 +805,20 @@ marginal_laplace <- function(m, n_newton = 8, method = c("louis", "dense"), max_
       damp <- if (damp > 1e-2 * max(lam)) damp / 10 else 0
     }
     if (!is.null(downhill) || !(floored || damped || moved > 1)) break
+  }
+  if (any(u != u_start)) {
+    H2 <- if (method == "louis") marginal_hessian_louis(m, u) else NULL
+    if (is.null(H2)) H2 <- marginal_hessian_dense(m, u)
+    if (all(is.finite(H2))) {
+      ev2 <- eigen(-H2, symmetric = TRUE)
+      fl2 <- max(abs(ev2$values)) * 1e-8
+      if (fl2 == 0) fl2 <- 1
+      floored <- any(ev2$values < fl2)
+      lam2 <- pmax(ev2$values, fl2)
+      S <- ev2$vectors %*% (t(ev2$vectors) / lam2)
+      S <- (S + t(S)) / 2
+      sd <- sqrt(diag(S))
+    }
   }
   # 找到了沒有：剩下的牛頓步不到十分之一個標準差（梯度本身有差分的誤差，要求不到更小）
   left <- max(abs(as.numeric(S %*% m$grad(u))) / sd)

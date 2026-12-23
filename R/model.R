@@ -56,9 +56,10 @@ cond_model_impl <- function(model, data, inits, strict, cml) {
   }
   cm$fixed <- Filter(Negate(is.null), translated$fix[intersect(names(translated$fix), cm$est_vars)])
   cm$ordered <- translated$ordered[intersect(names(translated$ordered), cm$est_vars)]
-  cm$values <- initial_values(cm, ir$values, inits)
-  cm$values <- start_ordered(cm, cm$values, inits)
+  cm$values <- enforce_fixed(cm, initial_values(cm, ir$values, inits))
   for (v in names(cm$ordered)) cm$ordered[[v]] <- order_pairs(cm$values[[v]], cm$ordered[[v]])
+  cm$values <- start_ordered(cm, cm$values, inits)
+  cm$values <- enforce_fixed(cm, cm$values)
   # 整數的反應先轉成 double，C++ 核心就不必每次轉
   for (v in setdiff(vapply(ir$decls, `[[`, character(1), "target"), cm$est_vars)) {
     if (is.integer(cm$values[[v]])) storage.mode(cm$values[[v]]) <- "double"
@@ -267,7 +268,7 @@ cond_fun_env <- function() {
     site <- deparse1(expr)
     hits <- cache[[site]]
     for (h in hits) {
-      if (identical(h$key, key_vals)) return(h$value)
+      if (identical(h$fun, f) && identical(h$key, key_vals)) return(h$value)
     }
     x <- eval(expr, where)
     out <- if (!is.matrix(x)) {
@@ -279,7 +280,7 @@ cond_fun_env <- function() {
     } else {
       apply(x, 1, f)
     }
-    cache[[site]] <- c(list(list(key = key_vals, value = out)), utils::head(hits, 31))
+    cache[[site]] <- c(list(list(fun = f, key = key_vals, value = out)), utils::head(hits, 31))
     out
   }
   env
@@ -377,8 +378,19 @@ dist_table <- list(
   # 逆 Gamma：IR 的 dinvgamma(shape, rate)，密度裡的尺度是 1 / rate（同 jaba 的 vec_dist），
   # 也就是 1 / x ~ Gamma(shape, rate = 1 / rate)。中心用眾數，shape <= 1 時平均不存在
   dinvgamma = list(
-    logd = \(x, a) stats::dgamma(1 / x, shape = a$shape, rate = 1 / a$rate, log = TRUE) - 2 * log(x),
-    cdf = \(x, a) stats::pgamma(1 / x, shape = a$shape, rate = 1 / a$rate, lower.tail = FALSE),
+    logd = \(x, a) {
+      xp <- ifelse(x > 0, x, 1)
+      ifelse(x > 0, stats::dgamma(1 / xp, shape = a$shape, rate = 1 / a$rate, log = TRUE) - 2 * log(xp), -Inf)
+    },
+    cdf = \(x, a) {
+      xp <- ifelse(x > 0, x, 1)
+      ifelse(x > 0, stats::pgamma(1 / xp, shape = a$shape, rate = 1 / a$rate, lower.tail = FALSE), 0)
+    },
+    cdf_log = \(x, a, lower) {
+      xp <- ifelse(x > 0, x, 1)
+      ifelse(x > 0, stats::pgamma(1 / xp, shape = a$shape, rate = 1 / a$rate, lower.tail = !lower, log.p = TRUE),
+        if (lower) -Inf else 0)
+    },
     rand = \(n, a) 1 / stats::rgamma(n, shape = a$shape, rate = 1 / a$rate),
     support = c(0, Inf),
     center = \(a) (1 / a$rate) / (a$shape + 1)
@@ -590,6 +602,17 @@ initial_values <- function(cm, values, inits) {
 inline_determ <- function(code) {
   stmts <- as.list(code)[-1]
   defs <- list()
+  replace_vars <- function(e, env) {
+    if (is.name(e)) {
+      nm <- as.character(e)
+      return(if (nm %in% names(env)) env[[nm]] else e)
+    }
+    if (!is.call(e)) return(e)
+    for (i in seq_along(e)[-1]) {
+      if (!identical(e[[i]], quote(expr = ))) e[[i]] <- replace_vars(e[[i]], env)
+    }
+    e
+  }
   subst_expr <- function(e) {
     if (is.name(e)) {
       nm <- as.character(e)
@@ -600,12 +623,16 @@ inline_determ <- function(code) {
     if (identical(e[[1]], as.name("[")) && is.name(e[[2]]) && !is.null(defs[[as.character(e[[2]])]])) {
       d <- defs[[as.character(e[[2]])]]
       args <- lapply(as.list(e)[-(1:2)], subst_expr)
+      if (any(vapply(args, \(a) identical(a, quote(expr = )), logical(1)))) {
+        stop(sprintf("jaba.cond: empty slice on deterministic declaration `%s` is not supported", as.character(e[[2]])),
+          call. = FALSE)
+      }
       if (length(args) != length(d$idx)) {
         stop(sprintf("jaba.cond: `%s` is a deterministic declaration read with a different number of indices",
           as.character(e[[2]])), call. = FALSE)
       }
       env <- stats::setNames(args, d$idx)
-      return(do.call(substitute, list(d$rhs, env)))
+      return(replace_vars(d$rhs, env))
     }
     for (i in seq_along(e)[-1]) {
       if (!identical(e[[i]], quote(expr = ))) e[[i]] <- subst_expr(e[[i]])
@@ -616,9 +643,14 @@ inline_determ <- function(code) {
   for (st in stmts) {
     body <- st
     loops <- character()
-    while (is.call(body) && identical(body[[1]], as.name("for"))) {
-      loops <- c(loops, as.character(body[[2]]))
-      body <- body[[4]]
+    repeat {
+      while (is.call(body) && identical(body[[1]], as.name("{")) && length(body) == 2) body <- body[[2]]
+      if (is.call(body) && identical(body[[1]], as.name("for"))) {
+        loops <- c(loops, as.character(body[[2]]))
+        body <- body[[4]]
+      } else {
+        break
+      }
     }
     if (is.call(body) && identical(body[[1]], as.name("<-"))) {
       lhs <- body[[2]]
@@ -710,6 +742,8 @@ switch_links <- function(code, data_names) {
       return(st)
     }
     if (length(setdiff(all.vars(w), c(data_names, discrete, loops))) > 0) return(st)
+    # 切換權重至少要讀到一個離散變數或 0/1 資料變數（常數權重 0.3 * ilogit(a) + (1 - 0.3) * ilogit(b) 不改寫）
+    if (length(intersect(all.vars(w), c(data_names, discrete))) == 0) return(st)
     dist$prob <- call(t1$link, call("+", call("*", w, a), call("*", call("-", 1, w), b)))
     st[[3]] <- dist
     lhs <- st[[2]]
@@ -731,7 +765,8 @@ check_switches <- function(cm) {
     for (k in disc) {
       d <- cm$ir$decls[[k]]
       x <- v[[d$target]]
-      x[] <- if (d$dist == "dbern") stats::rbinom(length(x), 1, 0.5) else sample.int(max(2, max(x)), length(x), TRUE)
+      n_lv <- if (d$dist == "dbern") 2L else ncol(cat_prob_matrix(cm, k, cm$values))
+      x[] <- if (d$dist == "dbern") stats::rbinom(length(x), 1, 0.5) else sample.int(max(2L, n_lv), length(x), TRUE)
       v[[d$target]] <- x
     }
     states[[length(states) + 1]] <- v
@@ -821,21 +856,52 @@ free_mask <- function(cm, v, n) {
   is.na(as.vector(fx))
 }
 
-# ordered()：沿 axis 嚴格遞增。起始值不遞增時（例如全是 0）改成 -1 到 1 的等差
+# ordered()：沿 axis 嚴格遞增。支援 1D 向量、有界（正值）先驗與 fix() 錨點
 start_ordered <- function(cm, values, inits) {
   for (v in names(cm$ordered)) {
     if (!is.null(inits[[v]])) next
     x <- values[[v]]
-    dims <- dim(x) %||% length(x)
-    axis <- cm$ordered[[v]]$axis %||% length(dims)
-    arr <- array(x, dims)
-    L <- dims[axis]
-    ok <- all(apply(arr, setdiff(seq_along(dims), axis), \(s) all(diff(s) > 0)))
-    if (!ok) {
-      grid <- seq(-1, 1, length.out = L)
-      arr <- aperm(array(grid, c(L, dims[-axis])), order(c(axis, setdiff(seq_along(dims), axis))))
-      values[[v]][] <- as.vector(arr)
+    ord <- cm$ordered[[v]]
+    k <- defining_decl(cm, v)
+    s <- block_support(cm, k)
+    fx <- cm$fixed[[v]]
+    slices <- split(seq_along(x), ord$slice)
+    for (idx in slices) {
+      sv <- x[idx]
+      in_sup <- all(sv > s[1] & sv < s[2])
+      if (in_sup && (length(sv) <= 1 || all(diff(sv) > 0))) next
+      L <- length(sv)
+      fslice <- if (is.null(fx)) rep(NA_real_, L) else as.vector(fx)[idx]
+      base_grid <- if (is.finite(s[1]) && is.finite(s[2])) {
+        s[1] + (s[2] - s[1]) * seq_len(L) / (L + 1)
+      } else if (is.finite(s[1])) {
+        s[1] + seq(0.5, by = 0.5, length.out = L)
+      } else if (is.finite(s[2])) {
+        s[2] - rev(seq(0.5, by = 0.5, length.out = L))
+      } else {
+        seq(-1, 1, length.out = L)
+      }
+      anch <- which(!is.na(fslice))
+      if (length(anch) == 1) {
+        pos <- anch[1]
+        step <- 0.5
+        cand <- fslice[pos] + (seq_len(L) - pos) * step
+        if (all(cand > s[1] & cand < s[2])) base_grid <- cand
+      } else if (length(anch) > 1) {
+        base_grid[anch] <- fslice[anch]
+        if (anch[1] > 1) base_grid[seq_len(anch[1] - 1)] <- fslice[anch[1]] - rev(seq_len(anch[1] - 1)) * 0.5
+        if (anch[length(anch)] < L) {
+          tail_n <- L - anch[length(anch)]
+          base_grid[(anch[length(anch)] + 1):L] <- fslice[anch[length(anch)]] + seq_len(tail_n) * 0.5
+        }
+        for (m in seq_len(length(anch) - 1)) {
+          i1 <- anch[m]; i2 <- anch[m + 1]
+          if (i2 > i1 + 1) base_grid[(i1 + 1):(i2 - 1)] <- seq(fslice[i1], fslice[i2], length.out = i2 - i1 + 1)[-c(1, i2 - i1 + 1)]
+        }
+      }
+      x[idx] <- base_grid
     }
+    values[[v]] <- x
   }
   values
 }
@@ -869,6 +935,9 @@ order_pairs <- function(x, ord) {
 # log(F(upper) - F(lower))，在兩尾都不會下溢：區間在中位數以上時改用上尾 1 - F 相減
 # （cdf 支援 lower.tail／log.p 時用，否則退回直接相減）
 log_trunc_mass <- function(entry, b, args) {
+  if (is.null(entry$cdf) && is.null(entry$cdf_log)) {
+    stop("jaba.cond: truncation (lower / upper) is not supported for custom distributions without a CDF", call. = FALSE)
+  }
   direct <- function() log(entry$cdf(b$upper, args) - entry$cdf(b$lower, args))
   if (is.null(entry$cdf_log)) return(direct())
   lu <- entry$cdf_log(b$upper, args, TRUE)
@@ -932,11 +1001,16 @@ cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, I
   pick <- function(a) {
     miss <- setdiff(args, names(a))
     if (length(miss) > 0) stop(sprintf("jaba.cond: %s() needs the argument %s", name, miss[1]), call. = FALSE)
-    unname(a[args])
+    a[args]
+  }
+  call_with_args <- function(fn, first, a) {
+    pa <- pick(a)
+    if (!all(args %in% names(formals(fn)))) pa <- unname(pa)
+    do.call(fn, c(first, pa))
   }
   entry <- list(
     logd = function(x, a) {
-      out <- do.call(logd, c(list(x), pick(a)))
+      out <- call_with_args(logd, list(x), a)
       if (length(out) != length(x)) {
         stop(sprintf("jaba.cond: the log density of %s() returned %d values for %d rows", name, length(out), length(x)), call. = FALSE)
       }
@@ -944,10 +1018,10 @@ cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, I
     },
     rand = function(n, a) {
       if (is.null(rand)) stop(sprintf("jaba.cond: %s() was registered without `rand`, so it cannot be simulated", name), call. = FALSE)
-      do.call(rand, c(list(n), pick(a)))
+      call_with_args(rand, list(n), a)
     },
     support = support,
-    center = if (!is.null(center)) function(a) do.call(center, pick(a)) else if (is.null(rand)) function(a) {
+    center = if (!is.null(center)) function(a) call_with_args(center, list(), a) else if (is.null(rand)) function(a) {
       if (all(is.finite(support))) mean(support) else if (is.finite(support[1])) support[1] + 1 else if (is.finite(support[2])) support[2] - 1 else 0
     }
   )
@@ -956,4 +1030,13 @@ cond_distribution <- function(name, args, logd, rand = NULL, support = c(-Inf, I
   known[[name]] <- args
   options(jaba.ir.custom_dists = known)
   invisible(name)
+}
+
+# 每一列的 log-sum-exp（整列皆為 -Inf 時回傳 -Inf 而非 NaN）
+row_logsumexp <- function(M) {
+  top <- apply(M, 1, max)
+  ok <- is.finite(top)
+  out <- rep(-Inf, nrow(M))
+  if (any(ok)) out[ok] <- top[ok] + log(rowSums(exp(M[ok, , drop = FALSE] - top[ok])))
+  out
 }

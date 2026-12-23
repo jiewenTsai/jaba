@@ -33,11 +33,13 @@ mh_groups <- function(cm, plan) {
       e <- which(rep_len(b$free %||% TRUE, b$n_elem))
       data.frame(var = i, elem = e, unit = g$unit[[i]][e])
     }))
+    if (nrow(tab) == 0) return(NULL)
     tab$pos <- stats::ave(tab$unit, tab$unit, FUN = seq_along)
     g$tab <- tab
     g$D <- max(tab$pos)
     g
   })
+  groups <- Filter(Negate(is.null), groups)
   names(groups) <- vapply(groups, \(g) paste(g$vars, collapse = "+"), character(1))
   # Hessian 要 D^2 / 2 次求值，單位太大時留給隨機漫步
   Filter(\(g) g$D <= 12, groups)
@@ -51,7 +53,8 @@ newton_learn <- function(cm, state, it, n_burn) {
   for (i in seq_along(state$groups)) {
     g <- state$groups[[i]]
     if (it == n_burn) {
-      if (!is.null(g$L) && stats::median(g$acc / g$tries) < 0.3) g$L <- NULL
+      active <- tabulate(g$tab$unit, g$n_unit) > 0
+      if (!is.null(g$L) && isTRUE(g$tries > 0) && stats::median(g$acc[active] / g$tries) < 0.3) g$L <- NULL
     } else if (it >= start && (it - start) %% every == 0) {
       u <- group_free(g, state$values)
       g$P <- utils::tail(c(g$P, list(group_curvature(cm, g, state$values, u))), 8)
@@ -259,8 +262,16 @@ newton_step <- function(cm, g, state) {
   for (i in seq_len(g$D)) for (k in i:g$D) r[, i] <- r[, i] + L[, k, i] * back[, k]
   have <- matrix(0, g$n_unit, g$D)
   have[at] <- 1
+  active <- rowSums(have) > 0
+  vals_new <- group_set(g, state$values, u_new)
+  bad_open <- logical(g$n_unit)
+  for (ii in seq_along(g$vars)) {
+    rr <- g$tab$var == ii
+    bad_ii <- !in_open_support(vals_new[[g$vars[ii]]][g$tab$elem[rr]], g$blocks[[ii]]$support)
+    if (any(bad_ii)) bad_open[g$tab$unit[rr][bad_ii]] <- TRUE
+  }
   log_ratio <- new$f - cur$f - rowSums(r^2 * have) / 2 + rowSums(e^2) / 2
-  accept <- log(stats::runif(g$n_unit)) < log_ratio
+  accept <- active & !bad_open & is.finite(new$f) & (log(stats::runif(g$n_unit)) < log_ratio)
   accept[is.na(accept)] <- FALSE
   take <- accept[g$tab$unit]
   u[take] <- u_new[take]
@@ -422,19 +433,35 @@ move_logtarget <- function(cm, plan, move, values, delta) {
   new <- apply_move(move, values, delta)
   out <- if (move$type == "scale") move$n_scaled * delta else 0
   for (k in move$priors) out <- out + sum(decl_loglik(cm, k, new))
-  for (v in names(move$coef)) if (!is.null(cm$ordered[[v]])) out <- out + sum(order_penalty(cm, plan[[v]], new[[v]]))
+  for (v in c(move$t, names(move$coef))) if (!is.null(cm$ordered[[v]])) out <- out + sum(order_penalty(cm, plan[[v]], new[[v]]))
   out
 }
 
 # 平移與剪切時，動到的變數的先驗都是沒有截斷的常態，沿軌道的目標就是二次式。
-# 有次序限制的變數要整段一起平移（大幅移動也不違反次序）才算
+# 有次序限制的變數要整段一起平移（大幅移動也不違反次序）才算，並數值檢查三點真在二次曲線上
 is_quadratic <- function(cm, plan, move) {
   if (move$type == "scale") return(FALSE)
   normal <- vapply(move$priors, \(k) cm$ir$decls[[k]]$dist == "dnorm" && !cm$ir$decls[[k]]$truncated, logical(1))
   if (!all(normal)) return(FALSE)
-  values <- sorted_jitter(cm)
-  all(vapply(intersect(names(move$coef), names(cm$ordered)), \(v) all(vapply(c(-50, 50), \(d)
-    all(order_penalty(cm, plan[[v]], apply_move(move, values, d)[[v]]) == 0), logical(1))), logical(1)))
+  for (s in 1:2) {
+    values <- sorted_jitter(cm)
+    ord_vars <- intersect(c(move$t, names(move$coef)), names(cm$ordered))
+    if (!all(vapply(ord_vars, \(v) all(vapply(c(-50, 50), \(d)
+      all(order_penalty(cm, plan[[v]], apply_move(move, values, d)[[v]]) == 0), logical(1))), logical(1)))) {
+      return(FALSE)
+    }
+    f <- vapply(c(-1, 0, 1), \(d) move_logtarget(cm, plan, move, values, d), numeric(1))
+    if (!all(is.finite(f))) return(FALSE)
+    a0 <- f[2]
+    a1 <- (f[3] - f[1]) / 2
+    a2 <- (f[3] - 2 * f[2] + f[1]) / 2
+    for (d in c(-2.3, 1.7, 13.5)) {
+      fd <- move_logtarget(cm, plan, move, values, d)
+      pred <- a0 + a1 * d + a2 * d^2
+      if (!is.finite(fd) || abs(fd - pred) > 1e-7 * (1 + abs(a0) + abs(pred))) return(FALSE)
+    }
+  }
+  TRUE
 }
 
 # 平移 theta 時，把它的先驗平均讀到的參數（各群的平均）一起帶走。用 fix() 固定的元素不動。
@@ -518,12 +545,30 @@ group_spread <- function(cm, g, values, n_points = 4) {
   }, numeric(1)))
 }
 
-# 群移動：沿軌道的目標減掉完整對數聯合密度（縮放先扣 Jacobian）是常數
+# 群移動：沿軌道的目標減掉完整對數聯合密度（縮放先扣 Jacobian）是常數；並檢查二次式與縮放 Jacobian
 move_spread <- function(cm, plan, move, values, n_points = 6) {
   d <- c(0, stats::rnorm(n_points, 0, 0.1))
   diffs <- vapply(d, \(x) move_logtarget(cm, plan, move, values, x) -
     (if (move$type == "scale") move$n_scaled * x else 0) - full_logjoint(cm, apply_move(move, values, x)), numeric(1))
-  diff(range(diffs))
+  err <- diff(range(diffs))
+  if (move$type == "scale") {
+    # 檢查 n_scaled 等於自由元素對數體積的變化率
+    moved <- c(move$t, names(move$coef))
+    vol <- function(vals) {
+      sum(vapply(moved, \(v) {
+        fr <- rep_len(plan[[v]]$free %||% TRUE, plan[[v]]$n_elem)
+        sum(log(abs(vals[[v]][fr])))
+      }, numeric(1)))
+    }
+    err <- max(err, abs((vol(apply_move(move, values, 0.1)) - vol(values)) / 0.1 - move$n_scaled))
+  }
+  if (isTRUE(move$quadratic)) {
+    f <- vapply(c(-1, 0, 1), \(x) move_logtarget(cm, plan, move, values, x), numeric(1))
+    quad_err <- max(vapply(d, \(x) abs(move_logtarget(cm, plan, move, values, x) -
+      (f[2] + (f[3] - f[1]) / 2 * x + (f[3] - 2 * f[2] + f[1]) / 2 * x^2)), numeric(1)))
+    err <- max(err, quad_err)
+  }
+  err
 }
 
 #' Checks of the MH groups and group moves against the full joint density
@@ -567,7 +612,7 @@ sorted_jitter <- function(cm) {
 
 link_setup <- function(cm, plan, moves, max_dirs = 3) {
   for (m in moves) {
-    if (is.null(m$mask) || length(m$mask) != 1) next
+    if (is.null(m$mask) || length(m$mask) != 1 || !is.null(cm$ordered[[m$t]])) next
     v <- names(m$mask)
     t <- plan[[m$t]]
     G <- length(cm$values[[v]])
@@ -604,22 +649,26 @@ link_directions <- function(cm, l, values, h = 1e-2) {
   W <- sweep(I, 2, pmax(colSums(I), 1e-10), "/")
   Q <- diag(rowSums(I), l$G) - I %*% t(W)
   Q <- (Q + t(Q)) / 2
-  sd <- decl_args(cm, cm_prior_decl(cm, l$move$t), values)$sd
-  M <- pmax(sum_by(rep_len(1 / sd^2, length(l$group)), l$group, l$G), 1e-8)
+  kp <- cm_prior_decl(cm, l$move$t)
+  sd_elem <- rep(NA_real_, length(l$group))
+  sd_elem[cm$elem_of_row[[kp]]] <- decl_args(cm, kp, values)$sd
+  M <- pmax(sum_by(1 / sd_elem^2, l$group, l$G), 1e-8)
   e <- eigen(Q / sqrt(outer(M, M)), symmetric = TRUE)
   # 最小的那個是整體平移，已經有自己的移動。比值大於 1 的方向 Gibbs 自己就走得動
   use <- utils::head(rev(seq_len(l$G))[-1], l$max_dirs)
   use <- use[e$values[use] < 1]
   fixed <- which(l$move$mask[[l$mean]] == 0)
-  lapply(use, \(j) {
+  Filter(Negate(is.null), lapply(use, \(j) {
     x <- e$vectors[, j] / sqrt(M)
     if (length(fixed) == 1) x <- x - x[fixed]
-    x <- x / max(abs(x))
+    mx <- max(abs(x))
+    if (!is.finite(mx) || mx < 1e-12) return(NULL)
+    x <- x / mx
     w <- as.vector(crossprod(W, x))
     # 題目元素的方向：整體平移的係數乘上該題的加權位移
     k <- l$move$coef[[l$items]]
     list(x = x, w = w[l$unit], coef = k, step = 1 / sqrt(max(sum((x * (Q %*% x))), 1)), acc = 0, tries = 0, n = 0)
-  })
+  }))
 }
 
 cm_prior_decl <- function(cm, v) which(vapply(cm$ir$decls, \(d) d$type == "stoch" && d$target == v, logical(1)))[1]
