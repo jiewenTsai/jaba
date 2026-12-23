@@ -137,10 +137,11 @@ test_that("3-backend ML parity holds across jaba.cond, jaba, and jaba.torch on j
   })
   f_cond <- cond_ecm(cond_model(m, dat), prior = "ml", n_nodes = 21)
   f_rtmb <- jaba::jaba(m, data = dat, method = "ml", silent = TRUE)
-  f_torch <- jaba.torch::jaba_ml(m, data = dat)
+  # jaba.torch 的 ML 入口是 jaba_fit(method = "mml")，回傳 lumos_fit，估計值在 $par（torch tensor）
+  f_torch <- jaba.torch::jaba_fit(m, data = dat, method = "mml", se = FALSE, checks = FALSE)
   b_cond <- as.numeric(f_cond$values$b)
   b_rtmb <- as.numeric(jaba::jaba_values(f_rtmb)$b)
-  b_torch <- as.numeric(jaba.torch::jaba_values(f_torch)$b)
+  b_torch <- as.numeric(f_torch$par$b$cpu())
   expect_lt(max(abs(b_cond - b_rtmb)), 5e-4)
   expect_lt(max(abs(b_cond - b_torch)), 5e-4)
 })
