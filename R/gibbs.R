@@ -157,6 +157,21 @@
 #'   [jaba-methods]. With `chains` above 1 also `chain` and `n_chains`;
 #'   `values`, `accept` and the other fields are those of the first chain,
 #'   except `eap` and `psd` (`collapse = TRUE`), which pool the chains.
+#' @examples
+#' # A Rasch model with an estimated SD of theta: 100 persons, 5 items
+#' set.seed(1)
+#' d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+#' d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+#' m <- jaba.ir::jaba_model({
+#'   b ~ normal(0, 2, dim = J)
+#'   sigma ~ half_normal(2)
+#'   theta ~ normal(0, sigma, dim = N) |> quadrature()
+#'   y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+#' })
+#' cm <- cond_model(m, d)
+#' # set.seed() before it makes the draws reproducible
+#' draws <- cond_gibbs(cm, n_iter = 1000, n_burn = 500, monitor = c("b", "sigma"))
+#' summary(draws)
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),
@@ -419,13 +434,13 @@ child_gamma_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
   if (is.null(child$elem)) stop("jaba: precision/variance block does not support multi-element rows", call. = FALSE)
   fam <- cm$families[[child$decl]]
-  rows <- !is.na(child$elem)
-  w <- rep_len(weight, length(rows))[rows]
-  resp <- decl_target(cm, child$decl, values)[rows]
+  rows <- used_rows(child$elem)
+  w <- pick(rep_len(weight, length(child$elem)), rows)
+  resp <- pick(decl_target(cm, child$decl, values), rows)
   if (fam$log_response) resp <- log(resp)
-  r <- resp - eval_decl(cm, child$decl, fam$eta, values)[rows]
+  r <- resp - pick(eval_decl(cm, child$decl, fam$eta, values), rows)
   c1 <- precision_coef(cm, b$var, child, values)
-  e <- child$elem[rows]
+  e <- pick(child$elem, rows)
   list(shape = sum_by(w / 2, e, b$n_elem), rate = sum_by(w * c1 * r^2 / 2, e, b$n_elem))
 }
 
@@ -479,19 +494,20 @@ augmented_decls <- function(plan) {
 
 augment <- function(cm, plan, values) {
   decls <- augmented_decls(plan)
+  # 先去掉 C++ 給的 n × 1 維度，之後每個常態區塊的 as.vector() 就不必複製
   out <- lapply(decls, \(k) {
     fam <- cm$families[[k]]
     eta <- eval_decl(cm, k, fam$eta, values)
     stream <- identical(getOption("jaba.rng"), "stream")
     if (fam$type == "logit") {
-      size <- rep_len(eval_decl(cm, k, fam$size, values), length(eta))
-      if (stream) return(.draw_aug_stream(0L, dbl(size), eta, stream_seed(), stream_seed()))
-      return(.draw_pg(size, eta))
+      size <- eval_decl_short(cm, k, fam$size, values)
+      if (stream) return(as.vector(.draw_aug_stream(0L, dbl(size), eta, stream_seed(), stream_seed())))
+      return(as.vector(.draw_pg(size, eta)))
     }
     y <- decl_target(cm, k, values)
     if (fam$type == "ald") return(ald_draw_v(y - eta, ald_terms(cm, k, values)))
-    if (stream) return(.draw_aug_stream(1L, dbl(y), eta, stream_seed(), stream_seed()))
-    .draw_probit_z(y, eta)
+    if (stream) return(as.vector(.draw_aug_stream(1L, dbl(y), eta, stream_seed(), stream_seed())))
+    as.vector(.draw_probit_z(y, eta))
   })
   stats::setNames(out, as.character(decls))
 }
@@ -547,7 +563,7 @@ child_normal_part <- function(cm, b, child, values, aug_k, weight = 1) {
   } else {
     kind <- 2L
     if (fam$log_response) y <- log(y)
-    a1 <- fixed(eval_decl(cm, k, fam$scale, values)^2)
+    a1 <- fixed(eval_decl_short(cm, k, fam$scale, values)^2)
   }
   .normal_part(kind, row_arg(cm, k, fam$eta, v0), row_arg(cm, k, fam$eta, v1), a1, v0, v1, dbl(y), aug_k,
     dbl(if (length(weight) == 1) weight else rep_len(weight, n)), as.integer(child$elem), as.integer(b$n_elem))

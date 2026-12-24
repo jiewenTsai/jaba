@@ -201,4 +201,19 @@ built-in \code{"gibbs"} rules is what this function does already: it is run as
 \code{cond_gibbs(cm, ...)}, with all settings. Rules with a summed-out node
 (\code{"marginal"}) are always run as the written program.
 }
-
+\examples{
+# A Rasch model with an estimated SD of theta: 100 persons, 5 items
+set.seed(1)
+d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+m <- jaba.ir::jaba_model({
+  b ~ normal(0, 2, dim = J)
+  sigma ~ half_normal(2)
+  theta ~ normal(0, sigma, dim = N) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+})
+cm <- cond_model(m, d)
+# set.seed() before it makes the draws reproducible
+draws <- cond_gibbs(cm, n_iter = 1000, n_burn = 500, monitor = c("b", "sigma"))
+summary(draws)
+}

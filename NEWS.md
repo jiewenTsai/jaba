@@ -15,7 +15,13 @@
   labels: R-hat 1.002 from one chain, 8.974 from two.
 - `cond_ecm()` warns when a mixture ends with identical classes (every unit has the same class probabilities).
   That is the symmetric point where ECM stops when it starts from equal classes; it used to be reported as
-  converged with no message. `print()` says so too.
+  converged with no message. `print()` says so too. When only some of the classes coincide (two of three, say) it
+  names them. Classes that the model cannot tell apart by design are not reported.
+- A Gibbs sweep is faster with the same draws, bit for bit. One thread, time per sweep: 2PL with 200 persons and 10
+  items 1.75 times faster, 2000 persons and 20 items 1.18 times, a normal hierarchy 1.62 times, a 2-class LCA 1.66
+  times. The group moves evaluate the arguments of the priors once per move, and rewritten expressions are kept.
+- Printing a `cond_model()` object shows its variables and graph; it used to print the whole list with the data.
+- `?cond_model`, `?cond_ecm` and `?cond_gibbs` have examples.
 - The help pages are now rendered from markdown (`code` and links were shown as typed before).
 - The package is renamed from jaba.cond to jaba. Load it with `library(jaba)`. The functions and the classes
   keep their names (`cond_model()`, `cond_gibbs()`, `cond_ecm()`, class `jaba_cond`). Messages start with

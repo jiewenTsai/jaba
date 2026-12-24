@@ -34,3 +34,18 @@ IR and records, for every stochastic declaration, how its likelihood
 depends on a linear predictor (its family). \code{\link[=cond_plan]{cond_plan()}} then reads this
 object to decide how each block is updated.
 }
+\examples{
+# A Rasch model with an estimated SD of theta: 100 persons, 5 items
+set.seed(1)
+d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+m <- jaba.ir::jaba_model({
+  b ~ normal(0, 2, dim = J)
+  sigma ~ half_normal(2)
+  theta ~ normal(0, sigma, dim = N) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+})
+cm <- cond_model(m, d)
+cm
+cond_plan(cm)                       # the update of each block
+}

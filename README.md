@@ -561,14 +561,21 @@ Time and memory benchmark: `bench/run.sh <library path> <output tsv>` runs one R
 
 ## Verified results
 
-The numbers below were measured on a cloud machine with R 4.6.2, except where another machine is named.
+`bench/readme_numbers.R` prints these numbers. They were measured with 0.10.0 on an Apple M4 (R 4.5.3, 10 threads), and the seconds are the median of three runs. The models and the simulated data are those of `tests/testthat/helper-models.R`.
 
-- 2PL (N = 200, J = 8): all three blocks are planned as normal, and 1500 sweeps take 3.1 s.
-- Probit with a lognormal prior: `a` goes to MH automatically, with an acceptance rate of 0.43.
-- 2PL by marginal ML with SQUAREM (local machine, R 4.5.3, `sim_2pl(N = 500, J = 10, seed = 1)`, 41 nodes, tol = 1e-8): plain ECM takes 181 iterations and 9.9 s. SQUAREM takes 25 iterations, 49 ECM steps and 3.0 s, with 18 extrapolations accepted. The two objectives differ by 9e-8. The largest gradient is 1.6e-4 with SQUAREM (1.3e-3 with plain ECM).
-- 2PL by marginal ML (cloud, N = 500, J = 10, 41 nodes, no SQUAREM): converged in 250 iterations and 42 s. The smallest change of the objective per iteration is 9.8e-10 (it never goes down), and the largest gradient is 7.0e-4. `optim()` started at the ECM solution climbs only 1.2e-8 further, and the parameters differ by at most 4.8e-5.
-- LCA (`sim_lca()`, N = 200, J = 6, K = 2, ML): SQUAREM converges in 9 iterations and 17 steps and agrees with a hand-written EM. The largest gradient is 9.7e-8, and `optim()` climbs 1.1e-13 further. The ML of the normal mixture (N = 300) agrees with a hand-written EM to the 7th decimal. Largest Geweke |z|: LCA 2.11, normal mixture 2.28, binary attributes 1.60.
-- Two-factor CFA (`sim_cfa()`, N = 300, J = 6, factor correlation 0.5): 600 Gibbs sweeps take 3.4 s, the standardized loadings are 0.75 to 1.30 (true values 0.8 to 1.2), and the factor correlation is 0.44. ECM on the product grid for a two-dimensional 2PL (81 nodes) converges in 8.3 s, and `optim()` climbs 9.4e-9 further. The CFA with fixed marker items and adaptive quadrature (5 points per dimension) converges in 4.4 s with a marginal log-likelihood of −2398.621, equal to lavaan's, and the loadings, residual variances and Phi agree to the third decimal (the example in [CFA and multidimensional theta](#cfa-and-multidimensional-theta)). The growth curve by ECM agrees with lavaan's `growth()` (−1013.090). The SEM with joint integration takes 3.7 s and agrees with lavaan's `sem()` (−2270.720, beta 0.549). The Rasch model with an estimated sigma agrees with `lme4::glmer(nAGQ = 21)` (−1381.351); the block below repeats this comparison. Largest Geweke |z|: CFA 2.99, Wishart with logit 2.10.
+| Model and data | Fit | Seconds | Check |
+|---|---|---|---|
+| 2PL, 200 persons, 8 items | 1500 Gibbs sweeps | 1.33 | |
+| CFA, 300 persons, 6 items, two factors | 600 Gibbs sweeps | 0.59 | |
+| 2PL, 500 persons, 10 items, 41 nodes | ECM, 181 iterations | 0.41 | largest gradient 1.3e-3, `optim()` climbs 8.6e-8 further |
+| the same | SQUAREM, 25 iterations, 49 ECM steps | 0.16 | largest gradient 1.6e-4, `optim()` climbs 1.1e-9 further |
+| Two-dimensional 2PL, 81 nodes | SQUAREM | 0.21 | largest gradient 3.6e-5, `optim()` climbs 2.8e-10 further |
+| LCA, 200 persons, 6 items, 2 classes | SQUAREM, 8 iterations, 15 steps | 0.02 | `p` within 3.6e-9 of an EM written by hand |
+| CFA by ML, one marker item per factor | adaptive quadrature, 5 points per dimension | 0.41 | log-likelihood −2398.6213, the same as lavaan's |
+| Growth curve, 200 persons, 4 occasions | the same | 0.23 | −1013.0896, the same as lavaan's |
+| SEM, 300 persons, 6 items | joint integration of both factors | 0.58 | −2270.7202 and beta 0.5492, the same as lavaan's |
+
+The samplers are tested against their priors with `cond_geweke()` (set `JABA_COND_LONG=true` to run those tests). The Rasch model with an estimated SD of `theta` agrees with `lme4::glmer(nAGQ = 21)`:
 
 ```r
 set.seed(3)
@@ -609,7 +616,7 @@ The tests are in `tests/testthat/`, 40 files in all.
 The first four items were tested again in 0.10.0. The others were written for earlier versions and were not tested again one by one for this version.
 
 - A variable can be defined by one declaration only. A second definition is rejected when `cond_model()` translates the model (`jaba_model: defined more than once`).
-- ECM for a mixture model needs asymmetric starting values from you (for two classes, one high and one low `p`, for example). Symmetric starting values stop at the point where the classes are identical (2-class LCA, 150 persons, 6 items: the mean of `p` is 0.49 in both classes, and `converged` is `TRUE`). `cond_ecm()` then warns, but it does not choose other starting values itself. Gibbs has the label switching problem, and nothing is done about it at present.
+- ECM for a mixture model needs asymmetric starting values from you (for two classes, one high and one low `p`, for example). Symmetric starting values stop at the point where the classes are identical (2-class LCA, 150 persons, 6 items: the mean of `p` is 0.49 in both classes, and `converged` is `TRUE`). `cond_ecm()` then warns, and it names the classes when only some of them coincide, but it does not choose other starting values itself. Gibbs has the label switching problem, and nothing is done about it at present.
 - The chains of `cond_gibbs(chains = )` run one after another, not in parallel. You have to give the starting values. The package does not spread the chains out by itself.
 - A model that is not identified is not stopped when it is fitted. `cond_se()` marks the elements that are not identified as `NA`, and you have to look at them.
 - The default grid is a product grid, so in high dimension the number of nodes is the number of points per dimension to the power D. (`n_nodes = "stroud7"` gives a smaller grid for a 3- to 6-dimensional `multi_normal()` variable. It is coarse without adaptation and is not the default. Bifactor models are reduced in dimension automatically.) Without integration ECM finds the joint posterior mode, and the Phi of a CFA shrinks towards 0 (diagonal about 0.03 with N = 100). This is the degeneracy of the joint mode of a hierarchical model, not marginal ML, so mark the factors with `quadrature()` to estimate Phi.

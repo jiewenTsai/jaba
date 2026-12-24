@@ -21,6 +21,20 @@
 #'   its hyperparameters are not estimated. Fix one item parameter with
 #'   `fix()`: the conditional likelihood only sets the differences.
 #' @return An object of class `jaba_cond`.
+#' @examples
+#' # A Rasch model with an estimated SD of theta: 100 persons, 5 items
+#' set.seed(1)
+#' d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+#' d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+#' m <- jaba.ir::jaba_model({
+#'   b ~ normal(0, 2, dim = J)
+#'   sigma ~ half_normal(2)
+#'   theta ~ normal(0, sigma, dim = N) |> quadrature()
+#'   y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+#' })
+#' cm <- cond_model(m, d)
+#' cm
+#' cond_plan(cm)                       # the update of each block
 #' @export
 cond_model <- function(model, data, inits = list(), strict = TRUE, cml = NULL) {
   keep_seed(cond_model_impl(model, data, inits, strict, cml))
@@ -199,9 +213,15 @@ decl_topo_order <- function(ir) {
 
 # 宣告 k 的一個式子在所有列上的值（索引欄一次帶入，向量化）
 eval_decl <- function(cm, k, expr, values) {
+  out <- eval_decl_short(cm, k, expr, values)
+  if (length(out) == 1) rep(out, cm$ir$decls[[k]]$n_rows) else out
+}
+
+# 同 eval_decl()，但各列相同時只給一個數（sqrt(s2)），接著的運算靠 R 的循環規則
+eval_decl_short <- function(cm, k, expr, values) {
   d <- cm$ir$decls[[k]]
   out <- as.numeric(eval_rows(cm, k, expr, values, vector_eval(cm, k, expr)))
-  if (length(out) == 1) out <- rep(out, d$n_rows)
+  if (length(out) == 1) return(out)
   if (length(out) != d$n_rows) {
     stop(sprintf("jaba: `%s` does not evaluate row by row in a vector", deparse1(expr)), call. = FALSE)
   }
@@ -495,6 +515,8 @@ dist_table <- list(
 # 把 [0, 1] 內的機率收進 [eps, 1 - eps]（eps 是 2.2e-16，同 GDINA、mirt 的做法）；超出 [0, 1] 的照舊是錯誤
 clamp_prob <- function(p) {
   eps <- .Machine$double.eps
+  # 幾乎每次都不必收：先用最小與最大值判斷（有 NA 時走下面）
+  if (length(p) > 0L && !anyNA(p) && min(p) >= eps && max(p) <= 1 - eps) return(p)
   low <- !is.na(p) & p >= 0 & p < eps
   high <- !is.na(p) & p <= 1 & p > 1 - eps
   if (any(low)) p[low] <- eps
@@ -835,6 +857,17 @@ build_graph <- function(cm, original_code, determ) {
 #' @return An object of class `jaba_cond_graph`.
 #' @export
 cond_graph <- function(cm) cm$graph
+
+#' @export
+print.jaba_cond <- function(x, ...) {
+  n <- lengths(x$values[x$est_vars])
+  cat(sprintf("jaba model: %d unknown variables (%d elements)\n", length(n), sum(n)))
+  if (length(n) > 0) cat(paste0("  ", names(n), ": ", n, collapse = "\n"), "\n", sep = "")
+  if (!is.null(x$cml)) cat(sprintf("  conditioned out: %s\n", paste(x$cml$excluded, collapse = ", ")))
+  print(x$graph)
+  cat("Not fitted yet: pass it to cond_ecm() or cond_gibbs(); cond_plan() shows the update of each block.\n")
+  invisible(x)
+}
 
 #' @export
 print.jaba_cond_graph <- function(x, ...) {

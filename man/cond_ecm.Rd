@@ -177,4 +177,20 @@ The result is the list the program returns, with \code{code} and \code{rules}.
 An unchanged graph with the built-in rules is what this function does
 already: it is run as \code{cond_ecm(cm, ...)}, with all settings.
 }
-
+\examples{
+# A Rasch model with an estimated SD of theta: 100 persons, 5 items
+set.seed(1)
+d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+m <- jaba.ir::jaba_model({
+  b ~ normal(0, 2, dim = J)
+  sigma ~ half_normal(2)
+  theta ~ normal(0, sigma, dim = N) |> quadrature()
+  y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+})
+cm <- cond_model(m, d)
+fit <- cond_ecm(cm, prior = "ml")
+fit
+coef(fit)
+logLik(fit)
+}
