@@ -72,8 +72,8 @@ test_that("DINA Gibbs recovers the guessing and slipping probabilities", {
 })
 
 test_that("golden g347 (DINA): the ECM objective at the golden ML point equals the golden nll", {
-  dir <- Sys.getenv("JABA_GOLDEN_DIR", "/Users/mini25/Documents/ClaudePlay/jaba.torch/checks/golden")
-  skip_if_not(file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
+  dir <- Sys.getenv("JABA_GOLDEN_DIR")
+  skip_if_not(nzchar(dir) && file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
   g <- readRDS(file.path(dir, "cases", "g347.rds"))
   r <- readRDS(file.path(dir, "ml_ref", "full", "g347.rds"))
   cm <- cond_model(g$args[[1]], g$args$data, strict = FALSE)
@@ -148,8 +148,8 @@ test_that("higher-order DINA ECM (enumerate + quadrature) equals GDINA higher-or
 })
 
 test_that("golden g347: ML flags guess[2] drifting to the boundary, MAP converges fast", {
-  dir <- Sys.getenv("JABA_GOLDEN_DIR", "/Users/mini25/Documents/ClaudePlay/jaba.torch/checks/golden")
-  skip_if_not(file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
+  dir <- Sys.getenv("JABA_GOLDEN_DIR")
+  skip_if_not(nzchar(dir) && file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
   g <- readRDS(file.path(dir, "cases", "g347.rds"))
   cm <- cond_model(g$args[[1]], g$args$data, strict = FALSE)
   fit <- cond_ecm(cm, prior = "ml", tol = 1e-10, init = dina_init(cm), max_iter = 150, newton = FALSE)
@@ -168,8 +168,8 @@ test_that("golden g347: ML flags guess[2] drifting to the boundary, MAP converge
 })
 
 test_that("golden g347: bounded ML jumps guess[2] to its bound and converges", {
-  dir <- Sys.getenv("JABA_GOLDEN_DIR", "/Users/mini25/Documents/ClaudePlay/jaba.torch/checks/golden")
-  skip_if_not(file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
+  dir <- Sys.getenv("JABA_GOLDEN_DIR")
+  skip_if_not(nzchar(dir) && file.exists(file.path(dir, "cases", "g347.rds")), "golden g347 not found (set JABA_GOLDEN_DIR)")
   g <- readRDS(file.path(dir, "cases", "g347.rds"))
   cm <- cond_model(g$args[[1]], g$args$data, strict = FALSE)
   B <- c(-9.21, 9.21)
