@@ -1,6 +1,6 @@
 # 2PL：同一份 jaba_model() 跑 Gibbs、ECM 和三種檢查
 library(jaba.ir)
-library(jaba.cond)
+library(jaba)
 
 set.seed(1)
 n_person <- 300

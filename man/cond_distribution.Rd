@@ -14,27 +14,27 @@ cond_distribution(
 )
 }
 \arguments{
-\item{name}{The name used in the model (letters, digits and `_`).}
+\item{name}{The name used in the model (letters, digits and \verb{_}).}
 
 \item{args}{Names of the arguments, in order.}
 
-\item{logd}{`function(x, ...)` with the arguments in `args`: the log density,
-vectorized over `x` and the arguments. Normalizing terms that involve the
+\item{logd}{\verb{function(x, ...)} with the arguments in \code{args}: the log density,
+vectorized over \code{x} and the arguments. Normalizing terms that involve the
 arguments must be included.}
 
-\item{rand}{`function(n, ...)`: `n` draws. Needed for [cond_simulate()] and
-[cond_geweke()], and for starting values when `center` is not given.}
+\item{rand}{\verb{function(n, ...)}: \code{n} draws. Needed for \code{\link[=cond_simulate]{cond_simulate()}} and
+\code{\link[=cond_geweke]{cond_geweke()}}, and for starting values when \code{center} is not given.}
 
-\item{support}{`c(lower, upper)` of `x`.}
+\item{support}{\code{c(lower, upper)} of \code{x}.}
 
-\item{center}{`function(...)`: a typical value, used as the starting value.}
+\item{center}{\verb{function(...)}: a typical value, used as the starting value.}
 }
 \value{
 The name, invisibly.
 }
 \description{
-After `cond_distribution("gumbel", c("mu", "beta"), logd = ...)` a model can
-say `y ~ gumbel(mu, beta, observed = TRUE)` or `b ~ gumbel(0, 1, dim = J)`.
+After \code{cond_distribution("gumbel", c("mu", "beta"), logd = ...)} a model can
+say \code{y ~ gumbel(mu, beta, observed = TRUE)} or \code{b ~ gumbel(0, 1, dim = J)}.
 The distribution is for one number per row with scalar arguments. Nothing is
 known about its form, so a variable with this prior, and every parameter
 inside its arguments, is updated by Metropolis-Hastings in Gibbs and by a
@@ -42,7 +42,7 @@ numerical Newton step in ECM.
 }
 \details{
 The registration lasts for the R session. It sets the option
-`jaba.ir.custom_dists`, which is how `jaba.ir::jaba_model()` learns the name.
+\code{jaba.ir.custom_dists}, which is how \code{jaba.ir::jaba_model()} learns the name.
 }
 \examples{
 cond_distribution("gumbel", c("mu", "beta"),

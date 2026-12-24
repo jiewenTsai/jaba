@@ -67,7 +67,7 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
     setup <- start$collapse$setup %||% start$setup
     blocks <- cplan[setup$params]
     if (is.null(setup$latent) || isTRUE(setup$has_discrete) || isTRUE(setup$discrete)) {
-      stop("jaba.cond: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
+      stop("jaba: collapse = TRUE needs quadrature() variables (enumerate() variables are not supported)", call. = FALSE)
     }
     setup$stack_cache <- new.env(parent = emptyenv())
     setup$stack_init <- start$values
@@ -107,14 +107,14 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
   }
   if (isTRUE(lap$failed) || (bad && m$n_edge > 0)) {
     # 從這裡出發的鏈會困在奇異點旁邊，結果是錯的，所以不跑
-    stop("jaba.cond: the ECM fit that starts the sampler is not near a mode of the marginal posterior: ",
+    stop("jaba: the ECM fit that starts the sampler is not near a mode of the marginal posterior: ",
       if (isTRUE(lap$failed)) "the curvature there is not finite" else "a parameter is on its bound and no mode was found from there",
       " (as when the scale of a hierarchical prior goes to 0). ",
       if (is.null(init)) "Give starting values with `init`, or use collapse = FALSE" else "Use collapse = FALSE, or try other values for `init`",
       call. = FALSE)
   }
   if (bad) {
-    warning("jaba.cond: the ECM fit that starts the sampler is not at a mode (",
+    warning("jaba: the ECM fit that starts the sampler is not at a mode (",
       if (saddle) "the curvature there is not negative definite" else "the search for the mode did not finish",
       "); the independent proposals may be poor. Give other starting values with `init`", call. = FALSE)
   }
@@ -124,19 +124,19 @@ grid_start <- function(cm, plan, n_nodes = NULL, init = NULL) {
 # 使用者給的起始值：可以只給一部分變數，形狀照模型的，fix() 固定的元素不能改
 grid_init <- function(cm, init) {
   if (!is.list(init) || is.null(names(init)) || !all(names(init) %in% names(cm$values))) {
-    stop("jaba.cond: `init` must be a named list of variables of the model, like `cm$values`", call. = FALSE)
+    stop("jaba: `init` must be a named list of variables of the model, like `cm$values`", call. = FALSE)
   }
   values <- cm$values
   for (v in names(init)) {
     if (!v %in% cm$est_vars) {
       if (!identical(init[[v]], values[[v]])) {
-        stop(sprintf("jaba.cond: `init$%s` cannot change a data variable", v), call. = FALSE)
+        stop(sprintf("jaba: `init$%s` cannot change a data variable", v), call. = FALSE)
       }
       next
     }
     x <- init[[v]]
     if (!is.numeric(x) || length(x) != length(values[[v]]) || !all(is.finite(x))) {
-      stop(sprintf("jaba.cond: `init$%s` must be %d finite numbers", v, length(values[[v]])), call. = FALSE)
+      stop(sprintf("jaba: `init$%s` must be %d finite numbers", v, length(values[[v]])), call. = FALSE)
     }
     attributes(x) <- attributes(values[[v]])
     values[[v]] <- x
@@ -145,9 +145,9 @@ grid_init <- function(cm, init) {
 }
 
 gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL, verbose = FALSE, n_weights = NULL, init = NULL) {
-  if (!is.null(cm$cml)) stop("jaba.cond: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
+  if (!is.null(cm$cml)) stop("jaba: collapse = TRUE is not for conditional likelihood models (they do not depend on the number of persons)", call. = FALSE)
   # 掃描裡的擴充變數用平行亂數流（種子來自 R 的亂數，set.seed() 照樣重現），不看使用者的設定
-  old <- options(jaba.cond.rng = "stream")
+  old <- options(jaba.rng = "stream")
   on.exit(options(old), add = TRUE)
   t0 <- proc.time()[[3]]
   st <- grid_start(cm, plan, n_nodes, init)
@@ -158,10 +158,10 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   t1 <- st$t1
   monitor <- monitor %||% setup$params
   if (!all(monitor %in% setup$params)) {
-    stop("jaba.cond: with collapse = TRUE only the parameters can be monitored; the quadrature variable is summarized in `eap` and `psd`", call. = FALSE)
+    stop("jaba: with collapse = TRUE only the parameters can be monitored; the quadrature variable is summarized in `eap` and `psd`", call. = FALSE)
   }
   t2 <- proc.time()[[3]]
-  if (verbose) message(sprintf("jaba.cond: %d free parameters; ECM %.1f s, curvature %.1f s", m$p, t1 - t0, t2 - t1))
+  if (verbose) message(sprintf("jaba: %d free parameters; ECM %.1f s, curvature %.1f s", m$p, t1 - t0, t2 - t1))
   u <- lap$mode
   cur <- m$lp(u)
   # 提議的中心與尺度。先用眾數的常態近似，預燒前半結束後換成抽樣值自己的平均與共變異數（見迴圈）
@@ -196,7 +196,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
   tune <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0)
   count <- c(rw_tries = 0, rw_hits = 0, indep_tries = 0, indep_hits = 0, da_tries = 0, slice_tries = 0)
   # 座標切片只在沒有掃描的模型做（測試用的開關把掃描關掉時不算）
-  p_slice <- if (is.null(da) && length(m$slice) > 0 && !isTRUE(getOption("jaba.cond.collapse_da") == 0)) 0.1 else 0
+  p_slice <- if (is.null(da) && length(m$slice) > 0 && !isTRUE(getOption("jaba.collapse_da") == 0)) 0.1 else 0
   # 留一部分自由尺度的抽樣值與它們的邊際後驗，給 cond_check_grid() 在較細的格點上重新加權
   keep <- unique(round(seq(1, max(n_iter, 1), length.out = min(n_iter, 200))))
   free_u <- matrix(NA_real_, length(keep), m$p)
@@ -284,7 +284,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     }
   }
   n_moves <- max(n_iter, 1)
-  list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
+  structure(list(draws = draws, accept = count[["indep_hits"]] / max(count[["indep_tries"]], 1),
     accept_rw = count[["rw_hits"]] / max(count[["rw_tries"]], 1), step_rw = rw,
     moves = c(independent = count[["indep_tries"]], random_walk = count[["rw_tries"]], augmentation = count[["da_tries"]],
       slice = count[["slice_tries"]]) / n_moves,
@@ -294,7 +294,7 @@ gibbs_grid <- function(cm, plan, n_iter, n_burn, monitor = NULL, n_nodes = NULL,
     n_nodes = ncol(cur$weights), n_free = m$p, curvature = lap$method, start = start, seconds = c(ecm = t1 - t0, curvature = t2 - t1,
       sampling = proc.time()[[3]] - t2), proposal = proposal,
     grid = list(n_nodes = n_nodes, dims = ncol(setup$nodes), cm = cm, plan = plan, u = free_u, lp = free_lp, index = keep,
-      params = setup$params))
+      params = setup$params)), class = "jaba_cond_gibbs")
 }
 
 # 獨立提議 (1 - share_t) N(center, S) + share_t t_df(center, S) 的對數密度，少一項 -log |R|（兩個成分共有）。S = R'R
@@ -392,7 +392,7 @@ grid_slice <- function(m, u, cur, j, sd) {
 }
 
 grid_da <- function(cm, plan, start, setup, m, cur, lap) {
-  share <- getOption("jaba.cond.collapse_da")
+  share <- getOption("jaba.collapse_da")
   if (isTRUE(share == 0) || isTRUE(m$adaptive)) return(NULL)
   lat <- setup$latent
   if (length(lat) != 1 || !is.null(setup$bifactor) || isTRUE(setup$joint) || is.null(plan[[lat]])) return(NULL)
@@ -468,11 +468,11 @@ grid_da <- function(cm, plan, start, setup, m, cur, lap) {
 #' @export
 cond_check_grid <- function(fit, n_nodes = NULL) {
   g <- fit$grid
-  if (is.null(g) || is.null(fit$start)) stop("jaba.cond: cond_check_grid() needs the result of cond_gibbs(collapse = TRUE)", call. = FALSE)
+  if (is.null(g) || is.null(fit$start)) stop("jaba: cond_check_grid() needs the result of cond_gibbs(collapse = TRUE)", call. = FALSE)
   coarse <- if (is.numeric(g$n_nodes)) g$n_nodes else round(fit$n_nodes^(1 / g$dims))
   if (is.null(n_nodes)) {
     if (!is.numeric(coarse) || abs(coarse^g$dims - fit$n_nodes) > 0.5) {
-      stop("jaba.cond: the grid of this fit is not a regular one; give `n_nodes` for the finer grid", call. = FALSE)
+      stop("jaba: the grid of this fit is not a regular one; give `n_nodes` for the finer grid", call. = FALSE)
     }
     n_nodes <- 2 * coarse + 1
   }
@@ -484,7 +484,7 @@ cond_check_grid <- function(fit, n_nodes = NULL) {
   setup$stack_cache <- new.env(parent = emptyenv())
   setup$stack_init <- fit$start$values
   m <- marginal_frame(ccm, setup, cplan[g$params], fit$start$values)
-  if (m$p != ncol(g$u)) stop("jaba.cond: the finer grid changed the free parameters; cannot compare", call. = FALSE)
+  if (m$p != ncol(g$u)) stop("jaba: the finer grid changed the free parameters; cannot compare", call. = FALSE)
   lp_fine <- vapply(seq_len(nrow(g$u)), \(i) m$lp(g$u[i, ])$value, numeric(1))
   r <- lp_fine - g$lp
   ok <- is.finite(r)

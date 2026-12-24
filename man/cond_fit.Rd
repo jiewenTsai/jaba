@@ -7,38 +7,38 @@
 cond_fit(object, n_iter = NULL, n_burn = NULL, callbacks = list())
 }
 \arguments{
-\item{object}{A `jaba_cond_setup` from [cond_setup()], or rules from
-[cond_rules()]. Rules are run as the program [cond_code()] writes for
-them (plain R, without callbacks); the result also has `code` and
-`rules`. Built-in rules on an unchanged graph that [cond_gibbs()] or
-[cond_ecm()] already implement are run by those functions.}
+\item{object}{A \code{jaba_cond_setup} from \code{\link[=cond_setup]{cond_setup()}}, or rules from
+\code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}}. Rules are run as the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes for
+them (plain R, without callbacks); the result also has \code{code} and
+\code{rules}. Built-in rules on an unchanged graph that \code{\link[=cond_gibbs]{cond_gibbs()}} or
+\code{\link[=cond_ecm]{cond_ecm()}} already implement are run by those functions.}
 
 \item{n_iter}{Gibbs: number of kept sweeps (default 2000). ECM: the
 largest number of iterations (default 1000).}
 
 \item{n_burn}{Gibbs: number of burn-in sweeps (default 1000).}
 
-\item{callbacks}{A callback from [cond_callback()] or a list of them.}
+\item{callbacks}{A callback from \code{\link[=cond_callback]{cond_callback()}} or a list of them.}
 }
 \value{
-What [cond_gibbs()] or [cond_ecm()] returns, with `records` (the
-  values stored by `ctx$log()`) when there are callbacks or own steps.
+What \code{\link[=cond_gibbs]{cond_gibbs()}} or \code{\link[=cond_ecm]{cond_ecm()}} returns, with \code{records} (the
+values stored by \code{ctx$log()}) when there are callbacks or own steps.
 }
 \description{
 The loop is fixed. One iteration is one Gibbs sweep, or one ECM pass (the
 CM steps, then the E step with the objective). Callbacks are called at
-`on_fit_begin`, then in every iteration at `on_iter_begin`, around every
-step at `on_step_begin` and `on_step_end`, at `on_iter_end`, and last at
-`on_fit_end` (where `ctx$fit` holds the result).
+\code{on_fit_begin}, then in every iteration at \code{on_iter_begin}, around every
+step at \code{on_step_begin} and \code{on_step_end}, at \code{on_iter_end}, and last at
+\code{on_fit_end} (where \code{ctx$fit} holds the result).
 }
 \details{
-With `accelerate = TRUE` (the default of [cond_ecm()]) SQUAREM also runs
+With \code{accelerate = TRUE} (the default of \code{\link[=cond_ecm]{cond_ecm()}}) SQUAREM also runs
 passes from extrapolated values, so the objective seen by a callback can
-go down between passes. Use `accelerate = FALSE` in [cond_setup()] to
+go down between passes. Use \code{accelerate = FALSE} in \code{\link[=cond_setup]{cond_setup()}} to
 watch plain ECM. Two things are not passes and are not shown to
-callbacks: the fit on the model with free locations that [cond_ecm()]
-runs first for `prior = "ml"`, and the jump along drifting elements every
-25 iterations (`newton = TRUE`). The check for a saddle point at the end
-(`saddle` in [cond_ecm()]) runs ECM again, so it is left out when there
+callbacks: the fit on the model with free locations that \code{\link[=cond_ecm]{cond_ecm()}}
+runs first for \code{prior = "ml"}, and the jump along drifting elements every
+25 iterations (\code{newton = TRUE}). The check for a saddle point at the end
+(\code{saddle} in \code{\link[=cond_ecm]{cond_ecm()}}) runs ECM again, so it is left out when there
 are steps of your own or callbacks.
 }

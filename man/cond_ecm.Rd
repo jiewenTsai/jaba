@@ -23,39 +23,38 @@ cond_ecm(
 )
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
-\item{prior}{`"map"` keeps the priors of the blocks, `"ml"` drops them
+\item{prior}{\code{"map"} keeps the priors of the blocks, \code{"ml"} drops them
 (truncation bounds are kept).}
 
 \item{n_nodes}{Number of Gauss–Hermite nodes per dimension (default 21 for
-one dimension, 9 for two, 5 for more; a `multi_normal()` variable uses
+one dimension, 9 for two, 5 for more; a \code{multi_normal()} variable uses
 the product grid).}
 
 \item{max_iter}{Maximum number of iterations.}
 
-\item{tol}{Stop when the objective changes by less than `tol`.}
+\item{tol}{Stop when the objective changes by less than \code{tol}.}
 
-\item{init}{Starting values. By default those of the model, improved by [cond_start()] when it applies.}
+\item{init}{Starting values. By default those of the model, improved by \code{\link[=cond_start]{cond_start()}} when it applies.}
 
 \item{accelerate}{Use SQUAREM.}
 
-\item{adaptive}{Adaptive Gauss–Hermite quadrature for a `multi_normal() |>
-quadrature()` variable: each person's grid is centred at the conditional
+\item{adaptive}{Adaptive Gauss–Hermite quadrature for a \code{multi_normal() |> quadrature()} variable: each person's grid is centred at the conditional
 mode with the curvature there, and the fit is rerun until the parameters
-stop moving. `NULL` (default) turns it on when the covariance is estimated.}
+stop moving. \code{NULL} (default) turns it on when the covariance is estimated.}
 
 \item{max_phases}{Maximum number of adaptive phases. A phase cut short because the grid no longer covers
 the posteriors is not counted.}
 
 \item{bounds}{Optional box constraints for the CM steps: a named list,
-`list(guess = c(-9.21, 9.21))`, in the scale of the variable. ML
+\code{list(guess = c(-9.21, 9.21))}, in the scale of the variable. ML
 estimates on the boundary of the parameter space (a probability going to
 0, its logit to -Inf) make EM converge sublinearly; a bound stops such an
-element at the bound (GDINA keeps probabilities in [1e-4, 1 - 1e-4],
-that is logits in +-9.21) and lets the others converge. `fit$at_bounds`
+element at the bound (GDINA keeps probabilities between \code{1e-4} and \code{1 - 1e-4},
+that is logits in +-9.21) and lets the others converge. \code{fit$at_bounds}
 lists the elements that end on a bound.}
 
 \item{newton}{When elements keep drifting toward the boundary (ML with a
@@ -76,13 +75,13 @@ intercepts of an item) take one joint Newton step.}
 
 \item{collapse}{Compute the E-step and the objective once per group of
 persons with the same posterior node weights, weighted by its size. This
-needs one one-dimensional `quadrature()` variable and one unit per person;
+needs one one-dimensional \code{quadrature()} variable and one unit per person;
 its prior may differ between persons (group means, a latent regression).
 When the slopes are known, or all items share one slope (Rasch, PCM), the
 total score is sufficient: persons with the same items, prior and total
 score form one class. Otherwise only persons with identical rows (same
 items, responses and covariates) are grouped, as mirt and TAM do. The fit
-is the same as without collapsing (up to rounding); `eap`, `psd` and the
+is the same as without collapsing (up to rounding); \code{eap}, \code{psd} and the
 node weights are returned for every person. Models outside this scope,
 or with no two persons alike, run without collapsing.}
 
@@ -90,64 +89,67 @@ or with no two persons alike, run without collapsing.}
 need not be a mode: from a symmetric start (the slopes of a nominal
 response model all at 0) every step keeps the symmetry and ECM stops
 at a saddle point, where the gradient is 0 but the objective still
-rises in some direction. With `saddle = TRUE` the curvature of the
+rises in some direction. With \code{saddle = TRUE} the curvature of the
 objective is computed at the end; when it has such a direction, ECM
 is run again from a point along it, at most twice, and the new fit
 is kept when its objective is higher. When both sides give the same
 objective (mirror modes: all slopes and the latent variable change
 sign together) the fit with the larger parameter values is kept, so
-the direction does not depend on rounding. `left_saddle` in the
-result counts the restarts. The check needs a `quadrature()` variable
+the direction does not depend on rounding. \code{left_saddle} in the
+result counts the restarts. The check needs a \code{quadrature()} variable
 on a grid that does not move (it is skipped with adaptive quadrature
 and for the bifactor reduction), and is skipped when a parameter ends
 on a bound. It took up to a third of the time of the fit in what was
 measured (2PL, 3000 persons, 20 items), usually much less.}
 }
 \value{
-A list with `values`, `objective` (the trace, one entry per
-  iteration), `eap` and `psd` of the quadrature variable, `iterations`
-  (SQUAREM cycles, or ECM iterations without acceleration), `n_steps` (ECM
-  iterations run in all), `n_accepted` (accepted extrapolations),
-  `converged`, `n_patterns` (the number of groups of persons when the fit
-  was collapsed, otherwise `NULL`), `left_saddle` (see `saddle`), and the
-  settings.
+A \code{jaba_cond_ecm} object (\code{coef()}, \code{vcov()}, \code{logLik()},
+\code{nobs()}, \code{confint()} and \code{summary()} work on it; see \link{jaba-methods}):
+a list with \code{values}, \code{objective} (the trace, one entry per
+iteration), \code{eap} and \code{psd} of the quadrature variable, \code{iterations}
+(SQUAREM cycles, or ECM iterations without acceleration), \code{n_steps} (ECM
+iterations run in all), \code{n_accepted} (accepted extrapolations),
+\code{converged}, \code{n_patterns} (the number of groups of persons when the fit
+was collapsed, otherwise \code{NULL}), \code{left_saddle} (see \code{saddle}), and the
+settings.
 }
 \description{
-If the model marks one variable with `|> quadrature()`, that variable is
+If the model marks one variable with \verb{|> quadrature()}, that variable is
 integrated out with Gauss–Hermite quadrature (Bock and Aitkin, 1981) and
-the other blocks maximize the marginal likelihood (`prior = "ml"`) or the
-marginal posterior (`prior = "map"`). Without a quadrature variable every
-block is maximized jointly (a posterior mode under `"map"`).
+the other blocks maximize the marginal likelihood (\code{prior = "ml"}) or the
+marginal posterior (\code{prior = "map"}). Without a quadrature variable every
+block is maximized jointly (a posterior mode under \code{"map"}).
 }
 \details{
 Each iteration computes the node weights of every person once (E-step),
 then updates the blocks in plan order (CM steps):
+\itemize{
+\item a \code{"normal"} block maximizes a quadratic lower bound of the expected
+complete-data log likelihood. For a logit child the bound comes from the
+Pólya–Gamma mean \verb{E[omega] = n tanh(eta / 2) / (2 eta)} at the current
+value, which touches the logistic log likelihood there (an MM step). For a
+probit child it is the EM step with the Albert–Chib latent mean. A normal
+child gives the exact quadratic. The maximizer is clamped to the prior's
+truncation bounds.
+\item a \code{"gamma"} block (a precision with a gamma prior) is set to the exact
+maximizer of the expected objective, \code{(shape - 1) / rate} under \code{"map"} or
+\code{shape / rate} under \code{"ml"}, with the residuals averaged over the nodes. An
+\code{"invgamma"} block (a variance) is set to \code{rate / (shape + 1)} or
+\code{rate / shape}.
+\item an \code{"mh"} block takes elementwise Newton steps (\code{cm_steps}, 1 by default) on the expected
+objective, each kept only if it increases the objective.
+}
 
-* a `"normal"` block maximizes a quadratic lower bound of the expected
-  complete-data log likelihood. For a logit child the bound comes from the
-  Pólya–Gamma mean `E[omega] = n tanh(eta / 2) / (2 eta)` at the current
-  value, which touches the logistic log likelihood there (an MM step). For a
-  probit child it is the EM step with the Albert–Chib latent mean. A normal
-  child gives the exact quadratic. The maximizer is clamped to the prior's
-  truncation bounds.
-* a `"gamma"` block (a precision with a gamma prior) is set to the exact
-  maximizer of the expected objective, `(shape - 1) / rate` under `"map"` or
-  `shape / rate` under `"ml"`, with the residuals averaged over the nodes. An
-  `"invgamma"` block (a variance) is set to `rate / (shape + 1)` or
-  `rate / shape`.
-* an `"mh"` block takes a few elementwise Newton steps on the expected
-  objective, each kept only if it increases the objective.
-
-If one element of the ability's prior mean is held with `fix()` (the
-reference group of a multiple-group model), `prior = "ml"` first runs with
+If one element of the ability's prior mean is held with \code{fix()} (the
+reference group of a multiple-group model), \code{prior = "ml"} first runs with
 that element free and then shifts the solution back, which leaves the
 likelihood unchanged (parameter expansion, Liu, Rubin and Wu, 1998). With the
 element held, EM moves very slowly along that shift.
 
 So every CM step increases the expected objective, and the marginal
-objective never decreases (generalized EM). [cond_check_ecm()] tests this.
+objective never decreases (generalized EM). \code{\link[=cond_check_ecm]{cond_check_ecm()}} tests this.
 
-With `accelerate = TRUE` the iterations are wrapped in SQUAREM (Varadhan and
+With \code{accelerate = TRUE} the iterations are wrapped in SQUAREM (Varadhan and
 Roland, 2008). One ECM iteration is a map F. From x it takes two plain steps,
 F(x) and F(F(x)), and extrapolates along their differences on the
 unconstrained scale of each block (log or logit of the prior support), so
@@ -159,20 +161,20 @@ never decreases. SQUAREM needs no derivatives.
 Before the quadrature grid is built, the main arrays are sized at 8 bytes
 per number: the unit-by-node weights, the unit-by-node-by-dimension node
 array, and the row-by-node log likelihood of the largest child. If the sum
-exceeds half of the physical memory (macOS `hw.memsize`, Linux `MemTotal`),
-`cond_ecm()` stops with a message instead of exhausting memory.
-`options(jaba.cond.memory_limit_gb = )` sets another limit in GB; `Inf`
+exceeds half of the physical memory (macOS \code{hw.memsize}, Linux \code{MemTotal}),
+\code{cond_ecm()} stops with a message instead of exhausting memory.
+\code{options(jaba.memory_limit_gb = )} sets another limit in GB; \code{Inf}
 turns the check off.
 }
 \section{Graphs and rules}{
 
-`cm` can also be a graph from [cond_messages()] (with your changes to
-messages and nodes) or rules from [cond_rules()] that do not draw. The
-fit is then the program [cond_code()] writes, run in plain R: plain ECM
-with the `quadrature()` variable summed out, or EM for the joint mode when
-the model has none. Only `n_nodes`, `max_iter`, `tol` and `init` are used.
-The result is the list the program returns, with `code` and `rules`.
+\code{cm} can also be a graph from \code{\link[jaba.code:cond_messages]{jaba.code::cond_messages()}} (with your changes to
+messages and nodes) or rules from \code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}} that do not draw. The
+fit is then the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes, run in plain R: plain ECM
+with the \code{quadrature()} variable summed out, or EM for the joint mode when
+the model has none. Only \code{n_nodes}, \code{max_iter}, \code{tol} and \code{init} are used.
+The result is the list the program returns, with \code{code} and \code{rules}.
 An unchanged graph with the built-in rules is what this function does
-already: it is run as `cond_ecm(cm, ...)`, with all settings.
+already: it is run as \code{cond_ecm(cm, ...)}, with all settings.
 }
 

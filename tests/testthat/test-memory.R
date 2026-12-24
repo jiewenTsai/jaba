@@ -25,7 +25,7 @@ test_that("the estimate counts weights, the node array and the largest row-by-no
 })
 
 test_that("a tiny limit stops cond_ecm() with a clear message", {
-  old <- options(jaba.cond.memory_limit_gb = 1e-6)
+  old <- options(jaba.memory_limit_gb = 1e-6)
   on.exit(options(old))
   cm <- cond_model(model_mirt_q, sim_cfa_bin_mem(N = 50))
   expect_error(cond_ecm(cm, prior = "ml", max_iter = 2), "ECM quadrature would allocate about .* GB \\(largest array: the row-by-node log-likelihood, 300 rows x 81 nodes\\).*n_nodes")
@@ -46,14 +46,14 @@ test_that("a tiny limit stops cond_ecm() with a clear message", {
     grp = grp, N = N, J = 6, S = 2)
   expect_error(cond_ecm(cond_model(m_bf, d_bf), max_iter = 2), "largest array")
   # Inf 關掉檢查
-  options(jaba.cond.memory_limit_gb = Inf)
+  options(jaba.memory_limit_gb = Inf)
   expect_no_error(cond_ecm(cm, prior = "ml", max_iter = 2))
-  options(jaba.cond.memory_limit_gb = "a")
+  options(jaba.memory_limit_gb = "a")
   expect_error(cond_ecm(cm, prior = "ml", max_iter = 2), "one positive number")
 })
 
 test_that("an ordinary model passes the default check", {
-  old <- options(jaba.cond.memory_limit_gb = NULL)
+  old <- options(jaba.memory_limit_gb = NULL)
   on.exit(options(old))
   cm <- cond_model(model_mirt_q, sim_cfa_bin_mem(N = 50))
   fit <- cond_ecm(cm, prior = "ml", max_iter = 5)
@@ -62,7 +62,7 @@ test_that("an ordinary model passes the default check", {
 
 test_that("a model far above physical memory stops before any allocation", {
   skip_if(is.na(physical_memory_gb()))
-  old <- options(jaba.cond.memory_limit_gb = NULL)
+  old <- options(jaba.memory_limit_gb = NULL)
   on.exit(options(old))
   # 50 人、21^6 個節點的乘積格點：節點陣列遠超過實體記憶體
   m <- jaba.ir::jaba_model({

@@ -7,24 +7,24 @@
 cond_se(fit, method = c("hessian", "xpd"), h = 0.001)
 }
 \arguments{
-\item{fit}{Output of [cond_ecm()].}
+\item{fit}{Output of \code{\link[=cond_ecm]{cond_ecm()}}.}
 
-\item{method}{`"hessian"` (observed information, the default) or `"xpd"`
+\item{method}{\code{"hessian"} (observed information, the default) or \code{"xpd"}
 (cross-product of per-unit scores, ML only, needs 2p evaluations instead
 of about 2p^2).}
 
 \item{h}{Step on the unconstrained scale.}
 }
 \value{
-A list with `se` (a list shaped like the estimated values),
-  `vcov` (natural scale, rows and columns named like `a[3]`), `vcov_free`
-  (unconstrained scale), `estimate`, `method`, and `n_eval`.
+A list with \code{se} (a list shaped like the estimated values),
+\code{vcov} (natural scale, rows and columns named like \code{a[3]}), \code{vcov_free}
+(unconstrained scale), \code{estimate}, \code{method}, and \code{n_eval}.
 }
 \description{
 Observed information at the ECM solution: the negative Hessian of the
-observed-data objective (marginal log-likelihood under `prior = "ml"`, log
-posterior under `"map"`), by central differences on ECM's unconstrained
+observed-data objective (marginal log-likelihood under \code{prior = "ml"}, log
+posterior under \code{"map"}), by central differences on ECM's unconstrained
 scale, carried to the natural scale by the delta method. Elements fixed by
-`fix()` or ending on a bound get `NA`. Gibbs output needs none of this: its
+\code{fix()} or ending on a bound get \code{NA}. Gibbs output needs none of this: its
 posterior standard deviations come from the draws.
 }

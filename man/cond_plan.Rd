@@ -7,41 +7,41 @@
 cond_plan(cm)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object from [cond_model()].}
+\item{cm}{A \code{jaba_cond} object from \code{\link[=cond_model]{cond_model()}}.}
 }
 \value{
-An object of class `jaba_cond_plan`: one entry per block.
+An object of class \code{jaba_cond_plan}: one entry per block.
 }
 \description{
 Each estimated variable is one block. A block is updated by an exact normal
-draw (`"normal"`) when its prior is normal (possibly truncated) and every
+draw (\code{"normal"}) when its prior is normal (possibly truncated) and every
 declaration that reads it has a logit, probit or normal likelihood in which
 the block enters the linear predictor as an affine function and does not
 enter the scale.
 }
 \details{
-A block is updated by an exact gamma draw (`"gamma"`) when its prior is
+A block is updated by an exact gamma draw (\code{"gamma"}) when its prior is
 an untruncated gamma and every declaration that reads it is a normal (or
 lognormal) likelihood whose mean does not depend on the block and whose
-precision `1 / sd^2` is `c * x` with `c` free of the block, as in
-`y ~ normal(mu, 1 / sqrt(tau))` (a precision with a gamma prior). In the
+precision \code{1 / sd^2} is \code{c * x} with \code{c} free of the block, as in
+\code{y ~ normal(mu, 1 / sqrt(tau))} (a precision with a gamma prior). In the
 same way a block with an untruncated inverse gamma prior whose children
-have variance `sd^2 = c * x`, as in `y ~ normal(mu, sqrt(s2))`, gets an exact
-inverse gamma draw (`"invgamma"`).
+have variance \code{sd^2 = c * x}, as in \code{y ~ normal(mu, sqrt(s2))}, gets an exact
+inverse gamma draw (\code{"invgamma"}).
 
-An asymmetric Laplace likelihood (`asymmetric_laplace()`, quantile
-regression) also gives exact normal draws in [cond_gibbs()], through its
-normal mixture (Kozumi & Kobayashi, 2011). [cond_ecm()] treats those blocks
+An asymmetric Laplace likelihood (\code{asymmetric_laplace()}, quantile
+regression) also gives exact normal draws in \code{\link[=cond_gibbs]{cond_gibbs()}}, through its
+normal mixture (Kozumi & Kobayashi, 2011). \code{\link[=cond_ecm]{cond_ecm()}} treats those blocks
 as numerical ones.
 
 Otherwise the block gets random-walk Metropolis–Hastings
-(`"mh"`), one independent proposal per element.
+(\code{"mh"}), one independent proposal per element.
 
 The affine check is numerical: the linear predictor is evaluated with the
 block at 0, at 1 and at random values, under two random states of the
 other variables. A block passes only if the predictor equals
-`c0 + c1 * x` to about 1e-8 in every case.
+\code{c0 + c1 * x} to about 1e-8 in every case.
 
-v0.1 needs every row of a child declaration to read at most one element of
-a block, and no deterministic declarations in between.
+Every row of a child declaration has to read at most one element of
+a block, with no deterministic declaration in between.
 }

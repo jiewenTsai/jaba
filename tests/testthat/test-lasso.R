@@ -80,7 +80,7 @@ test_that("DIF lasso: monotone ECM, exact zeros, and a local maximum of the MAP 
   # 懲罰會把 DIF 縮小（1.2 縮到 0.4 到 0.8），但不會縮到 0
   expect_true(all(abs(fit$values$delta[7:8]) > 0.2))
   # 每個 delta 往兩邊移一點，邊際 MAP 目標都不會變高
-  obj <- \(v) jaba.cond:::ecm_objective(cm, fit$setup, v)$value
+  obj <- \(v) jaba:::ecm_objective(cm, fit$setup, v)$value
   f0 <- obj(fit$values)
   for (j in seq_len(J)) for (h in c(-1e-3, 1e-3)) {
     v <- fit$values

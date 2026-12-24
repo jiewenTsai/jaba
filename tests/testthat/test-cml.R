@@ -131,7 +131,7 @@ test_that("Newton and the log-scale fallback give the same CML fit, also for tra
     a <- cond_ecm(cm, prior = case[[3]])
     expect_equal(a$method, "newton")
     b <- local({
-      testthat::local_mocked_bindings(cml_newton = function(...) NULL, .package = "jaba.cond")
+      testthat::local_mocked_bindings(cml_newton = function(...) NULL, .package = "jaba")
       cond_ecm(cm, prior = case[[3]])
     })
     expect_true(a$converged)

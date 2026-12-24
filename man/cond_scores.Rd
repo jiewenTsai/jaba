@@ -12,29 +12,29 @@ cond_scores(
 )
 }
 \arguments{
-\item{fit}{A fit from [cond_ecm()].}
+\item{fit}{A fit from \code{\link[=cond_ecm]{cond_ecm()}}.}
 
-\item{method}{`"wle"`, `"jeffreys"`, `"map"` or `"eap"`.}
+\item{method}{\code{"wle"}, \code{"jeffreys"}, \code{"map"} or \code{"eap"}.}
 
 \item{range}{Search interval for the estimate.}
 
-\item{tol}{Stop when the interval is shorter than `tol`.
-The standard error of wle and jeffreys is the classical `1 / sqrt(I)` at the
-estimate (as in `TAM::tam.wle()`); `mirt::fscores()` reports a different one.}
+\item{tol}{Stop when the interval is shorter than \code{tol}.
+The standard error of wle and jeffreys is the classical \code{1 / sqrt(I)} at the
+estimate (as in \code{TAM::tam.wle()}); \code{mirt::fscores()} reports a different one.}
 }
 \value{
-A data frame with `theta` and `se` (`1 / sqrt(I)` for wle and
-  jeffreys, `1 / sqrt(I + prior precision)` for map, the posterior sd for
-  eap), one row per person.
+A data frame with \code{theta} and \code{se} (\code{1 / sqrt(I)} for wle and
+jeffreys, \verb{1 / sqrt(I + prior precision)} for map, the posterior sd for
+eap), one row per person.
 }
 \description{
 With the item parameters fixed at the ECM solution, each person's latent
-value (one dimension, `|> quadrature()`) is estimated by Warm's weighted
-likelihood (`"wle"`), the posterior mode under the Jeffreys prior
-(`"jeffreys"`, the score `kits` calls WLE; it equals Warm's WLE when the
+value (one dimension, \verb{|> quadrature()}) is estimated by Warm's weighted
+likelihood (\code{"wle"}), the posterior mode under the Jeffreys prior
+(\code{"jeffreys"}, the score \code{kits} calls WLE; it equals Warm's WLE when the
 latent value is the canonical parameter of an exponential family, as in
 Rasch, PCM, GPCM, 2PL logit and NRM; numerically also for the logistic graded
 response model, but not for probit models), the
-posterior mode under the model's prior (`"map"`), or the posterior mean
-(`"eap"`).
+posterior mode under the model's prior (\code{"map"}), or the posterior mean
+(\code{"eap"}).
 }

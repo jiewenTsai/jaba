@@ -155,13 +155,13 @@ mvn_children <- function(cm, v, prior_decl) {
   lapply(sort(unique(decl)), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba.cond: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; it has to be read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]
     units <- tapply(unit_of[sub$elem], sub$row, unique, simplify = FALSE)
     if (any(lengths(units) != 1)) {
-      stop(sprintf("jaba.cond: a row of `%s` reads two units of `%s`", d$target, v), call. = FALSE)
+      stop(sprintf("jaba: a row of `%s` reads two units of `%s`", d$target, v), call. = FALSE)
     }
     unit <- rep(NA_integer_, d$n_rows)
     unit[as.integer(names(units)) - ir$gid0[k]] <- unlist(units)
@@ -248,7 +248,7 @@ plan_mat_block <- function(cm, v, prior_decl) {
   decls <- sort(unique(ir$row_decl[var_reads(cm, v)$row]))
   decls <- setdiff(decls, prior_decl)
   fail <- function() {
-    stop(sprintf("jaba.cond: `%s` has a %s prior; every declaration that reads it must be multi_normal(%s = %s)",
+    stop(sprintf("jaba: `%s` has a %s prior; every declaration that reads it must be multi_normal(%s = %s)",
       v, if (dist == "dinvwish") "inverse Wishart" else "Wishart", arg, v), call. = FALSE)
   }
   children <- lapply(decls, \(k) {
@@ -432,7 +432,7 @@ mvn_mean_children <- function(cm, v) {
     args <- jaba.ir::ir_dist_args(d)
     cov_expr <- if (!is.null(args$cov)) args$cov else args$prec
     if (v %in% all.vars(cov_expr)) {
-      stop(sprintf("jaba.cond: `%s` enters the covariance of a multi_normal(); v0.1 handles it only in the mean", v),
+      stop(sprintf("jaba: `%s` enters the covariance of a multi_normal(); it is supported only in the mean", v),
         call. = FALSE)
     }
     out[[length(out) + 1]] <- list(decl = k, target = d$target, var = v, type = "mvn")

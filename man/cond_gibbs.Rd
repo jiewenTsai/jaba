@@ -17,59 +17,60 @@ cond_gibbs(
   moves = TRUE,
   collapse = FALSE,
   n_nodes = NULL,
-  n_weights = NULL
+  n_weights = NULL,
+  chains = 1
 )
 
 gibbs_sweep(cm, plan, state)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object.}
+\item{cm}{A \code{jaba_cond} object.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
 \item{n_iter}{Number of kept sweeps.}
 
 \item{n_burn}{Number of burn-in sweeps.}
 
-\item{init}{Starting values (a named list like `cm$values`).}
+\item{init}{Starting values (a named list like \code{cm$values}).}
 
 \item{monitor}{Variables to store.}
 
-\item{rng}{`"stream"` (default) draws the augmentation variables
-(Polya-Gamma, probit) on several threads (see [cond_threads()]): the rows
+\item{rng}{\code{"stream"} (default) draws the augmentation variables
+(Polya-Gamma, probit) on several threads (see \code{\link[=cond_threads]{cond_threads()}}): the rows
 are split into batches of 4096, each with its own xoshiro256++ stream
-seeded from R's generator. `"r"` uses R's generator, one row after
-another, on one thread. Both are reproducible with `set.seed()`, and
-`"stream"` gives the same draws whatever the number of threads.}
+seeded from R's generator. \code{"r"} uses R's generator, one row after
+another, on one thread. Both are reproducible with \code{set.seed()}, and
+\code{"stream"} gives the same draws whatever the number of threads.}
 
-\item{mh}{`"newton"` proposes all elements of a unit together (an item's
+\item{mh}{\code{"newton"} proposes all elements of a unit together (an item's
 slope and cutpoints, a person's value), also across blocks that share the
-same units, from `N(u + P^-1 g(u), P^-1)` on the unconstrained scale,
-where `g` is a finite-difference gradient of the unit's log conditional
-and `P` its negative Hessian, learned during burn-in and fixed after it.
+same units, from \verb{N(u + P^-1 g(u), P^-1)} on the unconstrained scale,
+where \code{g} is a finite-difference gradient of the unit's log conditional
+and \code{P} its negative Hessian, learned during burn-in and fixed after it.
 Every fifth sweep uses the random walk instead, so a unit whose
-conditional is far from normal cannot get stuck. `"rw"` uses the random
+conditional is far from normal cannot get stuck. \code{"rw"} uses the random
 walk, one element at a time, in every sweep. Burn-in shorter than 200
-sweeps always means `"rw"`.}
+sweeps always means \code{"rw"}.}
 
 \item{moves}{Add group moves (Liu & Sabatti, 2000) at the end of each sweep: a
-shift or a rescaling of a whole vector such as `theta`, with the
+shift or a rescaling of a whole vector such as \code{theta}, with the
 change of the other parameters that leaves the likelihood unchanged
-(`theta + d` with `cutpoints + a * d`; `theta * k` with `a / k`;
-`speed + d * theta` with `rho - d`). The sampler finds these by a
+(\code{theta + d} with \code{cutpoints + a * d}; \code{theta * k} with \code{a / k};
+\code{speed + d * theta} with \code{rho - d}). The sampler finds these by a
 numerical check of the likelihood, and draws the size of the move from
 its exact normal conditional or by slice sampling, so only the priors are
 evaluated.
-For a multiple-group prior `theta[i] ~ normal(mu[g[i]], s[g[i]])` the shift
-also carries the free elements of `mu`. Groups that share little
+For a multiple-group prior \code{theta[i] ~ normal(mu[g[i]], s[g[i]])} the shift
+also carries the free elements of \code{mu}. Groups that share little
 information with the others can drift together with the items mostly they
 answered; the directions in which this is slowest (up to three) are found
 during burn-in and get a random walk step of their own.}
 
-\item{collapse}{`TRUE` samples the parameters from their marginal posterior:
-the `quadrature()` variable is summed out on the grid that [cond_ecm()]
-uses, and persons with the same posterior are merged (see `collapse` in
-[cond_ecm()]). This is the posterior whose mode `cond_ecm(prior = "map")`
+\item{collapse}{\code{TRUE} samples the parameters from their marginal posterior:
+the \code{quadrature()} variable is summed out on the grid that \code{\link[=cond_ecm]{cond_ecm()}}
+uses, and persons with the same posterior are merged (see \code{collapse} in
+\code{\link[=cond_ecm]{cond_ecm()}}). This is the posterior whose mode \code{cond_ecm(prior = "map")}
 finds. The fit starts with that ECM fit and takes the curvature at the
 mode. Each iteration then makes one of three moves, picked at random:
 a proposal of all parameters at once from the normal approximation mixed
@@ -78,7 +79,7 @@ freedom, one proposal in five; Metropolis-Hastings), a random-walk step
 with the same covariance, or a data augmentation sweep. The sweep draws
 a node of the grid for every person from its conditional distribution
 and updates the parameters once from the conditional distributions that
-`cond_gibbs()` uses without `collapse`; the nodes are drawn again at every
+\code{cond_gibbs()} uses without \code{collapse}; the nodes are drawn again at every
 sweep, so the draws are still from the marginal posterior. It is what
 moves the chain in the tails when the posterior is far from normal (a
 difficulty whose slope is near zero, few persons). The first two moves
@@ -87,25 +88,25 @@ number of classes, not of persons; a sweep depends on the number of
 persons, so it is used less when many persons are merged (at most one
 move in four). During the burn-in the step sizes are tuned and, when
 its first half has enough distinct draws (five per free parameter), the
-proposal is centred and scaled again from them (`adapted` in the result
-says whether it was); nothing is tuned after the burn-in. `init` gives
+proposal is centred and scaled again from them (\code{adapted} in the result
+says whether it was); nothing is tuned after the burn-in. \code{init} gives
 the starting values of the ECM fit (a list with some or all of the
-variables; elements fixed with `fix()` keep their values). When that
+variables; elements fixed with \code{fix()} keep their values). When that
 fit stops at a point that is not a mode (a saddle point, as for slopes
 that start at 0 in a model that is the same with all signs changed),
 the sampler restarts it from a point further up, and warns if that does
 not help. Such a model has mirror modes: the sampler starts in the one
 towards larger parameter values, and with little data the chain can
-move to the other one, so that the summaries (and `eap`) mix both
-signs. Fix a sign in the model (a bound or `fix()`) to avoid that. A
+move to the other one, so that the summaries (and \code{eap}) mix both
+signs. Fix a sign in the model (a bound or \code{fix()}) to avoid that. A
 parameter that the ECM fit puts on its bound is sampled like the others.
-`rng`, `mh` and `moves` are not used; `monitor` can
-only name parameters. The result also has `eap` and `psd` of the
-quadrature variable for every person (averaged over the draws), `moves`
-(the share of each move, the slice move below included), `accept` and
-`accept_rw` (the acceptance rates of the first two), `accept_da` (of the Metropolis steps inside the
-sweep, if any; all three after the burn-in), `n_patterns`, `n_free`, `seconds` and `start` (the ECM
-fit), and `proposal` (see `n_weights`). [cond_check_grid()] checks the
+\code{rng}, \code{mh} and \code{moves} are not used; \code{monitor} can
+only name parameters. The result also has \code{eap} and \code{psd} of the
+quadrature variable for every person (averaged over the draws), \code{moves}
+(the share of each move, the slice move below included), \code{accept} and
+\code{accept_rw} (the acceptance rates of the first two), \code{accept_da} (of the Metropolis steps inside the
+sweep, if any; all three after the burn-in), \code{n_patterns}, \code{n_free}, \code{seconds} and \code{start} (the ECM
+fit), and \code{proposal} (see \code{n_weights}). \code{\link[=cond_check_grid]{cond_check_grid()}} checks the
 grid. When the prior of the quadrature variable has parameters (its
 standard deviation or covariance matrix is estimated, or several
 variables are integrated together), every person has their own grid
@@ -113,7 +114,7 @@ around the mode of their own posterior; it is placed again for every
 set of parameter values, so the marginal likelihood stays accurate
 away from the ECM fit. Placing the grids costs one pass over the
 persons at every evaluation, so for these models an iteration is much
-slower than without `collapse` (10 to 30 times for 100 to 300 persons
+slower than without \code{collapse} (10 to 30 times for 100 to 300 persons
 who do not merge) and the gain is only in how far apart the draws are.
 The sweep is left out for these models, and for two quadrature
 variables reduced as a bifactor model. In its place, one move in ten
@@ -121,69 +122,83 @@ is a slice sampling step (Neal, 2003) along one bounded parameter
 (a standard deviation, a variance, an element of a covariance matrix),
 which reaches the tail near the bound. When the ECM fit that starts
 the sampler is not near a mode, it is run once more from perturbed
-starting values (those of `init`, if given; this uses R's random
-numbers, so `set.seed()` still fixes the result). The sampler stops
+starting values (those of \code{init}, if given; this uses R's random
+numbers, so \code{set.seed()} still fixes the result). The sampler stops
 with an error when a parameter is then still on its bound with no
 mode nearby, as happens with a hierarchical prior on a block of
-parameters (`b ~ normal(0, sg)`) when its scale goes to 0. Other
-values in `init` help only when the posterior has a mode away from
-the bound; `collapse = FALSE` samples such models in any case.}
+parameters (\code{b ~ normal(0, sg)}) when its scale goes to 0. Other
+values in \code{init} help only when the posterior has a mode away from
+the bound; \code{collapse = FALSE} samples such models in any case.}
 
-\item{n_nodes}{With `collapse = TRUE`: the number of nodes per dimension,
-as in [cond_ecm()].}
+\item{n_nodes}{With \code{collapse = TRUE}: the number of nodes per dimension,
+as in \code{\link[=cond_ecm]{cond_ecm()}}.}
 
-\item{n_weights}{With `collapse = TRUE`: after sampling, this many points
+\item{n_weights}{With \code{collapse = TRUE}: after sampling, this many points
 are drawn from the proposal (the normal approximation mixed with its
 heavy-tailed copy, as centred and scaled in the burn-in) and weighted by
-the posterior. `proposal$ess` is their effective share (near 1 when the
-posterior is close to that normal), `proposal$log_evidence` the log
-marginal likelihood of the model on this grid, and `proposal$mcse` its
+the posterior. \code{proposal$ess} is their effective share (near 1 when the
+posterior is close to that normal), \code{proposal$log_evidence} the log
+marginal likelihood of the model on this grid, and \code{proposal$mcse} its
 relative Monte Carlo error. The heavy-tailed part keeps the weights
 bounded, and so the variance of these finite, as long as the tails of
 the posterior (on the unbounded scale) are lighter than those of a t
 distribution with 4 degrees of freedom. The default is 50 points per
 free parameter, and at least 200: with fewer points and many parameters
-`mcse` itself is too small. `0` skips this.}
+\code{mcse} itself is too small. \code{0} skips this.}
+
+\item{chains}{Number of chains. They are run one after another with R's
+random numbers, so \code{set.seed()} fixes all of them. With more than one,
+\code{draws} holds the chains one after another, \code{chain} says which chain a
+row comes from, and the R-hat of \code{summary()} compares the chains. All
+chains start from \code{init} unless \code{init} is an unnamed list with one set of
+starting values per chain; chains that start apart are what makes R-hat
+able to show more than one mode.}
 
 \item{state}{A sampler state (internal).}
 }
 \value{
-A list with `draws` (a matrix, one column per element), `accept`
-  (MH acceptance rates by block), `values` (the last state) and `plan`.
+A \code{jaba_cond_gibbs} object: a list with \code{draws} (a matrix, one
+column per element), \code{accept} (MH acceptance rates by block), \code{values}
+(the last state) and \code{plan}. \code{summary()} gives posterior means, standard
+deviations, quantiles, effective sample sizes and split R-hat; see
+\link{jaba-methods}. With \code{chains} above 1 also \code{chain} and \code{n_chains};
+\code{values}, \code{accept} and the other fields are those of the first chain,
+except \code{eap} and \code{psd} (\code{collapse = TRUE}), which pool the chains.
 }
 \description{
 One sweep runs in this order:
 }
 \details{
-0. every `"discrete"` block (a categorical or Bernoulli variable), from its
-   exact conditional over all its values; then every `"dirichlet"` and
-   `"beta"` block, from its conjugate conditional;
-1. every `"mh"` block, with the augmentation variables integrated out
-   (the target is the exact conditional of the block);
-2. the augmentation variables of every logit child (Pólya–Gamma) and probit
-   child (Albert–Chib) of a `"normal"` block, given everything;
-3. every `"normal"` block, given the augmentation variables;
-4. every `"gamma"` block (a precision with a gamma prior) and `"invgamma"`
-   block (a variance with an inverse gamma prior), from its exact conditional.
+\enumerate{
+\item every \code{"discrete"} block (a categorical or Bernoulli variable), from its
+exact conditional over all its values; then every \code{"dirichlet"} and
+\code{"beta"} block, from its conjugate conditional;
+\item every \code{"mh"} block, with the augmentation variables integrated out
+(the target is the exact conditional of the block);
+\item the augmentation variables of every logit child (Pólya–Gamma) and probit
+child (Albert–Chib) of a \code{"normal"} block, given everything;
+\item every \code{"normal"} block, given the augmentation variables;
+\item every \code{"gamma"} block (a precision with a gamma prior) and \code{"invgamma"}
+block (a variance with an inverse gamma prior), from its exact conditional.
+}
 
 Steps 1 and 2 together draw (block, augmentation) from a valid joint
 kernel, because the augmentation variables are drawn after the MH step and
 do not enter it. So the sweep leaves the posterior invariant.
 
 MH steps work on an unconstrained scale (log or logit of the prior
-support), with the Jacobian; see `mh` for the proposals. During burn-in the
+support), with the Jacobian; see \code{mh} for the proposals. During burn-in the
 random walk step of each element is tuned toward an acceptance rate of 0.44.
 }
 \section{Graphs and rules}{
 
-`cm` can also be a graph from [cond_messages()] (with your changes to
-messages and nodes) or rules from [cond_rules()] that draw. The sampler is
-then the program [cond_code()] writes, run in plain R: with the same seed
-the draws of an unchanged graph are those of `cond_gibbs(cm, rng = "r",
-mh = "rw", moves = FALSE)`. Only `n_iter`, `n_burn` and `init` are used.
-The result also has `code` and `rules`. An unchanged graph with the
-built-in `"gibbs"` rules is what this function does already: it is run as
-`cond_gibbs(cm, ...)`, with all settings. Rules with a summed-out node
-(`"marginal"`) are always run as the written program.
+\code{cm} can also be a graph from \code{\link[jaba.code:cond_messages]{jaba.code::cond_messages()}} (with your changes to
+messages and nodes) or rules from \code{\link[jaba.code:cond_rules]{jaba.code::cond_rules()}} that draw. The sampler is
+then the program \code{\link[jaba.code:cond_code]{jaba.code::cond_code()}} writes, run in plain R: with the same seed
+the draws of an unchanged graph are those of \code{cond_gibbs(cm, rng = "r", mh = "rw", moves = FALSE)}. Only \code{n_iter}, \code{n_burn} and \code{init} are used.
+The result also has \code{code} and \code{rules}. An unchanged graph with the
+built-in \code{"gibbs"} rules is what this function does already: it is run as
+\code{cond_gibbs(cm, ...)}, with all settings. Rules with a summed-out node
+(\code{"marginal"}) are always run as the written program.
 }
 

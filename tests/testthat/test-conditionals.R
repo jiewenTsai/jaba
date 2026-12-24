@@ -2,7 +2,7 @@ test_that("planned normal and gamma conditionals match the declarations (constan
   set.seed(3)
   for (m in list(model_2pl, model_probit_ln, model_rt, model_prec)) {
     cm <- cond_model(m, sim_2pl())
-    cm$values <- jaba.cond:::jitter_values(cm, cm$values)
+    cm$values <- jaba:::jitter_values(cm, cm$values)
     spread <- cond_check_conditionals(cm)
     expect_lt(max(spread), tol_constant_spread)
   }
@@ -25,8 +25,8 @@ test_that("Rasch conditionals equal the hand-derived ones in pgladder", {
   aug <- stats::setNames(list(as.vector(omega)), as.character(y_decl))
   p <- cond_plan(cm)
   y_mat <- matrix(d$y, d$N, d$J)
-  auto_theta <- jaba.cond:::normal_conditional(cm, p$theta, cm$values, aug)
-  auto_b <- jaba.cond:::normal_conditional(cm, p$b, cm$values, aug)
+  auto_theta <- jaba:::normal_conditional(cm, p$theta, cm$values, aug)
+  auto_b <- jaba:::normal_conditional(cm, p$b, cm$values, aug)
   hand_theta <- pgladder::theta_cond_params(y_mat, cm$values$b, omega)
   hand_b <- pgladder::b_cond_params(y_mat, cm$values$theta, omega, 1.5)
   expect_equal(auto_theta$prec, hand_theta$precision, tolerance = 1e-12)

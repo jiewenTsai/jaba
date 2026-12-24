@@ -96,7 +96,7 @@ test_that("an own Gibbs step gives the same posterior and passes the Geweke test
   ref <- cond_gibbs(cm, n_iter = 4000, n_burn = 500)
   cols <- paste0("b[", 1:5, "]")
   z <- (colMeans(own$draws[, cols]) - colMeans(ref$draws[, cols])) /
-    sqrt(apply(own$draws[, cols], 2, jaba.cond:::batch_mcse)^2 + apply(ref$draws[, cols], 2, jaba.cond:::batch_mcse)^2)
+    sqrt(apply(own$draws[, cols], 2, jaba:::batch_mcse)^2 + apply(ref$draws[, cols], 2, jaba:::batch_mcse)^2)
   expect_lt(max(abs(z)), z_max)
 
   small <- sim_2pl(N = 30, J = 4, seed = 7)

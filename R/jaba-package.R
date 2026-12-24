@@ -1,4 +1,4 @@
-#' @useDynLib jaba.cond, .registration = TRUE
+#' @useDynLib jaba, .registration = TRUE
 #' @importFrom Rcpp sourceCpp
 #' @keywords internal
 "_PACKAGE"

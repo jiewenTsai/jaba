@@ -7,10 +7,10 @@
 cond_graph(cm)
 }
 \arguments{
-\item{cm}{A `jaba_cond` object from [cond_model()].}
+\item{cm}{A \code{jaba_cond} object from \code{\link[=cond_model]{cond_model()}}.}
 }
 \value{
-An object of class `jaba_cond_graph`.
+An object of class \code{jaba_cond_graph}.
 }
 \description{
 One node per declaration of the model as written (stochastic and

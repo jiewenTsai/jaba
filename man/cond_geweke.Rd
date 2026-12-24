@@ -16,11 +16,11 @@ cond_geweke(
 )
 }
 \arguments{
-\item{cm}{A `jaba_cond` object, or a setup from [cond_setup()] (method
-`"gibbs"`): then the sweep under test is the one of the setup, your own
-steps included, with its `mh` and `moves` settings.}
+\item{cm}{A \code{jaba_cond} object, or a setup from \code{\link[=cond_setup]{cond_setup()}} (method
+\code{"gibbs"}): then the sweep under test is the one of the setup, your own
+steps included, with its \code{mh} and \code{moves} settings.}
 
-\item{plan}{A plan from [cond_plan()].}
+\item{plan}{A plan from \code{\link[=cond_plan]{cond_plan()}}.}
 
 \item{n_iter}{Length of the successive-conditional chain.}
 
@@ -30,16 +30,16 @@ steps included, with its `mh` and `moves` settings.}
 
 \item{max_elem}{Blocks larger than this are tested through their average.}
 
-\item{mh, moves}{As in [cond_gibbs()].}
+\item{mh, moves}{As in \code{\link[=cond_gibbs]{cond_gibbs()}}.}
 }
 \value{
 A data frame of moments with their z statistics.
 }
 \description{
 Compares the prior (forward draws) with the marginal of the
-successive-conditional chain that alternates one [gibbs_sweep()] with a new
+successive-conditional chain that alternates one \code{\link[=gibbs_sweep]{gibbs_sweep()}} with a new
 data set drawn given the parameters (Geweke, 2004). A correct sampler gives
 the prior, so the z statistics are standard normal. Moments tested: the mean
-and the mean square of every element (for blocks of up to `max_elem`
+and the mean square of every element (for blocks of up to \code{max_elem}
 elements) or of the block average (larger blocks).
 }

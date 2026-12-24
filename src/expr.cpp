@@ -114,7 +114,7 @@ Prog load(const Rcpp::List& prog, const Rcpp::List& values, std::size_t n) {
     const std::string v = Rcpp::as<std::string>(f["var"]);
     const Rcpp::IntegerVector idx = f["idx"];
     p.hold.push_back(Rcpp::as<Rcpp::NumericVector>(values[v]));
-    if (p.hold.back().size() != Rcpp::as<int>(f["size"])) Rcpp::stop("jaba.cond: the length of `%s` changed", v);
+    if (p.hold.back().size() != Rcpp::as<int>(f["size"])) Rcpp::stop("jaba: the length of `%s` changed", v);
     p.leaf.push_back({p.hold.back().begin(), idx.begin(), (std::size_t) Rcpp::as<int>(f["rows"]),
                       (std::size_t) Rcpp::as<int>(f["cols"])});
   }
@@ -249,7 +249,7 @@ struct Arg {
     } else {
       hold = Rcpp::as<Rcpp::NumericVector>(a["x"]);
       src = {hold.begin(), nullptr, (std::size_t) Rcpp::as<int>(a["rows"]), (std::size_t) Rcpp::as<int>(a["cols"])};
-      if ((src.rows != 1 && src.rows != n) || (std::size_t) hold.size() != src.rows * src.cols) Rcpp::stop("jaba.cond: bad argument shape");
+      if ((src.rows != 1 && src.rows != n) || (std::size_t) hold.size() != src.rows * src.cols) Rcpp::stop("jaba: bad argument shape");
       L = src.cols;
     }
   }
