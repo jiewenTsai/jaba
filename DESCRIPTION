@@ -16,7 +16,8 @@ Encoding: UTF-8
 Depends: R (>= 4.4.0)
 Imports: jaba.ir (>= 0.6.0), Rcpp, RcppParallel, stats, utils
 LinkingTo: Rcpp, RcppArmadillo, RcppParallel, libjaba (>= 0.4.0)
-Suggests: testthat (>= 3.0.0), jaba.code, pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt
+Suggests: testthat (>= 3.0.0), jaba.code, pgladder, birtRcpp, lavaan, lme4, mirt, TAM, GDINA, psychotools, sirt, knitr, rmarkdown
+VignetteBuilder: knitr
 Remotes: jiewenTsai/jaba.ir, jiewenTsai/birtRcpp, jiewenTsai/libjaba
 SystemRequirements: GNU make
 Config/testthat/edition: 3

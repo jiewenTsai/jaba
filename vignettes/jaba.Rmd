@@ -1,0 +1,190 @@
+---
+title: "Getting started with jaba"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with jaba}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 6, fig.height = 3.6)
+options(width = 100)
+```
+
+jaba reads a model written with `jaba_model()` and plans how each block of parameters is updated. The same plan runs an ECM algorithm (marginal maximum likelihood or a posterior mode) and a Gibbs sampler. You write the model. You do not derive the conditional distributions.
+
+This vignette fits one model both ways, looks at the steps of the fit, and shows the standard methods.
+
+## 1. Data and model
+
+The data are simulated here: a two-parameter logistic (2PL) model with 500 persons and 6 items, in long format with one row per response.
+
+```{r data}
+library(jaba.ir)   # jaba_model()
+library(jaba)
+
+set.seed(1)
+N <- 500
+J <- 6
+a_true <- c(0.8, 1.0, 1.2, 1.4, 1.0, 1.2)
+b_true <- c(-1.0, -0.5, 0.0, 0.5, 1.0, 0.0)
+person <- rep(seq_len(N), times = J)
+item <- rep(seq_len(J), each = N)
+theta <- rnorm(N)
+y <- rbinom(N * J, 1, plogis(a_true[item] * (theta[person] - b_true[item])))
+dat <- list(y = y, person = person, item = item, N = N, J = J)
+```
+
+The model has a slope `a` and a difficulty `b` per item, and an ability `theta` per person. The pipe `|> quadrature()` marks `theta` as the variable that ECM integrates out. `y` is in the data, so its line says `observed = TRUE`.
+
+```{r model}
+model <- jaba_model({
+  a ~ normal(1, 0.5, dim = J, lower = 0)
+  b ~ normal(0, 1.5, dim = J)
+  theta ~ normal(0, 1, dim = N) |> quadrature()
+  y ~ bernoulli(logit = a[item] * (theta[person] - b[item]), observed = TRUE)
+})
+
+cm <- cond_model(model, dat)
+```
+
+## 2. The plan
+
+`cond_plan()` gives one row per block: its size, its support, the declarations that read it, and how it is updated.
+
+```{r plan}
+plan <- cond_plan(cm)
+plan
+```
+
+All three blocks get the update `normal`. Their priors are normal (the prior of `a` is truncated at 0), the response has a logit link, and each block enters the linear predictor linearly when the others are held fixed.
+
+## 3. Fitting with ECM
+
+`prior = "ml"` drops the priors, so the result is the marginal maximum likelihood estimate. The default, `prior = "map"`, keeps them and gives a posterior mode.
+
+```{r ecm}
+fit <- cond_ecm(cm, plan, prior = "ml")
+fit
+```
+
+## 4. The steps the fit took
+
+`cond_ecm()` runs a fixed loop over steps that the plan decides. `cond_setup()` shows these steps. `accelerate = FALSE` turns the SQUAREM acceleration off, so that every iteration is one plain ECM pass.
+
+```{r setup-ecm}
+s <- cond_setup(cm, "ecm", prior = "ml", accelerate = FALSE)
+s
+cond_steps(s)[, c("step", "update", "variables")]
+```
+
+One pass is an E step and one CM step per block. `cond_fit()` runs the loop. A callback is called at fixed points of the loop. `cond_callback_history()` stores the parameters and the objective after every iteration:
+
+```{r history}
+fit_plain <- cond_fit(s, callbacks = cond_callback_history())
+rec <- fit_plain$records
+names(rec)
+length(rec$objective)                 # iterations
+round(head(rec$objective, 5), 3)      # the objective rises
+round(tail(rec$objective, 2), 6)
+all(diff(rec$objective) > -1e-8)      # at every iteration
+```
+
+```{r history-plot, fig.alt = "Two panels. Left: the objective rises steeply in the first iterations and then levels off. Right: the six difficulty estimates move to their final values."}
+old <- par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+plot(rec$objective, type = "l", xlab = "iteration", ylab = "log-likelihood", main = "Objective")
+matplot(rec$b, type = "l", lty = 1, xlab = "iteration", ylab = "b", main = "Difficulties")
+par(old)
+```
+
+Plain ECM and the accelerated fit of section 3 end at the same place:
+
+```{r same}
+c(accelerated = as.numeric(logLik(fit)), plain = as.numeric(logLik(fit_plain)))
+max(abs(coef(fit) - coef(fit_plain)))
+c(accelerated = fit$n_steps, plain = fit_plain$n_steps)   # ECM passes
+```
+
+You can write your own callback with `cond_callback()`, and replace a step with `set_step()`. See `?cond_callback` and `?set_step`.
+
+## 5. Standard methods
+
+```{r methods}
+coef(fit)
+logLik(fit)
+nobs(fit)          # persons
+AIC(fit)
+BIC(fit)
+```
+
+`vcov()`, `confint()` and `summary()` use the observed information, so they compute a numerical Hessian.
+
+```{r methods-se}
+round(vcov(fit)[1:3, 1:3], 4)
+confint(fit, parm = c("a[1]", "b[1]"))
+summary(fit)
+```
+
+The estimates next to the values that generated the data:
+
+```{r truth}
+sm <- summary(fit)
+data.frame(par = sm$par, true = c(a_true, b_true), estimate = round(sm$estimate, 3),
+  inside_interval = sm$lower < c(a_true, b_true) & c(a_true, b_true) < sm$upper)
+```
+
+## 6. Gibbs sampling
+
+The same plan gives a Gibbs sampler. Its steps:
+
+```{r setup-gibbs}
+cond_steps(cond_setup(cm, "gibbs"))[, c("step", "update", "variables")]
+```
+
+The first step draws the Polya-Gamma variables that make the logit likelihood conditionally normal. Then `a`, `b` and `theta` are each drawn from their normal conditional distribution. The last two steps move whole vectors together. Printing the setup describes every step.
+
+`chains = 2` runs two chains, each with 1000 burn-in sweeps and 2000 kept sweeps (the defaults of `n_burn` and `n_iter`). `monitor` chooses what is stored. Here the abilities are left out.
+
+```{r gibbs}
+set.seed(2)
+draws <- cond_gibbs(cm, plan, n_iter = 2000, n_burn = 1000, chains = 2, monitor = c("a", "b"))
+draws
+```
+
+`summary()` gives the posterior mean, SD and quantiles of every stored element, with the effective sample size `ess` and `rhat`. With two chains, each chain is split in two and `rhat` compares the four halves. Values close to 1 say that the halves agree. A common rule asks for `rhat` below 1.01 (Vehtari et al., 2021). With a larger value, run more sweeps.
+
+```{r rhat}
+sg <- summary(draws)
+sg[which.max(sg$rhat), c("par", "ess", "rhat")]   # the element with the largest rhat
+range(sg$ess)
+```
+
+`r if (max(sg$rhat) > 1.01) "Here the largest value is above 1.01. These draws are enough to show the output, but an analysis would run longer." else "Here every value is below 1.01."`
+
+The two chains above start from the same values and differ in their random numbers. To check for several modes, give each chain its own starting values with `init = list(init_1, init_2)`.
+
+The other methods work on the draws too:
+
+```{r gibbs-methods}
+round(coef(draws), 3)            # posterior means
+dim(as.matrix(draws))            # draws x elements
+round(sqrt(diag(vcov(draws))), 3)  # posterior SDs
+```
+
+The sampler uses the priors of the model, and the ECM fit of section 3 does not. The posterior means next to the ML estimates:
+
+```{r compare}
+round(rbind(ml = coef(fit), posterior_mean = coef(draws)), 3)
+```
+
+## Where to go next
+
+- `?cond_ecm` and `?cond_gibbs` for the settings of the two algorithms.
+- `?cond_setup`, `?set_step` and `?cond_callback` to change a step or to watch a fit.
+- `?cond_geweke`, `?cond_check_ecm` and `?cond_check_conditionals` for checks that run on any planned model.
+- `?cond_se` and `?cond_scores` for standard errors and person scores.
+
+## Reference
+
+Vehtari, A., Gelman, A., Simpson, D., Carpenter, B., and Bürkner, P.-C. (2021). Rank-normalization, folding, and localization: An improved R-hat for assessing convergence of MCMC. *Bayesian Analysis*, 16(2), 667-718. The `rhat` of jaba is the split R-hat without rank normalization.

@@ -1,5 +1,7 @@
 # jaba 0.10.0
 
+- A vignette, `vignette("jaba")`: one 2PL model fitted by ECM and by Gibbs sampling, the steps of the fit, a callback
+  and the standard methods.
 - `cond_ecm()` fits have the standard methods: `coef()`, `vcov()`, `confint()`, `logLik()`, `nobs()`, `AIC()`,
   `BIC()` and `summary()`. With `prior = "ml"` `logLik()` is the marginal log-likelihood with `df` the number of
   free parameters. With `prior = "map"` it is the log-likelihood at the posterior mode and `df` is `NA`, so `AIC()`
