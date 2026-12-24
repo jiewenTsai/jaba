@@ -130,12 +130,12 @@ print(head(summary(fit_gibbs), 4), digits = 3)  # posterior mean, SD, quantiles,
 #> 4 a[4] 1.585 0.315 1.012 1.57  2.25 205 1.01
 ```
 
-A `cond_ecm()` fit has `coef()`, `vcov()`, `confint()`, `logLik()`, `nobs()`, `AIC()`, `BIC()` and `summary()`. `prior = "map"` (the default) finds a posterior mode, not the maximum of the likelihood. `logLik()` then gives the log-likelihood at the mode, and `AIC()` and `BIC()` are `NA`. Use `prior = "ml"` to compare models.
+A `cond_ecm()` fit has `coef()`, `vcov()`, `confint()`, `logLik()`, `nobs()`, `AIC()`, `BIC()` and `summary()`. `prior = "map"` (the default) finds a posterior mode. `logLik()` then gives the log-likelihood at the mode, without the priors, and `AIC()` and `BIC()` use it. They are a little larger than with `prior = "ml"`, which maximizes the likelihood.
 
 ```r
 fit_map <- cond_ecm(cm, plan)                   # prior = "map"
 AIC(fit_map)
-#> [1] NA
+#> [1] 1807.852
 ```
 
 ### More than one chain

@@ -94,7 +94,7 @@ fit_gibbs <- cond_gibbs(cm, plan, n_iter = 2000, n_burn = 1000)
 summary(fit_gibbs)                              # 事後平均、標準差、分位數、ess、rhat
 ```
 
-`cond_ecm()` 的結果可以用 `coef()`、`vcov()`、`confint()`、`logLik()`、`nobs()`、`AIC()`、`BIC()`、`summary()`。`prior = "map"`（預設）求的是事後眾數，不是概似的極大點，所以 `logLik()` 給的是眾數上的概似值，`AIC()` 與 `BIC()` 是 `NA`。要比較模型請用 `prior = "ml"`。
+`cond_ecm()` 的結果可以用 `coef()`、`vcov()`、`confint()`、`logLik()`、`nobs()`、`AIC()`、`BIC()`、`summary()`。`prior = "map"`（預設）求的是事後眾數。`logLik()` 給的是眾數上不含先驗的對數概似，`AIC()` 與 `BIC()` 用它算，所以會比 `prior = "ml"` 略大。
 
 `cond_gibbs()` 預設跑一條鏈。這時 `summary()` 的 `rhat` 是把這條鏈切成前後兩半算的，只能看出鏈還在漂移，看不出鏈卡在好幾個眾數裡的一個。要檢查後者，用 `chains` 跑幾條鏈，並給每條鏈不同的起始值：
 
