@@ -3,9 +3,8 @@
 - A vignette, `vignette("jaba")`: one 2PL model fitted by ECM and by Gibbs sampling, the steps of the fit, a callback
   and the standard methods.
 - `cond_ecm()` fits have the standard methods: `coef()`, `vcov()`, `confint()`, `logLik()`, `nobs()`, `AIC()`,
-  `BIC()` and `summary()`. With `prior = "ml"` `logLik()` is the marginal log-likelihood with `df` the number of
-  free parameters. With `prior = "map"` it is the log-likelihood at the posterior mode and `df` is `NA`, so `AIC()`
-  and `BIC()` are `NA`.
+  `BIC()` and `summary()`. `logLik()` is the marginal log-likelihood at the estimate, without the priors, and `df` the
+  number of free parameters. This also holds at the posterior mode of `prior = "map"`.
 - `cond_gibbs()` returns a `jaba_cond_gibbs` object (still a list). `print()` and `summary()` give posterior
   means, standard deviations, quantiles, the effective sample size (Geyer's initial monotone sequence) and the
   split R-hat of the one chain. `coef()`, `vcov()` and `as.matrix()` work on it.

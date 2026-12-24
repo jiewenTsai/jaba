@@ -40,13 +40,13 @@ ecm_prior_part <- function(fit) {
 #'   delta method), so they cost a numerical Hessian. Elements held by
 #'   `fix()` or ending on a bound are `NA`.
 #' * `logLik()` gives the marginal log-likelihood at the estimate, with the
-#'   latent variables of `quadrature()` or `enumerate()` summed out. With
-#'   `prior = "ml"` this is the objective, `df` is the number of free
-#'   parameters, and `AIC()` and `BIC()` work. With `prior = "map"` the
-#'   estimate is a posterior mode and does not maximize the likelihood: the
-#'   value is the log-likelihood there (the objective without the priors of
-#'   the estimated variables) and `df` is `NA`, so `AIC()` and `BIC()` give
-#'   `NA`. Fit with `prior = "ml"` to compare models by them.
+#'   latent variables of `quadrature()` or `enumerate()` summed out, and
+#'   `df` is the number of free parameters. `AIC()` and `BIC()` use both.
+#'   With `prior = "map"` the estimate is a posterior mode: the value is the
+#'   log-likelihood there, without the priors of the estimated variables. It
+#'   is below the maximum, so `AIC()` and `BIC()` are a little larger than
+#'   with `prior = "ml"`, and with strong priors `df` overstates how flexible
+#'   the model is.
 #' * `nobs()` gives the number of units of the integrated variable (persons),
 #'   or the number of observed values when the model has none.
 #' * `summary()` gives a data frame with the estimates, standard errors and
@@ -120,7 +120,7 @@ logLik.jaba_cond_ecm <- function(object, ...) {
     warning("jaba: the ECM fit did not converge, so logLik() is not at a maximum", call. = FALSE)
   }
   val <- utils::tail(object$objective, 1) - ecm_prior_part(object)
-  df <- if (identical(object$prior, "ml")) ecm_elements(object)$n_free else NA_integer_
+  df <- ecm_elements(object)$n_free
   structure(val, df = df, nobs = stats::nobs(object), class = "logLik")
 }
 

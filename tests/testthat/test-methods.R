@@ -29,7 +29,7 @@ test_that("vcov, confint and summary agree with cond_se", {
   expect_true(all(is.na(summary(fit, se = FALSE)$se)))
 })
 
-test_that("at a posterior mode logLik is the likelihood part and AIC is NA", {
+test_that("at a posterior mode logLik is the likelihood part, and AIC and BIC use it", {
   d <- sim_2pl(N = 80, J = 5, seed = 3)
   cm <- cond_model(model_2pl, d)
   fit <- cond_ecm(cm, prior = "map")
@@ -37,8 +37,9 @@ test_that("at a posterior mode logLik is the likelihood part and AIC is NA", {
   ref <- ecm_objective(cm, ecm_setup(cm, fit$plan, "ml", NULL), fit$values)$value
   expect_equal(as.numeric(ll), ref, tolerance = 1e-10)
   expect_gt(as.numeric(ll), utils::tail(fit$objective, 1))
-  expect_true(is.na(attr(ll, "df")))
-  expect_true(is.na(AIC(fit)))
+  expect_equal(attr(ll, "df"), 10)
+  expect_equal(AIC(fit), -2 * as.numeric(ll) + 20)
+  expect_equal(BIC(fit), -2 * as.numeric(ll) + 10 * log(80))
   # 眾數不是概似的極大點
   expect_lt(as.numeric(ll), as.numeric(logLik(cond_ecm(cm, prior = "ml"))))
 })

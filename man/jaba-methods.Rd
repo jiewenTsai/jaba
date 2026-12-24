@@ -70,13 +70,13 @@ of the model.
 delta method), so they cost a numerical Hessian. Elements held by
 \code{fix()} or ending on a bound are \code{NA}.
 \item \code{logLik()} gives the marginal log-likelihood at the estimate, with the
-latent variables of \code{quadrature()} or \code{enumerate()} summed out. With
-\code{prior = "ml"} this is the objective, \code{df} is the number of free
-parameters, and \code{AIC()} and \code{BIC()} work. With \code{prior = "map"} the
-estimate is a posterior mode and does not maximize the likelihood: the
-value is the log-likelihood there (the objective without the priors of
-the estimated variables) and \code{df} is \code{NA}, so \code{AIC()} and \code{BIC()} give
-\code{NA}. Fit with \code{prior = "ml"} to compare models by them.
+latent variables of \code{quadrature()} or \code{enumerate()} summed out, and
+\code{df} is the number of free parameters. \code{AIC()} and \code{BIC()} use both.
+With \code{prior = "map"} the estimate is a posterior mode: the value is the
+log-likelihood there, without the priors of the estimated variables. It
+is below the maximum, so \code{AIC()} and \code{BIC()} are a little larger than
+with \code{prior = "ml"}, and with strong priors \code{df} overstates how flexible
+the model is.
 \item \code{nobs()} gives the number of units of the integrated variable (persons),
 or the number of observed values when the model has none.
 \item \code{summary()} gives a data frame with the estimates, standard errors and
