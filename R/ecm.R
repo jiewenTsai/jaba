@@ -135,6 +135,22 @@
 #'   `converged`, `n_patterns` (the number of groups of persons when the fit
 #'   was collapsed, otherwise `NULL`), `left_saddle` (see `saddle`), and the
 #'   settings.
+#' @examples
+#' # A Rasch model with an estimated SD of theta: 100 persons, 5 items
+#' set.seed(1)
+#' d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+#' d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+#' m <- jaba.ir::jaba_model({
+#'   b ~ normal(0, 2, dim = J)
+#'   sigma ~ half_normal(2)
+#'   theta ~ normal(0, sigma, dim = N) |> quadrature()
+#'   y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+#' })
+#' cm <- cond_model(m, d)
+#' fit <- cond_ecm(cm, prior = "ml")
+#' fit
+#' coef(fit)
+#' logLik(fit)
 #' @export
 cond_ecm <- function(cm, plan = cond_plan(cm), prior = c("map", "ml"), n_nodes = NULL,
                      max_iter = 1000, tol = 1e-8, init = cm$values, accelerate = TRUE,

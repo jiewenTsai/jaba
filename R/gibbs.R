@@ -157,6 +157,21 @@
 #'   [jaba-methods]. With `chains` above 1 also `chain` and `n_chains`;
 #'   `values`, `accept` and the other fields are those of the first chain,
 #'   except `eap` and `psd` (`collapse = TRUE`), which pool the chains.
+#' @examples
+#' # A Rasch model with an estimated SD of theta: 100 persons, 5 items
+#' set.seed(1)
+#' d <- list(person = rep(1:100, 5), item = rep(1:5, each = 100), N = 100, J = 5)
+#' d$y <- rbinom(500, 1, plogis(rnorm(100)[d$person] - seq(-1, 1, length.out = 5)[d$item]))
+#' m <- jaba.ir::jaba_model({
+#'   b ~ normal(0, 2, dim = J)
+#'   sigma ~ half_normal(2)
+#'   theta ~ normal(0, sigma, dim = N) |> quadrature()
+#'   y ~ bernoulli(logit = theta[person] - b[item], observed = TRUE)
+#' })
+#' cm <- cond_model(m, d)
+#' # set.seed() before it makes the draws reproducible
+#' draws <- cond_gibbs(cm, n_iter = 1000, n_burn = 500, monitor = c("b", "sigma"))
+#' summary(draws)
 #' @export
 cond_gibbs <- function(cm, plan = cond_plan(cm), n_iter = 2000, n_burn = 1000,
                        init = cm$values, monitor = setdiff(cm$est_vars, cm$cml$excluded), rng = c("stream", "r"),

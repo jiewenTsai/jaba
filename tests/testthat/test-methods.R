@@ -107,6 +107,14 @@ test_that("a mixture left at the symmetric point is reported", {
   expect_equal(sort(rowMeans(fit2$values$p)), c(0.2, 0.8), tolerance = 0.1)
 })
 
+test_that("printing a model shows its variables, not the data", {
+  cm <- cond_model(model_2pl, sim_2pl(N = 20, J = 3)[c("y", "person", "item", "N", "J")])
+  out <- utils::capture.output(print(cm))
+  expect_match(out[1], "jaba model: [0-9]+ unknown variables")
+  expect_true(any(grepl("theta: 20", out)))
+  expect_lt(length(out), 25)
+})
+
 test_that("some classes that coincide are named, except when they are equal by design", {
   set.seed(1)
   N <- 300

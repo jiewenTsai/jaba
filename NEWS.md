@@ -17,6 +17,8 @@
   That is the symmetric point where ECM stops when it starts from equal classes; it used to be reported as
   converged with no message. `print()` says so too. When only some of the classes coincide (two of three, say) it
   names them. Classes that the model cannot tell apart by design are not reported.
+- Printing a `cond_model()` object shows its variables and graph; it used to print the whole list with the data.
+- `?cond_model`, `?cond_ecm` and `?cond_gibbs` have examples.
 - The help pages are now rendered from markdown (`code` and links were shown as typed before).
 - The package is renamed from jaba.cond to jaba. Load it with `library(jaba)`. The functions and the classes
   keep their names (`cond_model()`, `cond_gibbs()`, `cond_ecm()`, class `jaba_cond`). Messages start with
