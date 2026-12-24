@@ -107,6 +107,48 @@ test_that("a mixture left at the symmetric point is reported", {
   expect_equal(sort(rowMeans(fit2$values$p)), c(0.2, 0.8), tolerance = 0.1)
 })
 
+test_that("some classes that coincide are named, except when they are equal by design", {
+  set.seed(1)
+  N <- 300
+  J <- 6
+  person <- rep(seq_len(N), J)
+  item <- rep(seq_len(J), each = N)
+  p_true <- rbind(rep(0.15, J), rep(c(0.85, 0.2), each = 3), rep(0.85, J))
+  z <- sample(3, N, TRUE)
+  y <- stats::rbinom(N * J, 1, p_true[cbind(z[person], item)])
+  lca <- jaba.ir::jaba_model({
+    p ~ beta(1, 1, dim = c(3, J))
+    w ~ dirichlet(c(1, 1, 1))
+    z ~ categorical(w, dim = N) |> enumerate()
+    y ~ bernoulli(p[z[person], item], observed = TRUE)
+  })
+  cm <- cond_model(lca, list(y = y, person = person, item = item, N = N, J = J))
+  init <- cm$values
+  init$p <- rbind(rep(0.3, J), rep(0.3, J), rep(0.7, J))
+  expect_warning(fit <- cond_ecm(cm, prior = "ml", init = init), "classes 1 and 2 have the same parameters")
+  expect_equal(fit$same_classes, list(1:2))
+  expect_false(fit$identical_classes)
+  expect_output(print(fit), "Classes 1 and 2 have the same parameters")
+  init$p <- rbind(rep(0.2, J), rep(c(0.7, 0.3), each = 3), rep(0.8, J))
+  expect_no_warning(fit3 <- cond_ecm(cm, prior = "ml", init = init))
+  expect_length(fit3$same_classes, 0)
+  expect_gt(utils::tail(fit3$objective, 1), utils::tail(fit$objective, 1) + 10)
+
+  # classes 1 and 3, and 2 and 4, use the same item probabilities by construction
+  tied <- jaba.ir::jaba_model({
+    p ~ beta(1, 1, dim = c(2, J))
+    w ~ dirichlet(c(1, 1, 1, 1))
+    z ~ categorical(w, dim = N) |> enumerate()
+    y ~ bernoulli(p[prof[z[person]], item], observed = TRUE)
+  })
+  cm <- cond_model(tied, list(y = y, person = person, item = item, N = N, J = J, prof = c(1, 2, 1, 2)))
+  init <- cm$values
+  init$p <- rbind(rep(0.3, J), rep(0.7, J))
+  fit4 <- cond_ecm(cm, prior = "ml", init = init)
+  expect_length(same_class_groups(fit4$posterior), 2)
+  expect_length(fit4$same_classes, 0)
+})
+
 test_that("several chains: R-hat compares the chains and matches posterior::rhat_basic", {
   set.seed(8)
   n <- 2000

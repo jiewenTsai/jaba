@@ -15,7 +15,8 @@
   labels: R-hat 1.002 from one chain, 8.974 from two.
 - `cond_ecm()` warns when a mixture ends with identical classes (every unit has the same class probabilities).
   That is the symmetric point where ECM stops when it starts from equal classes; it used to be reported as
-  converged with no message. `print()` says so too.
+  converged with no message. `print()` says so too. When only some of the classes coincide (two of three, say) it
+  names them. Classes that the model cannot tell apart by design are not reported.
 - The help pages are now rendered from markdown (`code` and links were shown as typed before).
 - The package is renamed from jaba.cond to jaba. Load it with `library(jaba)`. The functions and the classes
   keep their names (`cond_model()`, `cond_gibbs()`, `cond_ecm()`, class `jaba_cond`). Messages start with

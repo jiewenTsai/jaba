@@ -360,6 +360,24 @@ grid_stale <- function(setup, weights, shift = 0.5, ratio = 1.5) {
   }
 }
 
+# 參數重合的類別：類別 k、l 的參數相同時，每個單位的後驗比 w_ik / w_il 都相同。回傳各組的類別編號
+same_class_groups <- function(w, tol = 1e-4) {
+  avg <- colMeans(w)
+  ok <- which(avg > 1e-8)
+  r <- sweep(w[, ok, drop = FALSE], 2, avg[ok], "/")
+  group <- -seq_len(ncol(w))
+  for (k in seq_along(ok)) {
+    if (group[ok[k]] > 0) next
+    d <- apply(abs(r - r[, k]), 2, max)
+    group[ok[d < tol * max(1, max(r[, k]))]] <- ok[k]
+  }
+  unname(Filter(\(g) length(g) > 1, split(seq_along(group), group)))
+}
+
+class_pairs <- function(groups) unlist(lapply(groups, \(g) utils::combn(g, 2, paste, collapse = "-")))
+
+show_class_groups <- function(groups) paste(vapply(groups, paste, "", collapse = " and "), collapse = "; ")
+
 ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = TRUE, cm_steps = 1) {
   prior <- if (setup$use_prior) "map" else "ml"
   # 積分變數在所有節點上的值只由格點決定，整個 ECM 階段共用（一次求值所有節點）
@@ -458,6 +476,24 @@ ecm_run <- function(cm, plan, setup, init, max_iter, tol, accelerate, newton = T
       warning("jaba: every unit has the same class probabilities, so the classes are identical. ECM stops at this ",
         "symmetric point when it starts from equal classes, and it is not a maximum. Give `init` with different ",
         "values per class (for example a high and a low probability).", call. = FALSE)
+    } else if (ncol(weights) > 2 && nrow(weights) > 1) {
+      # 只有一部分的類別重合（例如三類裡的兩類）。有些模式本來就分不出某些類別（例如 DINA 的 Q 矩陣分不開
+      # 兩種組型），和估計值無關：把參數打散後仍然重合的不算。打散量用固定數列，不動使用者的亂數
+      same <- same_class_groups(weights)
+      if (length(same) > 0) {
+        u <- ecm_pack(blocks, final$values)
+        moved <- tryCatch(ecm_unpack(blocks, u + 0.05 * pmax(1, abs(u)) * cos(2.4 * seq_along(u)), final$values),
+          error = \(e) NULL)
+        w2 <- if (is.null(moved)) NULL else tryCatch(evaluate(moved)$weights, error = \(e) NULL)
+        by_design <- if (is.matrix(w2) && all(is.finite(w2))) class_pairs(same_class_groups(w2)) else class_pairs(same)
+        same <- Filter(\(g) !all(class_pairs(list(g)) %in% by_design), same)
+      }
+      out$same_classes <- same
+      if (length(same) > 0) {
+        warning(sprintf(paste0("jaba: classes %s have the same parameters, so this is a solution with fewer classes. ",
+          "ECM keeps classes equal when they start equal. Give `init` with different values for them. If they still ",
+          "coincide, the data support fewer classes."), show_class_groups(same)), call. = FALSE)
+      }
     }
   } else if (!is.null(setup$latent)) {
     eta <- node_values(setup, nrow(weights))
@@ -1789,6 +1825,10 @@ print.jaba_cond_ecm <- function(x, ...) {
   }
   if (isTRUE(x$identical_classes)) {
     cat("The classes are identical (the symmetric point, not a maximum): give `init` with different values per class.\n")
+  }
+  if (length(x$same_classes) > 0) {
+    cat(sprintf("Classes %s have the same parameters: give `init` with different values for them, or use fewer classes.\n",
+      show_class_groups(x$same_classes)))
   }
   tb <- setdiff(x$toward_boundary, x$at_bounds)
   if (length(tb) > 0) {
