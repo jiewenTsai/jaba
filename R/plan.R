@@ -30,8 +30,8 @@
 #' other variables. A block passes only if the predictor equals
 #' `c0 + c1 * x` to about 1e-8 in every case.
 #'
-#' v0.1 needs every row of a child declaration to read at most one element of
-#' a block, and no deterministic declarations in between.
+#' Every row of a child declaration has to read at most one element of
+#' a block, with no deterministic declaration in between.
 #'
 #' @param cm A `jaba_cond` object from [cond_model()].
 #' @return An object of class `jaba_cond_plan`: one entry per block.
@@ -76,7 +76,7 @@ plan_block <- function(cm, v) {
   ir <- cm$ir
   prior_decl <- which(vapply(ir$decls, \(d) d$target == v && d$type == "stoch", logical(1)))
   if (length(prior_decl) != 1) {
-    stop(sprintf("jaba: `%s` must be defined by exactly one declaration in v0.1", v), call. = FALSE)
+    stop(sprintf("jaba: `%s` must be defined by exactly one declaration", v), call. = FALSE)
   }
   prior <- ir$decls[[prior_decl]]
   if (prior$dist == "dmnorm") return(plan_mvn_block(cm, v, prior_decl))
@@ -98,7 +98,7 @@ plan_block <- function(cm, v) {
       all(vapply(children, \(ch) !isTRUE(ch$dynamic) && is_affine(cm, v, ch), logical(1))) &&
       all(vapply(mvn_kids, \(ch) is_mvn_mean_affine(cm, v, ch), logical(1)))
     if (!ok) {
-      stop(sprintf(paste("jaba: `%s` is read by the mean of a multi_normal(); v0.1 needs an untruncated normal",
+      stop(sprintf(paste("jaba: `%s` is read by the mean of a multi_normal(); it needs an untruncated normal",
         "prior and every reader affine in it"), v), call. = FALSE)
     }
     return(list(var = v, prior_decl = prior_decl, n_elem = prior$n_rows, children = children,
@@ -164,7 +164,7 @@ expr_reads_free_est <- function(cm, exprs) {
   any(vapply(vs, \(w) any(free_mask(cm, w, length(cm$values[[w]]))), logical(1)))
 }
 
-# dald 的 tau 恆為 0.5，而且 mu、sigma 不讀未固定的估計變數（v0.1 的 lasso 只收常數的先驗）
+# dald 的 tau 恆為 0.5，而且 mu、sigma 不讀未固定的估計變數（目前的 lasso 只收常數的先驗）
 is_laplace_prior <- function(cm, k) {
   da <- jaba.ir::ir_dist_args(cm$ir$decls[[k]])
   if (expr_reads_free_est(cm, da)) return(FALSE)
@@ -229,12 +229,12 @@ child_maps <- function(cm, v, skip = integer()) {
   out <- lapply(setdiff(sort(unique(decl)), skip), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; it has to be read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]
     if (d$target == v) {
-      stop(sprintf("jaba: the prior of `%s` reads `%s` itself; v0.1 does not handle this", v, v), call. = FALSE)
+      stop(sprintf("jaba: the prior of `%s` reads `%s` itself; this is not supported", v, v), call. = FALSE)
     }
     if (anyDuplicated(sub$row)) {
       # 索引裡有類別變數（p[item, cls[person]]）：每列讀的元素依目前的類別而定

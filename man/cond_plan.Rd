@@ -42,6 +42,6 @@ block at 0, at 1 and at random values, under two random states of the
 other variables. A block passes only if the predictor equals
 \code{c0 + c1 * x} to about 1e-8 in every case.
 
-v0.1 needs every row of a child declaration to read at most one element of
-a block, and no deterministic declarations in between.
+Every row of a child declaration has to read at most one element of
+a block, with no deterministic declaration in between.
 }

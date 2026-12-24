@@ -155,7 +155,7 @@ mvn_children <- function(cm, v, prior_decl) {
   lapply(sort(unique(decl)), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; it has to be read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]
@@ -432,7 +432,7 @@ mvn_mean_children <- function(cm, v) {
     args <- jaba.ir::ir_dist_args(d)
     cov_expr <- if (!is.null(args$cov)) args$cov else args$prec
     if (v %in% all.vars(cov_expr)) {
-      stop(sprintf("jaba: `%s` enters the covariance of a multi_normal(); v0.1 handles it only in the mean", v),
+      stop(sprintf("jaba: `%s` enters the covariance of a multi_normal(); it is supported only in the mean", v),
         call. = FALSE)
     }
     out[[length(out) + 1]] <- list(decl = k, target = d$target, var = v, type = "mvn")

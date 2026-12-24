@@ -23,7 +23,7 @@
 #'   `shape / rate` under `"ml"`, with the residuals averaged over the nodes. An
 #'   `"invgamma"` block (a variance) is set to `rate / (shape + 1)` or
 #'   `rate / shape`.
-#' * an `"mh"` block takes a few elementwise Newton steps on the expected
+#' * an `"mh"` block takes elementwise Newton steps (`cm_steps`, 1 by default) on the expected
 #'   objective, each kept only if it increases the objective.
 #'
 #' If one element of the ability's prior mean is held with `fix()` (the
@@ -761,7 +761,7 @@ ecm_setup <- function(cm, plan, prior, n_nodes) {
     # 積分只要先驗是常態；條件分配是不是常態（PG 可以抽）不重要，次序反應的 theta 在 Gibbs 是 MH 區塊
     normal_prior <- cm$ir$decls[[lb$prior_decl]]$dist == "dnorm" && !cm$ir$decls[[lb$prior_decl]]$truncated
     if (!normal_prior || !constant) {
-      stop(sprintf("jaba v0.1: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
+      stop(sprintf("jaba: `%s` needs a normal prior with a constant mean and sd for quadrature", latent),
         call. = FALSE)
     }
     ecm_memory_check(cm, length(cm$values[[latent]]), n_nodes %||% 21, 1, child_decls(lb))

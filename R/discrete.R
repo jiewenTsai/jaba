@@ -431,7 +431,7 @@ plan_discrete_joint <- function(cm, v, prior_decl) {
   children <- lapply(setdiff(sort(unique(decl)), prior_decl), \(k) {
     d <- ir$decls[[k]]
     if (d$type != "stoch") {
-      stop(sprintf("jaba: `%s` is read by a deterministic declaration; v0.1 needs it read by stochastic ones", v),
+      stop(sprintf("jaba: `%s` is read by a deterministic declaration; it has to be read by stochastic ones", v),
         call. = FALSE)
     }
     sub <- reads[decl == k, ]

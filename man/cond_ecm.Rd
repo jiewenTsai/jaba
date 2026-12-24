@@ -136,7 +136,7 @@ maximizer of the expected objective, \code{(shape - 1) / rate} under \code{"map"
 \code{shape / rate} under \code{"ml"}, with the residuals averaged over the nodes. An
 \code{"invgamma"} block (a variance) is set to \code{rate / (shape + 1)} or
 \code{rate / shape}.
-\item an \code{"mh"} block takes a few elementwise Newton steps on the expected
+\item an \code{"mh"} block takes elementwise Newton steps (\code{cm_steps}, 1 by default) on the expected
 objective, each kept only if it increases the objective.
 }
 
