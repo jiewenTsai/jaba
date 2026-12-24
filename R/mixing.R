@@ -428,14 +428,37 @@ is_invariant <- function(cm, move, n_state = 3) {
   TRUE
 }
 
-# 沿著軌道的對數密度（到常數）：動到的變數的先驗，縮放再加 Jacobian
-move_logtarget <- function(cm, plan, move, values, delta) {
-  new <- apply_move(move, values, delta)
-  out <- if (move$type == "scale") move$n_scaled * delta else 0
-  for (k in move$priors) out <- out + sum(decl_loglik(cm, k, new))
-  for (v in c(move$t, names(move$coef))) if (!is.null(cm$ordered[[v]])) out <- out + sum(order_penalty(cm, plan[[v]], new[[v]]))
-  out
+# 沿著軌道的對數密度（到常數）：動到的變數的先驗，縮放再加 Jacobian。回傳 delta 的函數：
+# 一次移動要求好幾個 delta，沒讀到動的變數的先驗引數與截斷只算一次
+move_target <- function(cm, plan, move, values) {
+  moved <- c(move$t, names(move$coef))
+  priors <- lapply(move$priors, \(k) {
+    d <- cm$ir$decls[[k]]
+    slow <- \(new) sum(decl_loglik(cm, k, new))
+    if (is.null(dist_table[[d$dist]]) || cm$families[[k]]$type %in% c("logit", "probit") || any(all.vars(d$rhs) %in% moved)) return(slow)
+    entry <- dist_entry(d$dist)
+    args <- decl_args(cm, k, values)
+    if (!d$truncated) return(\(new) sum(entry$logd(decl_target(cm, k, new), args)))
+    b <- decl_bounds(cm, k, values)
+    mass <- log_trunc_mass(entry, b, args)
+    \(new) {
+      x <- decl_target(cm, k, new)
+      out <- entry$logd(x, args) - mass
+      out[!(x >= b$lower & x <= b$upper)] <- -Inf
+      sum(out)
+    }
+  })
+  ordered <- intersect(moved, names(cm$ordered))
+  function(delta) {
+    new <- apply_move(move, values, delta)
+    out <- if (move$type == "scale") move$n_scaled * delta else 0
+    for (f in priors) out <- out + f(new)
+    for (v in ordered) out <- out + sum(order_penalty(cm, plan[[v]], new[[v]]))
+    out
+  }
 }
+
+move_logtarget <- function(cm, plan, move, values, delta) move_target(cm, plan, move, values)(delta)
 
 # 平移與剪切時，動到的變數的先驗都是沒有截斷的常態，沿軌道的目標就是二次式。
 # 有次序限制的變數要整段一起平移（大幅移動也不違反次序）才算，並數值檢查三點真在二次曲線上
@@ -493,9 +516,10 @@ carry_means <- function(cm, plan, move) {
 }
 
 move_draw <- function(cm, plan, move, values) {
+  target <- move_target(cm, plan, move, values)
   if (isTRUE(move$quadratic)) {
     # f(-1)、f(0)、f(1) 決定二次式，直接抽常態
-    f <- vapply(c(-1, 0, 1), \(d) move_logtarget(cm, plan, move, values, d), numeric(1))
+    f <- vapply(c(-1, 0, 1), target, numeric(1))
     prec <- 2 * f[2] - f[1] - f[3]
     if (is.finite(prec) && prec > 0) {
       delta <- (f[3] - f[1]) / 2 / prec + stats::rnorm(1) / sqrt(prec)
@@ -504,7 +528,7 @@ move_draw <- function(cm, plan, move, values) {
   }
   width <- 3 / sqrt(length(values[[move$t]]))
   if (!is.null(move$by)) width <- width / max(sqrt(mean(values[[move$by]]^2)), 1e-3)
-  delta <- slice_draw(\(d) move_logtarget(cm, plan, move, values, d), width)
+  delta <- slice_draw(target, width)
   enforce_fixed(cm, apply_move(move, values, delta))
 }
 

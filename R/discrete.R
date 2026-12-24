@@ -105,7 +105,7 @@ rdirichlet_safe <- function(alpha) {
 
 # 每一列從對數權重（n × K）抽一個類別 1..K（整列 -Inf 或非有限時安全報錯，不靜默塞入 NA）
 draw_rows_cat <- function(logw) {
-  top <- apply(logw, 1, max)
+  top <- if (ncol(logw) == 1) logw[, 1] else do.call(pmax, lapply(seq_len(ncol(logw)), \(j) logw[, j]))
   if (any(!is.finite(top))) stop("jaba: discrete conditional probabilities are all zero (-Inf) or NaN", call. = FALSE)
   logw <- logw - top
   p <- exp(logw)
@@ -315,11 +315,12 @@ child_beta_part <- function(cm, b, child, values, weight = 1) {
   child <- child_at(cm, child, values)
   if (is.null(child$elem)) stop(sprintf("jaba: dynamic index on `%s` reads multiple elements per row", b$var), call. = FALSE)
   fam <- cm$families[[child$decl]]
-  rows <- !is.na(child$elem)
-  w <- rep_len(weight, length(rows))[rows]
-  y <- decl_target(cm, child$decl, values)[rows]
-  size <- rep_len(eval_decl(cm, child$decl, fam$size, values), length(rows))[rows]
-  e <- child$elem[rows]
+  rows <- used_rows(child$elem)
+  n <- length(child$elem)
+  w <- pick(rep_len(weight, n), rows)
+  y <- pick(decl_target(cm, child$decl, values), rows)
+  size <- pick(rep_len(eval_decl(cm, child$decl, fam$size, values), n), rows)
+  e <- pick(child$elem, rows)
   list(a = sum_by(w * y, e, b$n_elem), b = sum_by(w * (size - y), e, b$n_elem))
 }
 

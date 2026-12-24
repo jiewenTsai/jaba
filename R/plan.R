@@ -216,9 +216,9 @@ is_scale_linear <- function(cm, v, child, power) {
 # v 設成 1 時每列的 1 / sd^2（只取讀到 v 的列）。精確度區塊這是 c，變異數區塊這是 1 / c
 precision_coef <- function(cm, v, child, values) {
   fam <- cm$families[[child$decl]]
-  rows <- !is.na(child$elem)
   values[[v]][] <- 1
-  1 / eval_decl(cm, child$decl, fam$scale, values)[rows]^2
+  s <- eval_decl_short(cm, child$decl, fam$scale, values)
+  1 / (if (length(s) == 1L) s else pick(s, used_rows(child$elem)))^2
 }
 
 # 讀到 v 的宣告，以及每一列讀的是 v 的哪個元素

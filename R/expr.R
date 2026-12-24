@@ -20,14 +20,14 @@ eval_rows <- function(cm, k, expr, values, r_eval) {
   switch(hit$kind,
     const = hit$x,
     vm = .expr_eval(hit$prog, values, cm$ir$decls[[k]]$n_rows),
-    r = r_eval(values),
+    r = vector_eval(cm, k, expr, hit$call)(values),
     rows = eval_rows_vec(cm, k, expr, values))
 }
 
-# 整欄的 R 求值
-vector_eval <- function(cm, k, expr) {
+# 整欄的 R 求值。call 是改寫過的式子：改寫只看式子，存在 cm$prog 的不必每次重做
+vector_eval <- function(cm, k, expr, call = matrix_index(expr, d$index_names)) {
   d <- cm$ir$decls[[k]]
-  \(values) eval(matrix_index(expr, d$index_names), cm$grid_cols[[k]] %||% as.list(as.data.frame(d$grid)), eval_env(cm, values))
+  \(values) eval(call, cm$grid_cols[[k]] %||% as.list(as.data.frame(d$grid)), eval_env(cm, values))
 }
 
 row_entry <- function(cm, k, expr, r_eval) {
@@ -35,7 +35,7 @@ row_entry <- function(cm, k, expr, r_eval) {
   # 索引表也要相同：換了列的模型（反應組型合併、CML 的每題一列）不能用原模型的程式
   grid <- cm$grid_cols[[k]]
   for (p in cm$prog[[key]]) if (identical(p$expr, expr) && identical(p$grid, grid)) return(p)
-  hit <- c(list(expr = expr, grid = grid), keep_seed(expr_entry(cm, k, expr, r_eval)))
+  hit <- c(list(expr = expr, grid = grid, call = matrix_index(expr, cm$ir$decls[[k]]$index_names)), keep_seed(expr_entry(cm, k, expr, r_eval)))
   cm$prog[[key]] <- c(cm$prog[[key]], list(hit))
   hit
 }
@@ -44,6 +44,8 @@ row_entry <- function(cm, k, expr, r_eval) {
 row_arg <- function(cm, k, expr, values, vector = FALSE) {
   n <- cm$ir$decls[[k]]$n_rows
   if (is.null(expr)) return(list(x = 1, rows = 1L, cols = 1L))
+  # 每列共用一個數（bernoulli 的 size = 1）：C++ 自己重複，不必展開成 n 個
+  if (is.numeric(expr) && length(expr) == 1L) return(list(x = dbl(expr), rows = 1L, cols = 1L))
   if (!is.null(cm$prog)) {
     hit <- row_entry(cm, k, expr, vector_eval(cm, k, expr))
     if (hit$kind == "vm") return(list(prog = hit$prog))

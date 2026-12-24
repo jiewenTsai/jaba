@@ -213,9 +213,15 @@ decl_topo_order <- function(ir) {
 
 # 宣告 k 的一個式子在所有列上的值（索引欄一次帶入，向量化）
 eval_decl <- function(cm, k, expr, values) {
+  out <- eval_decl_short(cm, k, expr, values)
+  if (length(out) == 1) rep(out, cm$ir$decls[[k]]$n_rows) else out
+}
+
+# 同 eval_decl()，但各列相同時只給一個數（sqrt(s2)），接著的運算靠 R 的循環規則
+eval_decl_short <- function(cm, k, expr, values) {
   d <- cm$ir$decls[[k]]
   out <- as.numeric(eval_rows(cm, k, expr, values, vector_eval(cm, k, expr)))
-  if (length(out) == 1) out <- rep(out, d$n_rows)
+  if (length(out) == 1) return(out)
   if (length(out) != d$n_rows) {
     stop(sprintf("jaba: `%s` does not evaluate row by row in a vector", deparse1(expr)), call. = FALSE)
   }
@@ -509,6 +515,8 @@ dist_table <- list(
 # 把 [0, 1] 內的機率收進 [eps, 1 - eps]（eps 是 2.2e-16，同 GDINA、mirt 的做法）；超出 [0, 1] 的照舊是錯誤
 clamp_prob <- function(p) {
   eps <- .Machine$double.eps
+  # 幾乎每次都不必收：先用最小與最大值判斷（有 NA 時走下面）
+  if (length(p) > 0L && !anyNA(p) && min(p) >= eps && max(p) <= 1 - eps) return(p)
   low <- !is.na(p) & p >= 0 & p < eps
   high <- !is.na(p) & p <= 1 & p > 1 - eps
   if (any(low)) p[low] <- eps
