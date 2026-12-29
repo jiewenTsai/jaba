@@ -1,0 +1,37 @@
+Package: jaba
+Title: Easily Install and Load the 'jaba' Psychometric Modeling Ecosystem
+Version: 1.0.0
+Authors@R: person("Jie-Wen", "Tsai", email = "tsai.jiewen@gmail.com", role = c("aut", "cre", "cph"))
+Description: The 'jaba' ecosystem provides a unified probabilistic graph DSL
+    ('jaba.graph') and multiple estimation backends for psychometric and
+    latent-variable modeling: native C++/Rcpp ECM and Gibbs ('jaba.rcpp',
+    ready out of the box with zero Python or Stan dependencies), persistent
+    PyTorch 3-layer quadrature-Laplace and variational inference ('jaba.torch',
+    enabled on demand via 'install_pyjaba()'), and RTMB + 'tmbstan' HMC/NUTS
+    ('jaba.nuts', enabled on demand via 'install_tmbstan()'). Loading 'jaba'
+    attaches the core family in one call, following the 'tidyverse' and
+    'cmdstanr' workflow.
+Depends:
+    R (>= 4.4.0)
+Imports:
+    jaba.graph (>= 0.8.1),
+    jaba.rcpp (>= 0.12.0),
+    jaba.torch (>= 1.0.0),
+    utils
+Suggests:
+    jaba.nuts (>= 0.1.0),
+    pak,
+    remotes,
+    RTMB,
+    testthat (>= 3.0.0),
+    tmbstan
+Remotes:
+    jiewenTsai/jaba.graph,
+    jiewenTsai/jaba.rcpp,
+    jiewenTsai/jaba.torch
+License: GPL (>= 3)
+URL: https://github.com/jiewenTsai/jaba
+BugReports: https://github.com/jiewenTsai/jaba/issues
+Encoding: UTF-8
+Config/testthat/edition: 3
+Roxygen: list(markdown = TRUE)
