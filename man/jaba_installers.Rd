@@ -2,8 +2,6 @@
 \alias{jaba_installers}
 \alias{install_pyjaba}
 \alias{install_tmbstan}
-\alias{install_tmbstanr}
-\alias{install_jaba_nuts}
 \title{Install optional heavy runtimes for \code{jaba} on demand}
 \usage{
 install_pyjaba(...)
@@ -15,9 +13,7 @@ install_tmbstan(
   ...
 )
 
-install_tmbstanr(...)
 
-install_jaba_nuts(...)
 }
 \arguments{
 \item{...}{Arguments forwarded to \code{\link[jaba.torch]{install_jaba_py}} or \code{install_tmbstan()}.}
@@ -32,5 +28,5 @@ install_jaba_nuts(...)
 Invisibly returns \code{TRUE} on success (or the configured Python executable path for \code{install_pyjaba()}).
 }
 \description{
-Follows the \code{cmdstanr} lazy-runtime pattern: installing \code{jaba} requires neither Python nor Stan/RTMB so \code{jaba.rcpp} (\code{ecm()}, \code{gibbs()}) works out of the box. Use \code{install_pyjaba()} to enable PyTorch inference (\code{cvb()}, \code{iwvi()}) and \code{install_tmbstan()} (aliases \code{install_tmbstanr()}, \code{install_jaba_nuts()}) to enable RTMB + \code{tmbstan} HMC/NUTS (\code{nuts()}).
+Follows the \code{cmdstanr} lazy-runtime pattern: installing \code{jaba} requires neither Python nor Stan/RTMB so \code{jaba.rcpp} (\code{ecm()}, \code{gibbs()}) works out of the box. Use \code{install_pyjaba()} to enable PyTorch inference (\code{cvb()}, \code{iwvi()}) and \code{install_tmbstan()} to enable RTMB + \code{tmbstan} HMC/NUTS (\code{nuts()}).
 }

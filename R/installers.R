@@ -20,7 +20,7 @@ jaba_packages <- function(include_self = TRUE) {
     jaba       = "meta-package (ecosystem loader & installers)",
     jaba.graph = "model DSL, probabilistic graph IR, jaba_data(), S3 generics",
     jaba.rcpp  = "native C++/Rcpp ecm() and universal gibbs() (zero external deps)",
-    jaba.torch = "PyTorch 3-layer cvb() (Louis-GGN) & iwvi()/gvaq()/amvi()",
+    jaba.torch = "PyTorch 3-layer cvb() (Louis-GGN) & iwvi()",
     jaba.nuts  = "optional RTMB + tmbstan HMC/NUTS backend"
   )
   inst <- vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)
@@ -83,9 +83,9 @@ jaba_sitrep <- function() {
 #' the PyTorch (`jaba.torch`) or RTMB + Stan NUTS (`jaba.nuts`) backends:
 #'
 #' * `install_pyjaba()`: installs an isolated Python environment with PyTorch,
-#'   NumPy, and SciPy for `cvb()`, `iwvi()`, `gvaq()`, and `amvi()` (forwards
+#'   NumPy, and SciPy for `cvb()` and `iwvi()` (forwards
 #'   to [jaba.torch::install_jaba_py()]).
-#' * `install_tmbstan()` (aliases `install_tmbstanr()`, `install_jaba_nuts()`):
+#' * `install_tmbstan()`:
 #'   installs `RTMB`, `rstan`, `tmbstan`, and `jaba.nuts` on demand to enable
 #'   `nuts()`.
 #'
@@ -142,16 +142,4 @@ install_tmbstan <- function(repo = "jiewenTsai/jaba.nuts",
 # Keep CRAN/R CMD check happy that core Imports are referenced in code
 .jaba_core_anchor <- function() {
   list(jaba.graph::jaba_graph, jaba.rcpp::ecm, jaba.torch::cvb)
-}
-
-#' @rdname jaba_installers
-#' @export
-install_tmbstanr <- function(...) {
-  install_tmbstan(...)
-}
-
-#' @rdname jaba_installers
-#' @export
-install_jaba_nuts <- function(...) {
-  install_tmbstan(...)
 }

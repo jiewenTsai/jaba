@@ -9,7 +9,7 @@
 | **`jaba`** | Ecosystem loader, `jaba_sitrep()`, lazy installers (`install_pyjaba()`, `install_tmbstan()`) | None |
 | **`jaba.graph`** | Shared model DSL (`jaba_model()`, `jaba_graph()`, `jaba_data()`, `\|> latent()`, `\|> manifest()`), diagnostics & S3 generics | None (pure R) |
 | **`jaba.rcpp`** | Native C++/Rcpp `ecm()` (Gauss-Hermite + SQUAREM) and universal `gibbs()` (Pólya-Gamma / Albert-Chib / conjugate / MH) | None (ready out of the box) |
-| **`jaba.torch`** | Persistent PyTorch 3-layer `cvb()` (AGHQ + sparse Hessian / Louis-GGN + PSIS) and unified `iwvi()` / `gvaq()` / `amvi()` | Optional — run `install_pyjaba()` |
+| **`jaba.torch`** | Persistent PyTorch 3-layer `cvb()` (AGHQ + sparse Hessian / Louis-GGN + PSIS) and unified `iwvi()` | Optional — run `install_pyjaba()` |
 | **`jaba.nuts`** | RTMB + `tmbstan` HMC/NUTS (`nuts(laplace = FALSE \| TRUE)`) | Optional — run `install_tmbstan()` |
 | **`pyjaba`** | Standalone Python/PyTorch engine sharing the exact same DSL & SSOT core | Python (`torch`, `numpy`, `scipy`) |
 

@@ -1,19 +1,9 @@
 # Core attachment logic for the jaba meta-package (tidyverse-style).
 
 jaba_core_pkgs <- function() c("jaba.graph", "jaba.rcpp", "jaba.torch")
-jaba_opt_pkgs  <- function() c("jaba.nuts")
 
 is_attached <- function(pkg) {
   paste0("package:", pkg) %in% search()
-}
-
-attach_one <- function(pkg) {
-  if (is_attached(pkg)) return(invisible(TRUE))
-  if (!requireNamespace(pkg, quietly = TRUE)) return(invisible(FALSE))
-  suppressPackageStartupMessages(
-    attachNamespace(pkg)
-  )
-  invisible(TRUE)
 }
 
 pkg_ver_str <- function(pkg) {
