@@ -6,12 +6,12 @@
 
 | Package | Role | External Runtime Required? |
 |---|---|---|
-| **`jaba`** | Ecosystem loader, `jaba_sitrep()`, lazy installers (`install_pyjaba()`, `install_tmbstan()`) | None |
+| **`jaba`** | Ecosystem loader, `jaba_sitrep()`, lazy installers (`install_pyjaba()`, `install_stan()`) | None |
 | **`jaba.graph`** | Shared model DSL (`jaba_model()`, `jaba_graph()`, `jaba_data()`, `\|> latent()`, `\|> manifest()`), diagnostics & S3 generics | None (pure R) |
 | **`jaba.rcpp`** | Native C++/Rcpp `ecm()` (Gauss-Hermite + SQUAREM) and universal `gibbs()` (Pólya-Gamma / Albert-Chib / conjugate / MH) | None (ready out of the box) |
 | **`jaba.torch`** | Persistent PyTorch 3-layer `cvb()` (AGHQ + sparse Hessian / Louis-GGN + PSIS) and unified `iwvi()` | Optional — run `install_pyjaba()` |
-| **`jaba.nuts`** | RTMB + `tmbstan` HMC/NUTS (`nuts(laplace = FALSE \| TRUE)`) | Optional — run `install_tmbstan()` |
-| **`pyjaba`** | Standalone Python/PyTorch engine sharing the exact same DSL & SSOT core | Python (`torch`, `numpy`, `scipy`) |
+| **`jaba.nuts`** | Writes the graph as a Stan program (`stan_code()`) and samples it with CmdStan: `nuts()` | Optional — run `install_stan()` |
+| **`pyjaba`** | Standalone Python/PyTorch engine; models are declared with `pj.Model` | Python (`torch`, `numpy`, `scipy`) |
 
 ## Quick Start
 
@@ -40,9 +40,10 @@ fit_gibbs <- fit(g, gibbs())
 fit_cvb  <- fit(g, cvb())
 fit_iwvi <- fit(g, iwvi(K = 16, rule = "mc"))
 
-# 3. Optional: enable RTMB + Stan NUTS
-# install_tmbstan()
-fit_nuts <- fit(g, nuts(laplace = TRUE))
+# 3. Optional: NUTS with Stan
+# install_stan()
+fit_nuts <- fit(g, nuts())
+cat(stan_code(g))
 ```
 
 ## License

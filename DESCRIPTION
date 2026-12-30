@@ -7,8 +7,8 @@ Description: The 'jaba' ecosystem provides a unified probabilistic graph DSL
     latent-variable modeling: native C++/Rcpp ECM and Gibbs ('jaba.rcpp',
     ready out of the box with zero Python or Stan dependencies), persistent
     PyTorch 3-layer quadrature-Laplace and variational inference ('jaba.torch',
-    enabled on demand via 'install_pyjaba()'), and RTMB + 'tmbstan' HMC/NUTS
-    ('jaba.nuts', enabled on demand via 'install_tmbstan()'). Loading 'jaba'
+    enabled on demand via 'install_pyjaba()'), and NUTS with Stan
+    ('jaba.nuts', enabled on demand via 'install_stan()'). Loading 'jaba'
     attaches the core family in one call, following the 'tidyverse' and
     'cmdstanr' workflow.
 Depends:
@@ -19,12 +19,12 @@ Imports:
     jaba.torch (>= 1.0.0),
     utils
 Suggests:
-    jaba.nuts (>= 0.1.0),
+    cmdstanr,
+    jaba.nuts (>= 0.2.0),
     pak,
     remotes,
-    RTMB,
-    testthat (>= 3.0.0),
-    tmbstan
+    testthat (>= 3.0.0)
+Additional_repositories: https://stan-dev.r-universe.dev
 Remotes:
     jiewenTsai/jaba.graph,
     jiewenTsai/jaba.rcpp,

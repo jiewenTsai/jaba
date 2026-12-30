@@ -46,9 +46,9 @@ pkg_ver_str <- function(pkg) {
       if (py_ok) "ready" else "not configured; run install_pyjaba()"
     ),
     if (nuts_ok) {
-      sprintf("  v jaba.nuts  %-7s (nuts -- RTMB + tmbstan ready)", pkg_ver_str("jaba.nuts"))
+      sprintf("  v jaba.nuts  %-7s (nuts -- Stan)", pkg_ver_str("jaba.nuts"))
     } else {
-      "  o jaba.nuts          (optional -- run install_tmbstan() for RTMB + Stan NUTS)"
+      "  o jaba.nuts          (optional -- run install_stan() for nuts())"
     }
   )
   packageStartupMessage(paste(lines, collapse = "\n"))

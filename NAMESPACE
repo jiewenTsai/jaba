@@ -1,5 +1,5 @@
 export(install_pyjaba)
-export(install_tmbstan)
+export(install_stan)
 export(jaba_packages)
 export(jaba_sitrep)
 importFrom(jaba.graph,jaba_graph)

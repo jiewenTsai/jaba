@@ -21,7 +21,7 @@ jaba_packages <- function(include_self = TRUE) {
     jaba.graph = "model DSL, probabilistic graph IR, jaba_data(), S3 generics",
     jaba.rcpp  = "native C++/Rcpp ecm() and universal gibbs() (zero external deps)",
     jaba.torch = "PyTorch 3-layer cvb() (Louis-GGN) & iwvi()",
-    jaba.nuts  = "optional RTMB + tmbstan HMC/NUTS backend"
+    jaba.nuts  = "optional: writes a graph as a Stan program, nuts()"
   )
   inst <- vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)
   vers <- vapply(pkgs, pkg_ver_str, character(1))
@@ -39,17 +39,15 @@ jaba_packages <- function(include_self = TRUE) {
 #' Unified situation report for the 'jaba' ecosystem
 #'
 #' Prints the status of all 'jaba' R packages, the optional Python/PyTorch
-#' worker (`jaba.torch` / `pyjaba`), and the optional RTMB + `tmbstan` HMC
-#' backend (`jaba.nuts`).
+#' worker (`jaba.torch` / `pyjaba`), and CmdStan for `nuts()` (`jaba.nuts`).
 #'
 #' @return Invisibly returns a list with `packages`, `python_available`, and `nuts_available`.
 #' @export
 jaba_sitrep <- function() {
   tbl <- jaba_packages(include_self = TRUE)
   py_ok <- tryCatch(isTRUE(jaba.torch::jaba_py_available()), error = function(e) FALSE)
-  nuts_ok <- requireNamespace("jaba.nuts", quietly = TRUE) &&
-    requireNamespace("RTMB", quietly = TRUE) &&
-    requireNamespace("tmbstan", quietly = TRUE)
+  stan <- cmdstan_ver()
+  nuts_ok <- requireNamespace("jaba.nuts", quietly = TRUE) && !is.na(stan)
 
   cat(sprintf("jaba ecosystem %s\n", pkg_ver_str("jaba")))
   cat("-------------------------------------------------------------\n")
@@ -65,37 +63,31 @@ jaba_sitrep <- function() {
     cat("  o Python/PyTorch (`jaba.torch` / `pyjaba`): not configured -> run install_pyjaba()\n")
   }
   if (nuts_ok) {
-    cat(sprintf(
-      "  v RTMB + tmbstan (`jaba.nuts`): ready (RTMB %s, tmbstan %s)\n",
-      pkg_ver_str("RTMB"), pkg_ver_str("tmbstan")
-    ))
+    cat(sprintf("  v CmdStan (`jaba.nuts`): ready (%s)\n", stan))
   } else {
-    cat("  o RTMB + tmbstan (`jaba.nuts`): not installed -> run install_tmbstan()\n")
+    cat("  o CmdStan (`jaba.nuts`): not installed -> run install_stan()\n")
   }
   invisible(list(packages = tbl, python_available = py_ok, nuts_available = nuts_ok))
 }
 
-#' Install optional heavy runtimes for 'jaba' on demand
+# The version of CmdStan that cmdstanr finds, or NA
+cmdstan_ver <- function() {
+  if (!requireNamespace("cmdstanr", quietly = TRUE)) return(NA_character_)
+  out <- getExportedValue("cmdstanr", "cmdstan_version")(error_on_NA = FALSE)
+  if (is.null(out)) NA_character_ else out
+}
+
+#' Install optional runtimes for 'jaba' on demand
 #'
-#' Follows the 'cmdstanr' pattern: installing 'jaba' pulls in zero Python and
-#' zero Stan/RTMB dependencies so the native C++ backend (`jaba.rcpp`: `ecm()`
-#' and `gibbs()`) works immediately. Call these installers only when you want
-#' the PyTorch (`jaba.torch`) or RTMB + Stan NUTS (`jaba.nuts`) backends:
+#' Installing 'jaba' needs neither Python nor Stan, and `ecm()` and `gibbs()` work at once. These functions add the others:
 #'
-#' * `install_pyjaba()`: installs an isolated Python environment with PyTorch,
-#'   NumPy, and SciPy for `cvb()` and `iwvi()` (forwards
-#'   to [jaba.torch::install_jaba_py()]).
-#' * `install_tmbstan()`:
-#'   installs `RTMB`, `rstan`, `tmbstan`, and `jaba.nuts` on demand to enable
-#'   `nuts()`.
+#' * `install_pyjaba()`: a Python environment with PyTorch, NumPy and SciPy for `cvb()` and `iwvi()` (see
+#'   [jaba.torch::install_jaba_py()]).
+#' * `install_stan()`: 'cmdstanr', CmdStan when there is none, and 'jaba.nuts' for `nuts()`.
 #'
-#' @param ... Arguments forwarded to [jaba.torch::install_jaba_py()] (for
-#'   `install_pyjaba()`) or to `install_tmbstan()`.
-#' @param repo GitHub repository for `jaba.nuts` (default `"jiewenTsai/jaba.nuts"`).
-#' @param install_cran_deps Logical; install missing CRAN dependencies (`RTMB`,
-#'   `rstan`, `tmbstan`) before installing `jaba.nuts` (default `TRUE`).
-#' @param repos CRAN repository URL(s) passed to [utils::install.packages()].
-#' @return Invisibly returns `TRUE` on success (or the Python path for `install_pyjaba()`).
+#' @param ... Arguments for [jaba.torch::install_jaba_py()], or for `cmdstanr::install_cmdstan()`.
+#' @param repo GitHub repository of 'jaba.nuts'.
+#' @return Invisibly `TRUE` (or the Python path for `install_pyjaba()`).
 #' @name jaba_installers
 #' @export
 install_pyjaba <- function(...) {
@@ -104,31 +96,18 @@ install_pyjaba <- function(...) {
 
 #' @rdname jaba_installers
 #' @export
-install_tmbstan <- function(repo = "jiewenTsai/jaba.nuts",
-                            install_cran_deps = TRUE,
-                            repos = getOption("repos"),
-                            ...) {
-  if (isTRUE(install_cran_deps)) {
-    cran_pkgs <- c("RTMB", "rstan", "tmbstan")
-    missing_cran <- cran_pkgs[!vapply(cran_pkgs, requireNamespace, logical(1), quietly = TRUE)]
-    if (length(missing_cran) > 0L) {
-      message("jaba: installing CRAN packages for NUTS backend: ", paste(missing_cran, collapse = ", "))
-      utils::install.packages(missing_cran, repos = repos)
-    }
+install_stan <- function(repo = "jiewenTsai/jaba.nuts", ...) {
+  if (!requireNamespace("cmdstanr", quietly = TRUE)) {
+    utils::install.packages("cmdstanr", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
   }
+  if (is.na(cmdstan_ver())) getExportedValue("cmdstanr", "install_cmdstan")(...)
   if (!requireNamespace("jaba.nuts", quietly = TRUE)) {
     if (requireNamespace("pak", quietly = TRUE)) {
-      getExportedValue("pak", "pkg_install")(repo, ...)
+      getExportedValue("pak", "pkg_install")(repo)
     } else if (requireNamespace("remotes", quietly = TRUE)) {
-      getExportedValue("remotes", "install_github")(repo, ...)
+      getExportedValue("remotes", "install_github")(repo)
     } else {
-      stop(
-        sprintf(
-          "jaba: install either 'remotes' or 'pak' to install '%s', e.g.:\n  install.packages('remotes'); remotes::install_github('%s')",
-          repo, repo
-        ),
-        call. = FALSE
-      )
+      stop(sprintf("jaba: install 'remotes' or 'pak' first, then remotes::install_github('%s')", repo), call. = FALSE)
     }
   }
   if (requireNamespace("jaba.nuts", quietly = TRUE) && !is_attached("jaba.nuts")) {
