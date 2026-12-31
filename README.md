@@ -13,6 +13,21 @@
 | **`jaba.nuts`** | Writes the graph as a Stan program (`stan_code()`) and samples it with nutpie or CmdStan: `nuts()` | Optional — run `install_nuts()` |
 | **`pyjaba`** | Standalone Python/PyTorch engine; models are declared with `pj.Model` | Python (`torch`, `numpy`, `scipy`) |
 
+## Install
+
+```r
+# install.packages("remotes")
+remotes::install_github(c("jiewenTsai/jaba.graph", "jiewenTsai/jaba.rcpp", "jiewenTsai/jaba.torch", "jiewenTsai/jaba.nuts", "jiewenTsai/jaba"))
+library(jaba)
+jaba_sitrep()        # what works on this computer
+
+install_pyjaba()     # once, for variational(): Python with PyTorch, in a folder of its own
+install_nuts()       # once, for nuts(): it asks before it installs
+```
+
+`jaba.rcpp` is compiled. Windows needs [Rtools](https://cran.r-project.org/bin/windows/Rtools/), macOS the command line tools
+(`xcode-select --install` in a terminal). `ecm()` and `gibbs()` need nothing else.
+
 ## Quick Start
 
 ```r
