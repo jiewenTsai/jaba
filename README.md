@@ -9,7 +9,7 @@
 | **`jaba`** | Ecosystem loader, `jaba_sitrep()`, lazy installers (`install_pyjaba()`, `install_stan()`) | None |
 | **`jaba.graph`** | Shared model DSL (`jaba_model()`, `jaba_graph()`, `jaba_data()`, `\|> latent()`, `\|> manifest()`), diagnostics & S3 generics | None (pure R) |
 | **`jaba.rcpp`** | Native C++/Rcpp `ecm()` (Gauss-Hermite + SQUAREM) and universal `gibbs()` (Pólya-Gamma / Albert-Chib / conjugate / MH) | None (ready out of the box) |
-| **`jaba.torch`** | Persistent PyTorch 3-layer `cvb()` (AGHQ + sparse Hessian / Louis-GGN + PSIS) and unified `iwvi()` | Optional — run `install_pyjaba()` |
+| **`jaba.torch`** | `variational()` in PyTorch: the posterior as an optimisation problem | Optional — run `install_pyjaba()` |
 | **`jaba.nuts`** | Writes the graph as a Stan program (`stan_code()`) and samples it with CmdStan: `nuts()` | Optional — run `install_stan()` |
 | **`pyjaba`** | Standalone Python/PyTorch engine; models are declared with `pj.Model` | Python (`torch`, `numpy`, `scipy`) |
 
@@ -37,8 +37,8 @@ fit_gibbs <- fit(g, gibbs())
 
 # 2. Optional: enable PyTorch 3-layer & neural IRT/CDM inference
 # install_pyjaba()
-fit_cvb  <- fit(g, cvb())
-fit_iwvi <- fit(g, iwvi(K = 16, rule = "mc"))
+fit_vi   <- fit(g, variational())
+fit_mode <- fit(g, variational(parameters = "point"))
 
 # 3. Optional: NUTS with Stan
 # install_stan()

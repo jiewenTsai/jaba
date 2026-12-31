@@ -41,7 +41,7 @@ pkg_ver_str <- function(pkg) {
     sprintf("  v jaba.graph %-7s (jaba_model, jaba_graph, jaba_data, fit)", pkg_ver_str("jaba.graph")),
     sprintf("  v jaba.rcpp  %-7s (ecm, gibbs -- ready, zero external deps)", pkg_ver_str("jaba.rcpp")),
     sprintf(
-      "  v jaba.torch %-7s (cvb, iwvi -- Python/PyTorch: %s)",
+      "  v jaba.torch %-7s (variational -- Python/PyTorch: %s)",
       pkg_ver_str("jaba.torch"),
       if (py_ok) "ready" else "not configured; run install_pyjaba()"
     ),

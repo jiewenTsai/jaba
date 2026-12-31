@@ -23,7 +23,7 @@ Installing 'jaba' needs neither Python nor Stan, and \code{ecm()} and \code{gibb
 }
 \details{
 \itemize{
-\item \code{install_pyjaba()}: a Python environment with PyTorch, NumPy and SciPy for \code{cvb()} and \code{iwvi()} (see
+\item \code{install_pyjaba()}: a Python environment with PyTorch, NumPy and SciPy for \code{variational()} (see
 \code{\link[jaba.torch:install_jaba_py]{jaba.torch::install_jaba_py()}}).
 \item \code{install_stan()}: 'cmdstanr', CmdStan when there is none, and 'jaba.nuts' for \code{nuts()}.
 }

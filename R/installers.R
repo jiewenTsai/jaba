@@ -20,7 +20,7 @@ jaba_packages <- function(include_self = TRUE) {
     jaba       = "meta-package (ecosystem loader & installers)",
     jaba.graph = "model DSL, probabilistic graph IR, jaba_data(), S3 generics",
     jaba.rcpp  = "native C++/Rcpp ecm() and universal gibbs() (zero external deps)",
-    jaba.torch = "PyTorch 3-layer cvb() (Louis-GGN) & iwvi()",
+    jaba.torch = "PyTorch 3-layer variational()",
     jaba.nuts  = "optional: writes a graph as a Stan program, nuts()"
   )
   inst <- vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)
@@ -81,7 +81,7 @@ cmdstan_ver <- function() {
 #'
 #' Installing 'jaba' needs neither Python nor Stan, and `ecm()` and `gibbs()` work at once. These functions add the others:
 #'
-#' * `install_pyjaba()`: a Python environment with PyTorch, NumPy and SciPy for `cvb()` and `iwvi()` (see
+#' * `install_pyjaba()`: a Python environment with PyTorch, NumPy and SciPy for `variational()` (see
 #'   [jaba.torch::install_jaba_py()]).
 #' * `install_stan()`: 'cmdstanr', CmdStan when there is none, and 'jaba.nuts' for `nuts()`.
 #'
@@ -120,5 +120,5 @@ install_stan <- function(repo = "jiewenTsai/jaba.nuts", ...) {
 
 # Keep CRAN/R CMD check happy that core Imports are referenced in code
 .jaba_core_anchor <- function() {
-  list(jaba.graph::jaba_graph, jaba.rcpp::ecm, jaba.torch::cvb)
+  list(jaba.graph::jaba_graph, jaba.rcpp::ecm, jaba.torch::variational)
 }
