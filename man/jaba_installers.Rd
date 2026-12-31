@@ -3,15 +3,15 @@
 \name{jaba_installers}
 \alias{jaba_installers}
 \alias{install_pyjaba}
-\alias{install_stan}
+\alias{install_nuts}
 \title{Install optional runtimes for 'jaba' on demand}
 \usage{
 install_pyjaba(...)
 
-install_stan(repo = "jiewenTsai/jaba.nuts", ...)
+install_nuts(..., repo = "jiewenTsai/jaba.nuts")
 }
 \arguments{
-\item{...}{Arguments for \code{\link[jaba.torch:install_jaba_py]{jaba.torch::install_jaba_py()}}, or for \code{cmdstanr::install_cmdstan()}.}
+\item{...}{Arguments for \code{\link[jaba.torch:install_jaba_py]{jaba.torch::install_jaba_py()}}, or for \code{jaba.nuts::install_nuts()}.}
 
 \item{repo}{GitHub repository of 'jaba.nuts'.}
 }
@@ -25,6 +25,6 @@ Installing 'jaba' needs neither Python nor Stan, and \code{ecm()} and \code{gibb
 \itemize{
 \item \code{install_pyjaba()}: a Python environment with PyTorch, NumPy and SciPy for \code{variational()} (see
 \code{\link[jaba.torch:install_jaba_py]{jaba.torch::install_jaba_py()}}).
-\item \code{install_stan()}: 'cmdstanr', CmdStan when there is none, and 'jaba.nuts' for \code{nuts()}.
+\item \code{install_nuts()}: 'jaba.nuts', and all that \code{nuts()} needs: 'nutpieR', and CmdStan unless \code{cmdstan = FALSE}. It says what is missing and asks first.
 }
 }

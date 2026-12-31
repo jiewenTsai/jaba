@@ -39,7 +39,7 @@ jaba_packages <- function(include_self = TRUE) {
 #' Unified situation report for the 'jaba' ecosystem
 #'
 #' Prints the status of all 'jaba' R packages, the optional Python/PyTorch
-#' worker (`jaba.torch` / `pyjaba`), and CmdStan for `nuts()` (`jaba.nuts`).
+#' worker (`jaba.torch` / `pyjaba`), and the samplers for `nuts()` (`jaba.nuts`).
 #'
 #' @return Invisibly returns a list with `packages`, `python_available`, and `nuts_available`.
 #' @export
@@ -47,7 +47,8 @@ jaba_sitrep <- function() {
   tbl <- jaba_packages(include_self = TRUE)
   py_ok <- tryCatch(isTRUE(jaba.torch::jaba_py_available()), error = function(e) FALSE)
   stan <- cmdstan_ver()
-  nuts_ok <- requireNamespace("jaba.nuts", quietly = TRUE) && !is.na(stan)
+  pie <- pkg_ver_str("nutpieR")
+  nuts_ok <- requireNamespace("jaba.nuts", quietly = TRUE) && !(is.na(stan) && is.na(pie))
 
   cat(sprintf("jaba ecosystem %s\n", pkg_ver_str("jaba")))
   cat("-------------------------------------------------------------\n")
@@ -63,9 +64,11 @@ jaba_sitrep <- function() {
     cat("  o Python/PyTorch (`jaba.torch` / `pyjaba`): not configured -> run install_pyjaba()\n")
   }
   if (nuts_ok) {
-    cat(sprintf("  v CmdStan (`jaba.nuts`): ready (%s)\n", stan))
+    has <- c(nutpie = pie, CmdStan = stan)
+    has <- has[!is.na(has)]
+    cat(sprintf("  v Samplers of `jaba.nuts`: %s\n", paste(names(has), has, collapse = ", ")))
   } else {
-    cat("  o CmdStan (`jaba.nuts`): not installed -> run install_stan()\n")
+    cat("  o Samplers of `jaba.nuts`: not installed -> run install_nuts()\n")
   }
   invisible(list(packages = tbl, python_available = py_ok, nuts_available = nuts_ok))
 }
@@ -83,9 +86,10 @@ cmdstan_ver <- function() {
 #'
 #' * `install_pyjaba()`: a Python environment with PyTorch, NumPy and SciPy for `variational()` (see
 #'   [jaba.torch::install_jaba_py()]).
-#' * `install_stan()`: 'cmdstanr', CmdStan when there is none, and 'jaba.nuts' for `nuts()`.
+#' * `install_nuts()`: 'jaba.nuts', and all that `nuts()` needs: 'nutpieR', and CmdStan unless `cmdstan = FALSE`. It says what is
+#'   missing and asks first.
 #'
-#' @param ... Arguments for [jaba.torch::install_jaba_py()], or for `cmdstanr::install_cmdstan()`.
+#' @param ... Arguments for [jaba.torch::install_jaba_py()], or for `jaba.nuts::install_nuts()`.
 #' @param repo GitHub repository of 'jaba.nuts'.
 #' @return Invisibly `TRUE` (or the Python path for `install_pyjaba()`).
 #' @name jaba_installers
@@ -96,26 +100,22 @@ install_pyjaba <- function(...) {
 
 #' @rdname jaba_installers
 #' @export
-install_stan <- function(repo = "jiewenTsai/jaba.nuts", ...) {
-  if (!requireNamespace("cmdstanr", quietly = TRUE)) {
-    utils::install.packages("cmdstanr", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
-  }
-  if (is.na(cmdstan_ver())) getExportedValue("cmdstanr", "install_cmdstan")(...)
+install_nuts <- function(..., repo = "jiewenTsai/jaba.nuts") {
   if (!requireNamespace("jaba.nuts", quietly = TRUE)) {
-    if (requireNamespace("pak", quietly = TRUE)) {
-      getExportedValue("pak", "pkg_install")(repo)
-    } else if (requireNamespace("remotes", quietly = TRUE)) {
-      getExportedValue("remotes", "install_github")(repo)
-    } else {
-      stop(sprintf("jaba: install 'remotes' or 'pak' first, then remotes::install_github('%s')", repo), call. = FALSE)
+    how <- Filter(\(p) requireNamespace(p, quietly = TRUE), c("pak", "remotes"))[1L]
+    if (is.na(how)) stop(sprintf("jaba: install 'remotes' or 'pak' first, then remotes::install_github('%s')", repo), call. = FALSE)
+    if (!requireNamespace("cmdstanr", quietly = TRUE)) {
+      utils::install.packages("cmdstanr", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
     }
+    getExportedValue(how, if (how == "pak") "pkg_install" else "install_github")(repo)
   }
-  if (requireNamespace("jaba.nuts", quietly = TRUE) && !is_attached("jaba.nuts")) {
+  works <- getExportedValue("jaba.nuts", "install_nuts")(...)
+  if (!is_attached("jaba.nuts")) {
     suppressPackageStartupMessages(
       do.call("library", list("jaba.nuts", character.only = TRUE, warn.conflicts = FALSE, quietly = TRUE))
     )
   }
-  invisible(TRUE)
+  invisible(works)
 }
 
 # Keep CRAN/R CMD check happy that core Imports are referenced in code

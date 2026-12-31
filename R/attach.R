@@ -48,7 +48,7 @@ pkg_ver_str <- function(pkg) {
     if (nuts_ok) {
       sprintf("  v jaba.nuts  %-7s (nuts -- Stan)", pkg_ver_str("jaba.nuts"))
     } else {
-      "  o jaba.nuts          (optional -- run install_stan() for nuts())"
+      "  o jaba.nuts          (optional -- run install_nuts() for nuts())"
     }
   )
   packageStartupMessage(paste(lines, collapse = "\n"))
